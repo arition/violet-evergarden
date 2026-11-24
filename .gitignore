@@ -1,0 +1,85 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+*~
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+.vs/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+appsettings.Development.json
+appsettings.Local.json
+appsettings.*.local.json
+
+# .NET
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+TestResults/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+publish/
+artifacts/
+*.nupkg
+*.snupkg
+project.lock.json
+project.fragment.lock.json
+
+# Node / Web / WXT Extension
+node_modules/
+dist/
+dist-ssr/
+.output/
+.wxt/
+.vite/
+.turbo/
+.cache/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Testing & Playwright
+coverage/
+*.lcov
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
+# Local Runtime Data, Models & Containers
+data/
+storage/
+models/
+*.onnx
+*.ort
+*.db
+*.sqlite
+*.sqlite3
+
+# Python (skill helper scripts)
+__pycache__/
+*.py[cod]
+.venv/
