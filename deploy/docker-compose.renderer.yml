@@ -1,0 +1,9 @@
+services:
+  app:
+    environment:
+      Renderer__BaseUrl: http://renderer:3000
+
+  renderer:
+    image: ${VIOLET_RENDERER_IMAGE:?Set VIOLET_RENDERER_IMAGE to the renderer image}
+    init: true
+    restart: unless-stopped
