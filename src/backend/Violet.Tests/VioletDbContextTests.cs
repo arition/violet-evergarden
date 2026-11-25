@@ -19,7 +19,7 @@ public sealed class VioletDbContextTests
     public async Task StoresOwnerCredentialsAndSettingsForOneOwner()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        await using var db = CreateContext();
+        await using var db = PostgresTestDatabase.CreateContext();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var now = DateTimeOffset.UtcNow;
         var owner = new OwnerAccount { PasswordHash = "test-password-hash", CreatedAt = now };
@@ -54,7 +54,7 @@ public sealed class VioletDbContextTests
     public async Task KeepsSharedAssetAfterDeletingStreamCapture()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        await using var db = CreateContext();
+        await using var db = PostgresTestDatabase.CreateContext();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var now = DateTimeOffset.UtcNow;
         var asset = CreateAsset();
@@ -110,7 +110,7 @@ public sealed class VioletDbContextTests
     public async Task KeepsTagProvenanceDistinctAcrossCollectionMemberships()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        await using var db = CreateContext();
+        await using var db = PostgresTestDatabase.CreateContext();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var item = CreateVaultPage();
         var tag = new Tag { Id = Guid.NewGuid(), Name = $"tag-{Guid.NewGuid():N}" };
@@ -139,7 +139,7 @@ public sealed class VioletDbContextTests
     public async Task FindsCaptureMetadataAndEnrichedTextWhenSaved()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        await using var db = CreateContext();
+        await using var db = PostgresTestDatabase.CreateContext();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var item = CreateVaultPage();
         item.Title = "Iridescent architecture";
@@ -168,7 +168,7 @@ public sealed class VioletDbContextTests
     public async Task PersistsFixedLocalVectorAndVariableModelEmbeddings()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        await using var db = CreateContext();
+        await using var db = PostgresTestDatabase.CreateContext();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var local = CreateAsset();
         var other = CreateAsset();
@@ -196,16 +196,6 @@ public sealed class VioletDbContextTests
         db.ChangeTracker.Clear();
         db.Add(new TextEmbedding { ItemId = item.Id, ModelId = "bad-metadata", Dimensions = 4, Embedding = CreateUnitVector(3, 0) });
         await AssertRejectedAsync(db, PostgresErrorCodes.CheckViolation, cancellationToken);
-    }
-
-    /// <summary>Uses an opt-in connection and leaves migration application to the EF CLI.</summary>
-    private static VioletDbContext CreateContext()
-    {
-        var connectionString = Environment.GetEnvironmentVariable("VIOLET_TEST_POSTGRES");
-        Assert.SkipUnless(!string.IsNullOrWhiteSpace(connectionString), "Set VIOLET_TEST_POSTGRES to a migrated, disposable PostgreSQL database.");
-        var options = new DbContextOptionsBuilder<VioletDbContext>()
-            .UseNpgsql(connectionString, postgres => postgres.UseVector()).Options;
-        return new VioletDbContext(options);
     }
 
     /// <summary>Builds a minimal captured webpage without optional metadata.</summary>

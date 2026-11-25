@@ -39,7 +39,7 @@ public sealed class Item
     /// <summary>Hero or standalone media asset displayed as the item's primary visual, if any.</summary>
     public Guid? PrimaryAssetId { get; set; }
 
-    /// <summary>Lowercase SHA-256 hex digest of the archived single-file HTML snapshot blob (<c>Vault</c> webpages only).</summary>
+    /// <summary>Lowercase SHA-256 hex digest of the single-file HTML before compression (<c>Vault</c> webpages only).</summary>
     public string? HtmlSnapshotBlob { get; set; }
 
     /// <summary>Lowercase SHA-256 hex digest of the optional full-page screenshot blob (<c>Vault</c> webpages only).</summary>
