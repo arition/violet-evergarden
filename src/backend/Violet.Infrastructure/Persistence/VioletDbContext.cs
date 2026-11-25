@@ -24,6 +24,9 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
     /// <summary>Issued cookie sessions (<c>sessions</c>).</summary>
     public DbSet<Session> Sessions => Set<Session>();
 
+    /// <summary>Registered WebAuthn credentials (<c>owner_passkeys</c>).</summary>
+    public DbSet<OwnerPasskey> OwnerPasskeys => Set<OwnerPasskey>();
+
     /// <summary>Paired browser extension tokens (<c>device_tokens</c>).</summary>
     public DbSet<DeviceToken> DeviceTokens => Set<DeviceToken>();
 
@@ -79,6 +82,8 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         owner.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
         owner.Property(x => x.PasswordHash).HasColumnName("password_hash");
         owner.Property(x => x.ProtectedTotpSecret).HasColumnName("protected_totp_secret");
+        owner.Property(x => x.LastTotpStep).HasColumnName("last_totp_step");
+        owner.Property(x => x.PasskeyUserHandle).HasColumnName("passkey_user_handle").HasDefaultValueSql("gen_random_uuid()");
         owner.Property(x => x.CreatedAt).HasColumnName("created_at");
 
         var completion = modelBuilder.Entity<OwnerBootstrapCompletion>();
@@ -100,6 +105,21 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         session.Property(x => x.RevokedAt).HasColumnName("revoked_at");
         session.HasIndex(x => x.TokenHash).IsUnique();
         session.HasOne<OwnerAccount>().WithMany().HasForeignKey(x => x.OwnerAccountId);
+
+        var passkey = modelBuilder.Entity<OwnerPasskey>();
+        passkey.ToTable("owner_passkeys", table =>
+        {
+            table.HasCheckConstraint("ck_owner_passkeys_id_length", "octet_length(credential_id) BETWEEN 1 AND 1023");
+            table.HasCheckConstraint("ck_owner_passkeys_counter", "sign_count BETWEEN 0 AND 4294967295");
+        });
+        passkey.HasKey(x => new { x.RpId, x.CredentialId });
+        passkey.Property(x => x.RpId).HasColumnName("rp_id").HasMaxLength(253);
+        passkey.Property(x => x.CredentialId).HasColumnName("credential_id");
+        passkey.Property(x => x.OwnerAccountId).HasColumnName("owner_account_id");
+        passkey.Property(x => x.PublicKey).HasColumnName("public_key");
+        passkey.Property(x => x.SignCount).HasColumnName("sign_count");
+        passkey.Property(x => x.CreatedAt).HasColumnName("created_at");
+        passkey.HasOne<OwnerAccount>().WithMany().HasForeignKey(x => x.OwnerAccountId);
 
         var device = modelBuilder.Entity<DeviceToken>();
         device.ToTable("device_tokens", table =>

@@ -13,7 +13,6 @@ public sealed class OwnerBootstrapService(VioletDbContext db)
 {
     private const int MinPasswordRunes = 15;
     private const int MaxPasswordBytes = 1024;
-    private const int SessionLifetimeHours = 12;
     private const int Argon2TimeCost = 2;
     private const int Argon2MemoryCostKiB = 19 * 1024;
     private const int Argon2SaltBytes = 16;
@@ -66,17 +65,29 @@ public sealed class OwnerBootstrapService(VioletDbContext db)
         db.OwnerAccounts.Add(new OwnerAccount { PasswordHash = HashPassword(password), CreatedAt = now });
         if (sessionTokenHash is not null)
         {
-            db.Sessions.Add(new Session
-            {
-                Id = Guid.NewGuid(),
-                TokenHash = sessionTokenHash,
-                CreatedAt = now,
-                ExpiresAt = now.AddHours(SessionLifetimeHours),
-            });
+            db.Sessions.Add(Session.Create(sessionTokenHash, now));
         }
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;
+    }
+
+    /// <summary>Checks a login password against the Argon2id hash used by setup.</summary>
+    public static bool VerifyPassword(string? password, string hash)
+    {
+        if (!IsValidPassword(password))
+        {
+            return false;
+        }
+        var passwordBytes = Utf8.GetBytes(password!);
+        try
+        {
+            return Argon2.Verify(hash, passwordBytes, threads: 1);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordBytes);
+        }
     }
 
     /// <summary>Produces a salted PHC string with fixed Argon2id time and memory costs.</summary>

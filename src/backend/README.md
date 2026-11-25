@@ -22,9 +22,9 @@ dotnet tool restore
 dotnet ef database update --project Violet.Infrastructure --startup-project Violet.Api --configuration Debug
 ```
 
-The API does not apply migrations at startup. The initial migration creates an empty schema; it does not seed an owner or credentials.
+The API does not apply migrations at startup. The migrations do not seed an owner or credentials.
 
-To run the PostgreSQL tests, apply the migrations to a fresh, disposable database first. Set `VIOLET_TEST_POSTGRES` to that database's connection string, then run `dotnet test --configuration Debug`. Owner setup tests apply migrations in temporary schemas they create and remove; the test database role needs permission to create schemas. Other schema tests roll back their writes. Blob lifetime, capture, curation, and retention tests commit and clean up their own rows, including temporary capture settings.
+To run the PostgreSQL tests, apply the migrations to a fresh, disposable database first. Set `VIOLET_TEST_POSTGRES` to that database's connection string, then run `dotnet test --configuration Debug`. Owner setup and authentication tests apply migrations in temporary schemas they create and remove; the test database role needs permission to create schemas. Other schema tests roll back their writes. Blob lifetime, capture, curation, and retention tests commit and clean up their own rows, including temporary capture settings.
 
 ## Set up the owner
 
@@ -32,13 +32,42 @@ Apply all migrations before starting the API. Initialize the owner either from a
 
 With an environment seed, inject `OwnerBootstrap__Password` into the API process through your deployment's secret manager. The API creates the owner before accepting requests. An invalid seed prevents startup on an uninitialized database, and the database must be reachable whenever the seed is set. The seed never replaces credentials and does not create a browser session. Remove the seed from the deployment and restart after setup.
 
-For interactive setup, leave `OwnerBootstrap__Password` unset. Generate 32 random bytes encoded as hexadecimal (for example, with `openssl rand -hex 32`) and inject the 64 characters as `OwnerBootstrap__SetupToken`. Send `POST /api/auth/setup` over HTTPS with the token in `X-Violet-Setup-Token` and a JSON object with a `password` string. Success returns `204` and an `HttpOnly`, `Secure`, `SameSite=Lax` `__Host-violet_session` cookie. The server stores only the cookie token's SHA-256 digest and expires the session after 12 hours. Login, logout, and session verification are not available yet. Remove the setup token from every instance and restart after setup.
+For interactive setup, leave `OwnerBootstrap__Password` unset. Generate 32 random bytes encoded as hexadecimal (for example, with `openssl rand -hex 32`) and inject the 64 characters as `OwnerBootstrap__SetupToken`. Send `POST /api/auth/setup` over HTTPS with the token in `X-Violet-Setup-Token` and a JSON object with a `password` string. Success returns `204` and an `HttpOnly`, `Secure`, `SameSite=Lax` `__Host-violet_session` cookie. The server stores only the cookie token's SHA-256 digest and expires the session after 12 hours. The same cookie works with the browser session routes once they are enabled. Remove the setup token from every instance and restart after setup.
 
 Use a unique password of at least 15 characters and at most 1,024 UTF-8 bytes. Setup preserves spaces and case and stores a salted Argon2id hash. Keep the seed, setup token, password, and cookie out of source control, command-line arguments, URLs, and logs. Use a trusted HTTPS client that reads secrets from protected input. Do not log setup headers or bodies at the reverse proxy.
 
 Interactive setup is off without a deployment token. If a reverse proxy terminates TLS, set `OwnerBootstrap__TrustedProxy` to its exact source IP as seen by the API. Keep the API listener private and use TLS on the proxy-to-API hop if it crosses a shared network. Configure the proxy to drop any client `X-Forwarded-Proto` and set it from the actual connection. Do not enable `ASPNETCORE_FORWARDEDHEADERS_ENABLED` with interactive setup. The app accepts no forwarded client IP for setup and limits authorized attempts and failed token attempts separately to five per minute per API process. A throttled response is `429` with `Retry-After`. During setup, restrict network access at the edge where possible.
 
 The owner's credentials and the permanent setup lock commit together. Once setup completes, later setup calls are forbidden (`403`), even after a restart or if the owner row is removed. Preserve `owner_bootstrap_completion` in database backups. Restoring a backup made before setup restores the initial state, so keep setup secrets unset unless deliberately initializing a new database.
+
+## Owner browser sessions
+
+Set `OwnerAuth__Origin` to the browser-facing HTTPS origin, for example `https://violet.example.net`. Use the exact DNS name, with a port only when it is not `443`, and omit the trailing slash. The hostname is also the WebAuthn relying-party ID. The routes below are disabled when this setting is absent. Use the same origin for setup if the browser should retain its setup cookie. Changing the hostname requires registering new passkeys.
+
+Use direct HTTPS or set `OwnerAuth__TrustedProxy` to the exact source IP of the TLS proxy as seen by the API. The proxy must preserve the original `Host`, replace both `X-Forwarded-For` and `X-Forwarded-Proto` with the client address and actual scheme, and keep the API listener private. The API accepts one hop from that proxy and does not use a forwarded host. Disable `ASPNETCORE_FORWARDEDHEADERS_ENABLED`. The setup endpoint still uses its separate `OwnerBootstrap__TrustedProxy` configuration. Do not log auth headers, cookies, or request or response bodies at the proxy.
+
+All routes below are under `/api/auth`. POST requests require the configured `Origin` header. Send JSON for requests that have a body. Responses are not cached.
+
+| Method and route                 | Request                                               | Success                                                                                      |
+| -------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `POST /login`                    | `{"password":"..."}`                                  | `204` and a session cookie, or `202` with `{"totpRequired":true}` and a continuation cookie. |
+| `POST /login/totp`               | `{"code":"123456"}` with the login continuation       | `204` and a session cookie.                                                                  |
+| `GET /session`                   | Session cookie                                        | `204` if the session is active.                                                              |
+| `POST /logout`                   | Session cookie                                        | `204`; revokes the current session.                                                          |
+| `POST /totp/start`               | Session cookie and `{"password":"..."}`               | `200` with a one-time `secret` field (Base32).                                               |
+| `POST /totp/confirm`             | Same session, enrollment cookie and `{"code":"..."}`  | `204`; enables TOTP for password login.                                                      |
+| `POST /passkey/register/options` | Session cookie, `password`, and `totpCode` if enabled | `200` with credential creation options and a registration cookie.                            |
+| `POST /passkey/register/verify`  | Same session, registration cookie and credential JSON | `204`; saves the passkey.                                                                    |
+| `POST /passkey/assert/options`   | No body                                               | `200` with credential request options and an assertion cookie.                               |
+| `POST /passkey/assert/verify`    | Assertion cookie and credential JSON                  | `204` and a session cookie.                                                                  |
+
+Decode the options with `PublicKeyCredential.parseCreationOptionsFromJSON()` or `parseRequestOptionsFromJSON()` before calling `navigator.credentials.create()` or `get()`. Send the resulting credential's `toJSON()` output to the matching verify route. Passkeys must be discoverable and perform user verification. Up to 16 passkeys can be registered. A valid passkey assertion does not require a password or TOTP code.
+
+To enroll TOTP, set `OwnerAuth__TotpKeyDirectory` to an existing absolute path on a persistent, restricted volume outside the database and blob directory. Give only the API identity and authorized operators access. ASP.NET Core Data Protection writes its keys there; protect the volume and its backups as secrets. Keep the directory across restarts and back it up separately from the database. Enroll the secret in an authenticator using six digits, SHA-1 and a 30-second period. Wait for a new code after enrollment or any other successful TOTP check: an accepted time step cannot be used again. If the key ring is unavailable, enrollment and TOTP verification fail. This API does not support removing or recovering TOTP; keep access to the authenticator or a registered passkey and retain the key ring.
+
+Sessions expire after 12 hours without renewal. Expired or revoked cookies receive `401` and are cleared. Ceremony cookies expire after three minutes and the server consumes each on the first verification attempt. Start over if verification fails or the API process restarts. In a replicated deployment, route both steps of a ceremony to the same API process and apply additional throttling at the edge. Sessions, passkeys and accepted TOTP time steps are stored in PostgreSQL.
+
+`OwnerAuth__AttemptsPerMinute` sets the per-client-IP quota (default `10`, allowed `2` to `60`). The quota counts login, TOTP and WebAuthn requests including ceremony starts and successes. Each API process also admits at most 120 such requests per minute and allows four auth requests in flight. A throttled request returns `429` with `Retry-After`.
 
 ## Local capture API
 
@@ -89,7 +118,7 @@ Use the same Development flag and direct loopback listener as for capture. The r
 
 Missing items, collections, or tags to accept return `404`. Names are trimmed and limited to 256 characters. Adding a manual tag with the same name as an AI tag leaves the two assignments distinct until the AI tag is accepted or removed. Removing a favorite from an already expired Stream capture makes it eligible for the next sweep. Collection membership does not protect a Stream item from expiry.
 
-Both standalone promotion and a Vault resave of an existing Stream item enqueue a pending Deep enrichment job in the same transaction as the upgrade. Standalone promotion stores a `vault_snapshot_requests` row for any missing webpage outputs: HTML by default and a screenshot if enabled at promotion. A later Vault capture, including a bare URL recapture, removes the request once all requested outputs are stored. Job execution, owner authentication, and signed snapshot serving are separate work.
+Both standalone promotion and a Vault resave of an existing Stream item enqueue a pending Deep enrichment job in the same transaction as the upgrade. Standalone promotion stores a `vault_snapshot_requests` row for any missing webpage outputs: HTML by default and a screenshot if enabled at promotion. A later Vault capture, including a bare URL recapture, removes the request once all requested outputs are stored. Job execution, authenticated access to capture and curation, and signed snapshot serving are separate work.
 
 ## Stream retention
 

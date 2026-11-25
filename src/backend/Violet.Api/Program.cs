@@ -15,6 +15,7 @@ builder.Services.AddDbContext<VioletDbContext>(options => options.UseNpgsql(
 builder.Services.AddSingleton(services => new OwnerBootstrapAccess(services.GetRequiredService<IConfiguration>()));
 builder.Services.AddScoped<OwnerBootstrapService>();
 builder.Services.AddHostedService<OwnerBootstrapSeeder>();
+builder.Services.AddOwnerAuth();
 builder.Services.AddSingleton(services => new ContentAddressedBlobStore(
     services.GetRequiredService<IConfiguration>()["Ingestion:BlobRoot"] is { } root && Path.IsPathFullyQualified(root)
         ? root : throw new InvalidOperationException("Set Ingestion:BlobRoot to an absolute path to a trusted blob directory.")));
@@ -29,6 +30,7 @@ builder.Services.AddHostedService<StreamRetentionWorker>();
 
 var app = builder.Build();
 app.MapOwnerBootstrap();
+app.MapOwnerAuth();
 app.MapLocalDevelopmentEndpoints();
 app.Run();
 

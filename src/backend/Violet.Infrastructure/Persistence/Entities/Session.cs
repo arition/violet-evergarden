@@ -20,4 +20,15 @@ public sealed class Session
 
     /// <summary>UTC timestamp when the session was logged out or revoked, or <see langword="null" /> while active.</summary>
     public DateTimeOffset? RevokedAt { get; set; }
+
+    /// <summary>Creates a session with a fixed 12-hour server-side lifetime.</summary>
+    public static Session Create(byte[] tokenHash, DateTimeOffset now) => new()
+    {
+        Id = Guid.NewGuid(),
+        TokenHash = tokenHash,
+        CreatedAt = now,
+        ExpiresAt = now.AddHours(LifetimeHours),
+    };
+
+    private const int LifetimeHours = 12;
 }

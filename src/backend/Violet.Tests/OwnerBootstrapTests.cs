@@ -174,8 +174,9 @@ public sealed class OwnerBootstrapTests
     {
         await using var fixture = await OwnerBootstrapTestDatabase.CreateAsync(PreviousMigration);
         await using var db = fixture.CreateContext();
-        db.OwnerAccounts.Add(new OwnerAccount { PasswordHash = "legacy-hash-fixture", CreatedAt = DateTimeOffset.UtcNow });
-        await db.SaveChangesAsync(CancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO owner_account (id, password_hash, created_at) VALUES (1, {"legacy-hash-fixture"}, {DateTimeOffset.UtcNow})
+            """, CancellationToken);
         await db.Database.MigrateAsync(CancellationToken);
         Assert.Equal(1, await db.OwnerAccounts.ExecuteDeleteAsync(CancellationToken));
 

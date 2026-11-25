@@ -424,6 +424,16 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<long?>("LastTotpStep")
+                        .HasColumnType("bigint")
+                        .HasColumnName("last_totp_step");
+
+                    b.Property<Guid>("PasskeyUserHandle")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("passkey_user_handle")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
                     b.Property<string>("PasswordHash")
                         .IsRequired()
                         .HasColumnType("text")
@@ -452,6 +462,46 @@ namespace Violet.Infrastructure.Persistence.Migrations
                     b.ToTable("owner_bootstrap_completion", null, t =>
                         {
                             t.HasCheckConstraint("ck_owner_bootstrap_completion_singleton", "id = 1");
+                        });
+                });
+
+            modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.OwnerPasskey", b =>
+                {
+                    b.Property<string>("RpId")
+                        .HasMaxLength(253)
+                        .HasColumnType("character varying(253)")
+                        .HasColumnName("rp_id");
+
+                    b.Property<byte[]>("CredentialId")
+                        .HasColumnType("bytea")
+                        .HasColumnName("credential_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<int>("OwnerAccountId")
+                        .HasColumnType("integer")
+                        .HasColumnName("owner_account_id");
+
+                    b.Property<byte[]>("PublicKey")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("public_key");
+
+                    b.Property<long>("SignCount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("sign_count");
+
+                    b.HasKey("RpId", "CredentialId");
+
+                    b.HasIndex("OwnerAccountId");
+
+                    b.ToTable("owner_passkeys", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_owner_passkeys_counter", "sign_count BETWEEN 0 AND 4294967295");
+
+                            t.HasCheckConstraint("ck_owner_passkeys_id_length", "octet_length(credential_id) BETWEEN 1 AND 1023");
                         });
                 });
 
@@ -686,6 +736,15 @@ namespace Violet.Infrastructure.Persistence.Migrations
                     b.HasOne("Violet.Infrastructure.Persistence.Entities.Tag", null)
                         .WithMany()
                         .HasForeignKey("TagId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.OwnerPasskey", b =>
+                {
+                    b.HasOne("Violet.Infrastructure.Persistence.Entities.OwnerAccount", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerAccountId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
