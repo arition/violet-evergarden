@@ -1,0 +1,39 @@
+using Violet.Infrastructure.Persistence.Entities;
+
+namespace Violet.Infrastructure.Ingestion;
+
+/// <summary>Checks which image assets can be referenced and which URLs have already been captured.</summary>
+public sealed record PreflightRequest(string?[]? Sha256Hashes, string?[]? CanonicalUrls);
+
+/// <summary>Advisory deduplication results and the current screenshot setting.</summary>
+public sealed record PreflightResult(PreflightImage[] Images, PreflightUrl[] Urls, bool VisualSnapshotsEnabled);
+
+/// <summary>Whether a validated image asset can be referenced without sending its bytes.</summary>
+public sealed record PreflightImage(string Sha256, bool Present);
+
+/// <summary>Whether an item has been captured at this canonical URL.</summary>
+public sealed record PreflightUrl(string CanonicalUrl, bool Present);
+
+/// <summary>Client-extracted webpage content, its media, and any client-generated archives.</summary>
+public sealed record WebpageCaptureRequest(string? Tier, string? Url, string? CanonicalUrl, string? ReferrerUrl,
+    string? Title, string? ReadableMarkdown, PageImageInput?[]? Images, string? HtmlSnapshot, byte[]? VisualSnapshot);
+
+/// <summary>One image occurrence on a webpage, with bytes required only for a new asset.</summary>
+public sealed record PageImageInput(string? Sha256, byte[]? Bytes, string? Role, string? SourceUrl);
+
+/// <summary>A standalone image, optionally with the canonical URL of the page on which it appeared.</summary>
+public sealed record ImageCaptureRequest(string? Tier, string? Sha256, byte[]? Bytes, string? Url,
+    string? CanonicalUrl, string? SourcePageUrl, string? ReferrerUrl, string? Title);
+
+/// <summary>The saved item identity and effective retention after the capture.</summary>
+public sealed record CaptureResult(Guid Id, string Tier, DateTimeOffset? ExpiresAt);
+
+/// <summary>A rejected capture request. A conflict can require retrying with current settings or bytes.</summary>
+public sealed class CaptureRejectedException(string message, bool isConflict = false) : Exception(message)
+{
+    /// <summary>Whether current storage or settings prevented the request from succeeding.</summary>
+    public bool IsConflict { get; } = isConflict;
+}
+
+/// <summary>Validated image bytes or a request to reuse the stored asset identified by this digest.</summary>
+internal sealed record CaptureImage(string Sha256, byte[]? Bytes, AssetRole Role, string? SourceUrl);

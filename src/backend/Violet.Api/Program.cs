@@ -1,11 +1,23 @@
 using Microsoft.EntityFrameworkCore;
+using Violet.Api;
+using Violet.Infrastructure.BlobStorage;
+using Violet.Infrastructure.Imaging;
+using Violet.Infrastructure.Ingestion;
 using Violet.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddDbContext<VioletDbContext>(options => options.UseNpgsql(
     builder.Configuration.GetConnectionString("Violet"), postgres => postgres.UseVector()));
+builder.Services.AddSingleton(services => new ContentAddressedBlobStore(
+    services.GetRequiredService<IConfiguration>()["Ingestion:BlobRoot"] is { } root && Path.IsPathFullyQualified(root)
+        ? root : throw new InvalidOperationException("Set Ingestion:BlobRoot to an absolute path to a trusted blob directory.")));
+builder.Services.AddSingleton<ImageDerivativePipeline>();
+builder.Services.AddScoped<BlobReferenceStore>();
+builder.Services.AddScoped<CaptureMediaStore>();
+builder.Services.AddScoped<CaptureService>();
 
 var app = builder.Build();
+app.MapDevelopmentIngestion();
 app.Run();
 
 /// <summary>
