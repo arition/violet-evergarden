@@ -1,16 +1,10 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
-using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.Formats.Webp;
-using SixLabors.ImageSharp.PixelFormats;
 using Violet.Infrastructure.BlobStorage;
-using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Persistence.Entities;
 using Xunit;
 
@@ -28,7 +22,7 @@ public sealed class CaptureEndpointsTests
     [Fact]
     public async Task PreflightReusesImageBytesAndLinksBothPageArrivalOrders()
     {
-        await using var test = new CaptureTest();
+        await using var test = new CaptureTestHost();
         var (bytes, hash) = await test.MakePngAsync();
         var pageUrl = $"{test.BaseUrl}/article";
         var otherPage = $"{test.BaseUrl}/later-page";
@@ -91,6 +85,9 @@ public sealed class CaptureEndpointsTests
         });
         Assert.NotEqual(first.Id, second.Id);
         Assert.Equal(new CaptureResponse(first.Id, "Vault", null), promoted);
+        var job = await test.Db.EnrichmentJobs.SingleAsync(job => job.ItemId == first.Id, test.Token);
+        Assert.Equal((EnrichmentPass.Deep, EnrichmentJobState.Pending), (job.Pass, job.State));
+        Assert.False(await test.Db.VaultSnapshotRequests.AnyAsync(request => request.ItemId == first.Id, test.Token));
 
         var asset = await test.Db.Assets.SingleAsync(asset => asset.Sha256 == hash, test.Token);
         Assert.Equal(("image/png", 48, 24, (long)bytes.Length), (asset.MimeType, asset.Width, asset.Height, asset.ByteSize));
@@ -121,7 +118,7 @@ public sealed class CaptureEndpointsTests
     [Fact]
     public async Task PromotesStreamWebpageAndRetainsDefaultHtmlArchive()
     {
-        await using var test = new CaptureTest();
+        await using var test = new CaptureTestHost();
         await test.SetSettingAsync("stream_ttl_days", 14);
         var url = $"{test.BaseUrl}/archive";
         const string html = "<!doctype html><html><head><title>Capture</title></head><body>Article</body></html>";
@@ -156,6 +153,9 @@ public sealed class CaptureEndpointsTests
         Assert.Equal(new CaptureResponse(stream.Id, "Vault", null), vault);
         Assert.Equal(vault, passive);
         Assert.Equal(vault, repeat);
+        var job = await test.Db.EnrichmentJobs.SingleAsync(job => job.ItemId == vault.Id, test.Token);
+        Assert.Equal((EnrichmentPass.Deep, EnrichmentJobState.Pending), (job.Pass, job.State));
+        Assert.False(await test.Db.VaultSnapshotRequests.AnyAsync(request => request.ItemId == vault.Id, test.Token));
         var saved = await test.ItemAsync(stream.Id);
         Assert.Equal(before.CapturedAt, saved.CapturedAt);
         Assert.Equal((StorageTier.Vault, "Saved title", "# Article"), (saved.Tier, saved.Title, saved.ReadableMarkdown));
@@ -171,7 +171,7 @@ public sealed class CaptureEndpointsTests
     [Fact]
     public async Task StoresVisualSnapshotsOnlyWhenEnabledAndKeepsSharedArchives()
     {
-        await using var test = new CaptureTest();
+        await using var test = new CaptureTestHost();
         await test.SetSettingAsync("visual_snapshots_enabled", true);
         Assert.True((await test.PostAsync<PreflightResponse>("preflight", new { })).VisualSnapshotsEnabled);
         const string firstHtml = "<!doctype html><html><body>Original</body></html>";
@@ -230,7 +230,7 @@ public sealed class CaptureEndpointsTests
     [Fact]
     public async Task RejectsUnvalidatedUploadsAndRechecksStoredBlobsAtCapture()
     {
-        await using var test = new CaptureTest();
+        await using var test = new CaptureTestHost();
         var (bytes, hash) = await test.MakePngAsync();
         var url = $"{test.BaseUrl}/invalid";
         var invalid = "not an image"u8.ToArray();
@@ -258,7 +258,7 @@ public sealed class CaptureEndpointsTests
     [Fact]
     public async Task ConcurrentCapturesConvergeOnSharedAssetAndItem()
     {
-        await using var test = new CaptureTest();
+        await using var test = new CaptureTestHost();
         var (bytes, hash) = await test.MakePngAsync();
         var url = $"{test.BaseUrl}/race";
         var page = new { tier = "Stream", url, images = new[] { new { bytes, role = "Primary" } } };
@@ -286,121 +286,4 @@ public sealed class CaptureEndpointsTests
 
     /// <summary>Capture status for a canonical URL.</summary>
     private sealed record UrlPresence(string CanonicalUrl, bool Present);
-
-    /// <summary>Hosts the API on an ephemeral loopback port and cleans up the test's committed rows and files.</summary>
-    private sealed class CaptureTest : IAsyncDisposable
-    {
-        private readonly TestBlobDirectory directory;
-        private readonly WebApplicationFactory<Program> factory;
-        private readonly HttpClient client;
-        private readonly List<string> hashes = [];
-        private readonly Dictionary<string, SystemSetting> settings = [];
-
-        /// <summary>Starts an opt-in local host against the explicitly selected test database.</summary>
-        internal CaptureTest()
-        {
-            Db = PostgresTestDatabase.CreateContext();
-            directory = new TestBlobDirectory();
-            factory = DevelopmentIngestionEndpointsTests.CreateFactory("Development", isEnabled: true,
-                blobRoot: directory.Path, connectionString: Environment.GetEnvironmentVariable("VIOLET_TEST_POSTGRES"));
-            factory.UseKestrel(0);
-            client = factory.CreateClient();
-        }
-
-        /// <summary>Observes committed metadata through an independent connection.</summary>
-        internal VioletDbContext Db { get; }
-
-        /// <summary>Unique URL prefix for this test's item identities.</summary>
-        internal string BaseUrl { get; } = $"https://example.test/{Guid.NewGuid():N}";
-
-        /// <summary>Stops the test on cancellation.</summary>
-        internal CancellationToken Token { get; } = TestContext.Current.CancellationToken;
-
-        /// <summary>Posts JSON and reads the successful response.</summary>
-        internal async Task<T> PostAsync<T>(string route, object request)
-        {
-            using var response = await client.PostAsJsonAsync($"/api/ingest/{route}", request, Token);
-            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(Token));
-            return Assert.IsType<T>(await response.Content.ReadFromJsonAsync<T>(Token));
-        }
-
-        /// <summary>Posts JSON and checks the rejection status.</summary>
-        internal async Task ExpectAsync(string route, object request, HttpStatusCode status)
-        {
-            using var response = await client.PostAsJsonAsync($"/api/ingest/{route}", request, Token);
-            Assert.True(status == response.StatusCode, $"Expected {status}; received {response.StatusCode}: {await response.Content.ReadAsStringAsync(Token)}");
-        }
-
-        /// <summary>Commits a setting for the test HTTP host to read.</summary>
-        internal async Task SetSettingAsync<T>(string key, T value)
-        {
-            if (!settings.TryGetValue(key, out var setting))
-            {
-                setting = new SystemSetting { Key = key, Value = JsonSerializer.SerializeToElement(value) };
-                Db.SystemSettings.Add(setting);
-                settings.Add(key, setting);
-            }
-            else
-            {
-                setting.Value = JsonSerializer.SerializeToElement(value);
-            }
-            await Db.SaveChangesAsync(Token);
-        }
-
-        /// <summary>Creates an image whose pixels and digest are private to this test.</summary>
-        internal async Task<(byte[] Bytes, string Sha256)> MakePngAsync()
-        {
-            using var image = new Image<Rgba32>(48, 24);
-            var salt = RandomNumberGenerator.GetBytes(48);
-            image.ProcessPixelRows(accessor =>
-            {
-                for (var y = 0; y < accessor.Height; y++)
-                {
-                    var row = accessor.GetRowSpan(y);
-                    for (var x = 0; x < row.Length; x++)
-                    {
-                        row[x] = new Rgba32(salt[x], (byte)(y * 10), salt[(x + y) % salt.Length]);
-                    }
-                }
-            });
-            using var stream = new MemoryStream();
-            await image.SaveAsync(stream, new PngEncoder(), Token);
-            var bytes = stream.ToArray();
-            var hash = ComputeSha256(bytes);
-            hashes.Add(hash);
-            return (bytes, hash);
-        }
-
-        /// <summary>Reads item metadata fresh after an HTTP write.</summary>
-        internal Task<Item> ItemAsync(Guid id) => Db.Items.AsNoTracking().SingleAsync(item => item.Id == id, Token);
-
-        /// <summary>Checks which shared assets the capture links.</summary>
-        internal Task<ItemAsset[]> LinksAsync(Guid id) => Db.ItemAssets.AsNoTracking().Where(link => link.ItemId == id).ToArrayAsync(Token);
-
-        /// <summary>Lists the files stored by this test host.</summary>
-        internal string[] Files() => Directory.GetFiles(directory.Path, "*", SearchOption.AllDirectories);
-
-        /// <summary>Reads a stored blob through the public verification API.</summary>
-        internal async Task<byte[]> ReadBlobAsync(string hash, BlobEncoding encoding = BlobEncoding.Raw)
-        {
-            using var content = new MemoryStream();
-            await directory.OpenStore().CopyToAsync(hash, content, encoding, Token);
-            return content.ToArray();
-        }
-
-        /// <inheritdoc />
-        public async ValueTask DisposeAsync()
-        {
-            client.Dispose();
-            await factory.DisposeAsync();
-            await using var db = Db;
-            using (directory)
-            {
-                await db.Items.Where(item => item.CanonicalUrl!.StartsWith(BaseUrl)).ExecuteDeleteAsync();
-                await db.Assets.Where(asset => hashes.Contains(asset.Sha256)).ExecuteDeleteAsync();
-                var keys = settings.Keys.ToArray();
-                await db.SystemSettings.Where(setting => keys.Contains(setting.Key)).ExecuteDeleteAsync();
-            }
-        }
-    }
 }

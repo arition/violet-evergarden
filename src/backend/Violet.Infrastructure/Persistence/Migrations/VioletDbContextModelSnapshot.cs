@@ -579,6 +579,28 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.VaultSnapshotRequest", b =>
+                {
+                    b.Property<Guid>("ItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("item_id");
+
+                    b.Property<bool>("RequestHtml")
+                        .HasColumnType("boolean")
+                        .HasColumnName("request_html");
+
+                    b.Property<bool>("RequestVisual")
+                        .HasColumnType("boolean")
+                        .HasColumnName("request_visual");
+
+                    b.HasKey("ItemId");
+
+                    b.ToTable("vault_snapshot_requests", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_vault_snapshot_requests_output", "request_html OR request_visual");
+                        });
+                });
+
             modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.CollectionItem", b =>
                 {
                     b.HasOne("Violet.Infrastructure.Persistence.Entities.Collection", null)
@@ -668,6 +690,15 @@ namespace Violet.Infrastructure.Persistence.Migrations
                     b.HasOne("Violet.Infrastructure.Persistence.Entities.Item", null)
                         .WithMany()
                         .HasForeignKey("ItemId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.VaultSnapshotRequest", b =>
+                {
+                    b.HasOne("Violet.Infrastructure.Persistence.Entities.Item", null)
+                        .WithOne()
+                        .HasForeignKey("Violet.Infrastructure.Persistence.Entities.VaultSnapshotRequest", "ItemId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

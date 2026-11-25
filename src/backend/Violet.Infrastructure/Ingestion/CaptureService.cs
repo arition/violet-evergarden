@@ -17,7 +17,6 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
     ILogger<CaptureService> logger)
 {
     private const string StreamTtlKey = "stream_ttl_days";
-    private const string VisualSnapshotsKey = "visual_snapshots_enabled";
     private const int DefaultStreamTtlDays = 30;
     private const int MinStreamTtlDays = 1;
     private const int MaxStreamTtlDays = 3650;
@@ -35,7 +34,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             .Select(item => item.CanonicalUrl!).Distinct().ToArrayAsync(cancellationToken)).ToHashSet();
         return new PreflightResult(await media.PreflightAsync(hashes, cancellationToken),
             [.. urls.Select(url => new PreflightUrl(url, knownUrls.Contains(url)))],
-            await AreVisualSnapshotsEnabledAsync(cancellationToken));
+            await VaultPromotion.AreVisualSnapshotsEnabledAsync(db, cancellationToken));
     }
 
     /// <summary>Saves a webpage or updates its existing item in place, promoting it on a Vault resave.</summary>
@@ -59,17 +58,23 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
         await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             await LockCaptureAsync(GetPageLockIdentity(canonicalUrl), cancellationToken);
-            var existing = await FindWebpageAsync(canonicalUrl, cancellationToken);
+            var existing = await ItemWriteLocks.FindWebpageAsync(db, canonicalUrl, cancellationToken);
             var html = request.HtmlSnapshot is { } document ? new SnapshotUpload(CaptureInput.EncodeHtml(document), BlobEncoding.ZstandardHtml) : null;
             SnapshotUpload? visual = null;
+            VaultSnapshotRequest? pendingRequest = null;
+            var areVisualSnapshotsEnabled = false;
             if (tier == StorageTier.Vault)
             {
-                var areVisualSnapshotsEnabled = await AreVisualSnapshotsEnabledAsync(cancellationToken);
+                areVisualSnapshotsEnabled = await VaultPromotion.AreVisualSnapshotsEnabledAsync(db, cancellationToken);
+                if (existing?.Tier == StorageTier.Vault)
+                {
+                    pendingRequest = await db.VaultSnapshotRequests.FindAsync([existing.Id], cancellationToken);
+                }
                 if (html is null && existing?.HtmlSnapshotBlob is null)
                 {
                     throw new CaptureRejectedException("A Vault webpage requires an HTML snapshot.");
                 }
-                if (!areVisualSnapshotsEnabled && request.VisualSnapshot is not null)
+                if (!areVisualSnapshotsEnabled && pendingRequest?.RequestVisual != true && request.VisualSnapshot is not null)
                 {
                     throw new CaptureRejectedException("Visual snapshots are disabled.", isConflict: true);
                 }
@@ -110,7 +115,12 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
                 replacedVisual = item.VisualSnapshotBlob;
                 item.VisualSnapshotBlob = visual.Sha256;
             }
-            await ApplyTierAsync(item, tier, now, cancellationToken);
+            await ApplyTierAsync(item, tier, existing is not null, areVisualSnapshotsEnabled, now, cancellationToken);
+            if (pendingRequest is not null && (!pendingRequest.RequestHtml || item.HtmlSnapshotBlob is not null) &&
+                (!pendingRequest.RequestVisual || item.VisualSnapshotBlob is not null))
+            {
+                db.VaultSnapshotRequests.Remove(pendingRequest);
+            }
 
             var links = new Dictionary<(Guid AssetId, AssetRole Role), string?>();
             foreach (var image in observedImages)
@@ -162,11 +172,9 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         // A page and all its observations take the same capture lock, so whichever arrives second can link both.
         await LockCaptureAsync(sourcePageUrl is not null ? GetPageLockIdentity(sourcePageUrl) : $"image:{image.Sha256}:{canonicalUrl}", cancellationToken);
+        var parent = sourcePageUrl is not null ? await ItemWriteLocks.FindWebpageAsync(db, sourcePageUrl, cancellationToken) : null;
+        var existing = await ItemWriteLocks.FindImageAsync(db, image.Sha256, canonicalUrl, sourcePageUrl, cancellationToken);
         var assetId = (await media.AttachAsync([image], null, null, cancellationToken))[image.Sha256];
-        var existing = await db.Items.Where(item => item.Kind == ItemKind.Image && item.PrimaryAssetId == assetId &&
-                item.CanonicalUrl == canonicalUrl && item.SourcePageUrl == sourcePageUrl)
-            .OrderByDescending(item => item.Tier == StorageTier.Vault).ThenBy(item => item.CapturedAt).ThenBy(item => item.Id)
-            .FirstOrDefaultAsync(cancellationToken);
         var now = DateTimeOffset.UtcNow;
         var item = existing ?? CreateItem(ItemKind.Image, now);
         if (existing is null || existing.Tier == StorageTier.Stream || tier == StorageTier.Vault)
@@ -178,9 +186,9 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             item.ReferrerUrl = request.ReferrerUrl ?? item.ReferrerUrl;
             item.Title = request.Title ?? item.Title;
         }
-        await ApplyTierAsync(item, tier, now, cancellationToken);
+        await ApplyTierAsync(item, tier, existing is not null, areVisualSnapshotsEnabled: false, now, cancellationToken);
         await LinkAssetsAsync(item, new() { [(assetId, AssetRole.Primary)] = image.SourceUrl }, cancellationToken);
-        if (sourcePageUrl is not null && await FindWebpageAsync(sourcePageUrl, cancellationToken) is { } parent)
+        if (parent is not null)
         {
             await LinkAssetsAsync(parent, new() { [(assetId, AssetRole.Viewport)] = image.SourceUrl }, cancellationToken);
         }
@@ -190,19 +198,19 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
         return ToResult(item);
     }
 
-    /// <summary>Finds the existing webpage to update, favoring a Vault item if old data has duplicates.</summary>
-    private Task<Item?> FindWebpageAsync(string canonicalUrl, CancellationToken cancellationToken) =>
-        db.Items.Where(item => item.Kind == ItemKind.Webpage && item.CanonicalUrl == canonicalUrl)
-            .OrderByDescending(item => item.Tier == StorageTier.Vault).ThenBy(item => item.CapturedAt).ThenBy(item => item.Id)
-            .FirstOrDefaultAsync(cancellationToken);
+    /// <summary>Finds observations and keeps their source items from expiring before the page links them.</summary>
+    private async Task<CaptureImage[]> FindViewportImagesAsync(string canonicalUrl, CancellationToken cancellationToken)
+    {
+        var assets = await db.Database.SqlQuery<ViewportAsset>($"""
+            SELECT a.sha256 AS "Sha256", i.url AS "Url" FROM items i JOIN assets a ON i.primary_asset_id = a.id
+            WHERE i.kind = 'Image' AND i.source_page_url = {canonicalUrl}
+            ORDER BY i.captured_at DESC, i.id FOR KEY SHARE OF i
+            """).ToArrayAsync(cancellationToken);
+        return [.. assets.Select(asset => new CaptureImage(asset.Sha256, null, AssetRole.Viewport, asset.Url))];
+    }
 
-    /// <summary>Finds assets observed before their parent webpage arrived.</summary>
-    private Task<CaptureImage[]> FindViewportImagesAsync(string canonicalUrl, CancellationToken cancellationToken) =>
-        (from item in db.Items
-         where item.Kind == ItemKind.Image && item.SourcePageUrl == canonicalUrl
-         join asset in db.Assets on item.PrimaryAssetId equals asset.Id
-         orderby item.CapturedAt descending, item.Id
-         select new CaptureImage(asset.Sha256, null, AssetRole.Viewport, item.Url)).ToArrayAsync(cancellationToken);
+    /// <summary>A media source observed before its parent webpage arrived.</summary>
+    private sealed record ViewportAsset(string Sha256, string? Url);
 
     /// <summary>Serializes capture identities independently of the blob store's single-bigint lock namespace.</summary>
     private Task<int> LockCaptureAsync(string identity, CancellationToken cancellationToken)
@@ -259,12 +267,12 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
     }
 
     /// <summary>Applies a rolling Stream TTL without allowing a passive capture to demote a Vault save.</summary>
-    private async Task ApplyTierAsync(Item item, StorageTier requested, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task ApplyTierAsync(Item item, StorageTier requested, bool isExisting, bool areVisualSnapshotsEnabled,
+        DateTimeOffset now, CancellationToken cancellationToken)
     {
         if (requested == StorageTier.Vault || item.Tier == StorageTier.Vault)
         {
-            item.Tier = StorageTier.Vault;
-            item.ExpiresAt = null;
+            VaultPromotion.Apply(db, item, isExisting, areVisualSnapshotsEnabled, now);
             return;
         }
         var setting = await ReadSettingAsync(StreamTtlKey, cancellationToken);
@@ -272,10 +280,6 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             ? configuredDays : DefaultStreamTtlDays;
         item.ExpiresAt = (item.CapturedAt > now ? item.CapturedAt : now).AddDays(days);
     }
-
-    /// <summary>Reads the visual snapshot opt-in; missing or non-boolean values leave it off.</summary>
-    private async Task<bool> AreVisualSnapshotsEnabledAsync(CancellationToken cancellationToken) =>
-        (await ReadSettingAsync(VisualSnapshotsKey, cancellationToken)).ValueKind == JsonValueKind.True;
 
     /// <summary>Reads only the requested setting without tracking it for writes.</summary>
     private Task<JsonElement> ReadSettingAsync(string key, CancellationToken cancellationToken) =>

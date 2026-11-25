@@ -23,11 +23,13 @@ public sealed class DevelopmentIngestionEndpointsTests
         await using var factory = CreateFactory(environment, isEnabled, hasForwardedHeaders);
         factory.UseKestrel(0);
         using var client = factory.CreateClient();
-        foreach (var route in new[] { "preflight", "webpage", "image" })
+        foreach (var route in new[] { "/api/ingest/preflight", "/api/ingest/webpage", "/api/ingest/image", "/api/collections" })
         {
-            using var response = await client.PostAsJsonAsync($"/api/ingest/{route}", new { }, cancellationToken);
+            using var response = await client.PostAsJsonAsync(route, new { }, cancellationToken);
             Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         }
+        using var promote = await client.PutAsync($"/api/items/{Guid.NewGuid()}/promote", null, cancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, promote.StatusCode);
     }
 
     /// <summary>A local socket alone is insufficient, and non-JSON browser forms cannot invoke the routes.</summary>
@@ -45,9 +47,17 @@ public sealed class DevelopmentIngestionEndpointsTests
         using var nonLocalHost = await client.SendAsync(request, cancellationToken);
         Assert.Equal(HttpStatusCode.NotFound, nonLocalHost.StatusCode);
 
+        using var curation = new HttpRequestMessage(HttpMethod.Put, $"/api/items/{Guid.NewGuid()}/promote");
+        curation.Headers.Host = "not-local.example";
+        using var nonLocalCuration = await client.SendAsync(curation, cancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, nonLocalCuration.StatusCode);
+
         using var plainText = new StringContent("{}", Encoding.UTF8, "text/plain");
         using var nonJson = await client.PostAsync("/api/ingest/image", plainText, cancellationToken);
         Assert.Equal(HttpStatusCode.UnsupportedMediaType, nonJson.StatusCode);
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string> { ["name"] = "Board" });
+        using var nonJsonCollection = await client.PostAsync("/api/collections", form, cancellationToken);
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, nonJsonCollection.StatusCode);
     }
 
     /// <summary>Rejects oversized JSON on the small preflight route before opening storage.</summary>
@@ -65,16 +75,19 @@ public sealed class DevelopmentIngestionEndpointsTests
     }
 
     /// <summary>Forwarded headers cannot turn a remote TCP peer into a local caller.</summary>
-    [Fact]
-    public async Task RejectsNonLoopbackPeerWithSpoofedForwardedAddress()
+    [Theory]
+    [InlineData("POST", "/api/ingest/preflight")]
+    [InlineData("GET", "/api/collections")]
+    [InlineData("PUT", "/api/items/11111111-1111-1111-1111-111111111111/promote")]
+    public async Task RejectsNonLoopbackPeerWithSpoofedForwardedAddress(string method, string path)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         await using var factory = CreateFactory("Development", isEnabled: true);
         var response = await factory.Server.SendAsync(context =>
         {
             context.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.7");
-            context.Request.Method = "POST";
-            context.Request.Path = "/api/ingest/preflight";
+            context.Request.Method = method;
+            context.Request.Path = path;
             context.Request.Host = new HostString("localhost");
             context.Request.Headers["X-Forwarded-For"] = "127.0.0.1";
         }, cancellationToken);
@@ -83,7 +96,7 @@ public sealed class DevelopmentIngestionEndpointsTests
 
     /// <summary>Configures ingestion independently of the test runner's environment and connection defaults.</summary>
     internal static WebApplicationFactory<Program> CreateFactory(string environment, bool isEnabled, bool hasForwardedHeaders = false,
-        string? blobRoot = null, string? connectionString = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        string? blobRoot = null, string? connectionString = null, bool isRetentionEnabled = false) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
     {
         builder.UseEnvironment(environment);
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -92,6 +105,7 @@ public sealed class DevelopmentIngestionEndpointsTests
             ["Ingestion:EnableDevelopmentEndpoints"] = isEnabled.ToString(),
             ["Ingestion:BlobRoot"] = blobRoot,
             ["ConnectionStrings:Violet"] = connectionString,
+            ["Retention:Enabled"] = isRetentionEnabled.ToString(),
         }));
     });
 }

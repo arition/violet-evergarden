@@ -7,7 +7,7 @@ dotnet build
 dotnet test
 ```
 
-`Violet.Core` has no external dependencies. `Violet.Infrastructure` holds the EF Core schema, migrations, blob storage, image processing, and capture service. `Violet.Api` hosts ASP.NET Core. The default test run exercises the API in memory and on ephemeral loopback ports, and skips the opt-in PostgreSQL tests.
+`Violet.Core` has no external dependencies. `Violet.Infrastructure` holds the EF Core schema, migrations, blob storage, image processing, capture, curation, and retention services. `Violet.Api` hosts ASP.NET Core. The default test run exercises the API in memory and on ephemeral loopback ports, and skips the opt-in PostgreSQL tests.
 
 ImageSharp warns if no Six Labors license key is configured for a Debug build. For Release builds, [configure a valid key](https://docs.sixlabors.com/articles/imagesharp/index.html#how-to-use-the-license-file) for `Violet.Infrastructure` before building.
 
@@ -24,11 +24,11 @@ dotnet ef database update --project Violet.Infrastructure --startup-project Viol
 
 The API does not apply migrations at startup. The initial migration creates an empty schema; it does not seed an owner or credentials.
 
-To run the PostgreSQL tests, apply the migration to a fresh, disposable database first. Set `VIOLET_TEST_POSTGRES` to that database's connection string, then run `dotnet test --configuration Debug`. The tests do not apply migrations. Schema tests roll back their writes. Blob lifetime and capture tests commit and clean up their own rows, including temporary capture settings.
+To run the PostgreSQL tests, apply the migration to a fresh, disposable database first. Set `VIOLET_TEST_POSTGRES` to that database's connection string, then run `dotnet test --configuration Debug`. The tests do not apply migrations. Schema tests roll back their writes. Blob lifetime, capture, curation, and retention tests commit and clean up their own rows, including temporary capture settings.
 
 ## Local capture API
 
-These routes have no owner authentication yet. To exercise them locally, set `ASPNETCORE_ENVIRONMENT=Development`, `Ingestion__EnableDevelopmentEndpoints=true`, and `Ingestion__BlobRoot` to the absolute path of a trusted blob directory. Use a direct loopback Kestrel listener such as `ASPNETCORE_URLS=http://127.0.0.1:5100` and the migrated database from the previous section. Do not expose or proxy this listener. The routes require a loopback peer and loopback HTTP Host. They provide no CORS access, do not use forwarded headers to identify clients, and are not mapped outside Development or when automatic ASP.NET Core forwarded headers are enabled.
+The capture and curation routes have no owner authentication yet. To exercise them locally, set `ASPNETCORE_ENVIRONMENT=Development`, `Ingestion__EnableDevelopmentEndpoints=true`, and `Ingestion__BlobRoot` to the absolute path of a trusted blob directory. Use a direct loopback Kestrel listener such as `ASPNETCORE_URLS=http://127.0.0.1:5100` and the migrated database from the previous section. Do not expose or proxy this listener. The routes require a loopback peer and loopback HTTP Host. They provide no CORS access, do not use forwarded headers to identify clients, and are not mapped outside Development or when automatic ASP.NET Core forwarded headers are enabled.
 
 | JSON POST | Request | Success |
 |---|---|---|
@@ -40,11 +40,35 @@ Use `Stream` or `Vault` for `tier`. Digests are lowercase SHA-256 hex. `bytes` a
 
 Only HTTP(S) URLs are accepted. Canonical URLs drop fragments and default ports; path and query remain part of the identity. Webpages deduplicate by canonical URL. Images deduplicate by exact asset, canonical image URL, and source page context. Send the webpage's canonical URL as `sourcePageUrl` to link the image to that page in either capture order. A Vault resave upgrades the matching Stream item in place and clears its expiry; subsequent Stream captures cannot demote it. Set `stream_ttl_days` in `system_settings` to a JSON integer from 1 to 3650 (default 30).
 
-A Vault webpage needs a client-generated single-file HTML document unless it already has one. Clients inline resources before submitting `htmlSnapshot`. The server checks the document shape and encodes it as UTF-8; it does not sanitize the HTML or serve it. The `visual_snapshots_enabled` setting (JSON boolean, default `false`) permits client-generated full-page PNG/WebP screenshots and requires one if a Vault save is missing it. Omitting an existing snapshot retains it. Stream captures cannot carry snapshots.
+A Vault webpage needs a client-generated single-file HTML document unless it already has one. Clients inline resources before submitting `htmlSnapshot`. The server checks the document shape and encodes it as UTF-8; it does not sanitize the HTML or serve it. The `visual_snapshots_enabled` setting (JSON boolean, default `false`) permits client-generated full-page PNG/WebP screenshots and requires one if a Vault save is missing it. Omitting an existing snapshot retains it. A later Vault save can supply a screenshot requested at promotion even if the setting has since been switched off. Stream captures cannot carry snapshots.
 
 Preflight accepts up to 64 hashes and 64 URLs in a 128 KiB JSON body. Captures accept up to 32 webpage images in a 64 MiB JSON body, with a 16 MiB limit per image or UTF-8 HTML document and a 32-million-pixel limit per image. Invalid inputs return `400`; stale image references or a mismatch with the current screenshot setting return `409`.
 
-Standalone promotion with snapshot scheduling, bare-URL fetching and rendering, owner authentication, signed snapshot serving, and background enrichment jobs are implemented separately.
+## Local curation API
+
+Use the same Development flag and direct loopback listener as for capture. The routes below are not mapped in Production.
+
+| Method and route | Request | Success |
+|---|---|---|
+| `GET /api/items/{id}/curation` | None | Item `id`, `tier`, `expiresAt`, `isFavorite`, `tags` (`id`, `name`, `source`), and `collectionIds`. |
+| `PUT /api/items/{id}/promote` | None | `204`; keeps the original item ID and clears expiry. |
+| `PUT /api/items/{id}/favorite` | `{"isFavorite": true}` or `false`. | `204`; protects an item from TTL without changing its tier or expiry. |
+| `POST /api/items/{id}/tags/manual` | `{"name": "..."}` | `204`; adds a manual assignment. |
+| `PUT /api/items/{id}/tags/ai/{tagId}/accept` | None | `204`; converts an AI assignment to manual. |
+| `DELETE /api/items/{id}/tags/{source}/{tagId}` | `source` is `manual` or `ai`. | `204`; removes only that assignment. |
+| `GET /api/collections`, `POST /api/collections` | No body for GET; `{"name": "..."}` for POST. | List of collections, or `201` with the new collection. |
+| `GET /api/collections/{collectionId}` | None | Collection `id`, `name`, `createdAt`, and `itemIds`. |
+| `PUT /api/collections/{collectionId}` | `{"name": "..."}` | `204`; renames the collection. |
+| `DELETE /api/collections/{collectionId}` | None | `204`; deletes its memberships, not the captures. |
+| `PUT` or `DELETE /api/collections/{collectionId}/items/{id}` | None | `204`; adds or removes the membership without copying the item. |
+
+Missing items, collections, or tags to accept return `404`. Names are trimmed and limited to 256 characters. Adding a manual tag with the same name as an AI tag leaves the two assignments distinct until the AI tag is accepted or removed. Removing a favorite from an already expired Stream capture makes it eligible for the next sweep. Collection membership does not protect a Stream item from expiry.
+
+Both standalone promotion and a Vault resave of an existing Stream item enqueue a pending Deep enrichment job in the same transaction as the upgrade. Standalone promotion stores a `vault_snapshot_requests` row for any missing webpage outputs: HTML by default and a screenshot if enabled at promotion. A later Vault capture removes the request once all requested outputs are stored. Bare-URL fetching and rendering, job execution, owner authentication, and signed snapshot serving are separate work.
+
+## Stream retention
+
+The worker runs when the database and absolute blob root are configured. Set `Retention__Enabled=false` to suspend it. It starts a sweep at startup and processes up to 32 expired, non-favorite Stream items per transaction. It waits one minute between sweeps, or one second after a full batch. It skips locked items and retries failed sweeps on the next pass. Shared assets stay in place while any item references them through `primary_asset_id` or `item_assets`. Capture locks existing items before taking blob locks so a concurrent sweep cannot delete an item that capture is refreshing or promoting.
 
 ## Blob storage contract
 
@@ -52,4 +76,4 @@ Use the same trusted blob directory (normally `/data/blobs`) for every process s
 
 To add or change a database reference, start an explicit `READ COMMITTED` transaction and call `BlobReferenceStore.LockReferencesAsync` once with all digests the operation will attach. Under those locks, write blobs with the expected digests or verify the existing files in the encoding each role needs, then save and commit the metadata. The PostgreSQL locks last until the transaction ends, including when another process does the cleanup. SQL writers that bypass this contract can create references to missing files.
 
-Commit reference removals before passing candidate digests to `DeleteIfUnreferencedAsync`. Cleanup takes the same lock in its own transaction and keeps the files if any asset row names the digest as its original or thumbnail, or if any item row names it in either snapshot column. An asset row keeps its files even without an item link. A future reaper can remove unused metadata first and retry file cleanup; a failed reference write can leave an unreferenced file because the filesystem does not roll back with PostgreSQL.
+Commit reference removals before passing candidate digests to `DeleteIfUnreferencedAsync`. Cleanup takes the same lock in its own transaction and keeps the files if any asset row names the digest as its original or thumbnail, or if any item row names it in either snapshot column. An asset row keeps its files even without an item link. The retention worker removes asset rows only if its batch removed their last item link, then checks all asset and snapshot references before deleting files. It retries file cleanup once and logs the digest on failure. A crash after the metadata commit, a persistent cleanup failure, or a rolled-back file publication can leave unreferenced files. Sweeps do not scan for unrelated orphan files.

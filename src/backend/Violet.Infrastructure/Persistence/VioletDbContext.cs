@@ -30,6 +30,9 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
     /// <summary>Captured webpages and standalone images (<c>items</c>).</summary>
     public DbSet<Item> Items => Set<Item>();
 
+    /// <summary>Snapshot requests created by Stream-to-Vault promotion (<c>vault_snapshot_requests</c>).</summary>
+    public DbSet<VaultSnapshotRequest> VaultSnapshotRequests => Set<VaultSnapshotRequest>();
+
     /// <summary>Deduplicated media blobs and local visual derivatives (<c>assets</c>).</summary>
     public DbSet<Asset> Assets => Set<Asset>();
 
@@ -154,6 +157,15 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
             .IsGeneratedTsVectorColumn(FullTextSearchConfig, nameof(Item.Title), nameof(Item.Url), nameof(Item.CanonicalUrl),
                 nameof(Item.Domain), nameof(Item.ReadableMarkdown), nameof(Item.Notes));
         item.HasIndex(SearchVectorPropertyName).HasMethod("gin");
+
+        var snapshotRequest = modelBuilder.Entity<VaultSnapshotRequest>();
+        snapshotRequest.ToTable("vault_snapshot_requests", table =>
+            table.HasCheckConstraint("ck_vault_snapshot_requests_output", "request_html OR request_visual"));
+        snapshotRequest.HasKey(x => x.ItemId);
+        snapshotRequest.Property(x => x.ItemId).HasColumnName("item_id");
+        snapshotRequest.Property(x => x.RequestHtml).HasColumnName("request_html");
+        snapshotRequest.Property(x => x.RequestVisual).HasColumnName("request_visual");
+        snapshotRequest.HasOne<Item>().WithOne().HasForeignKey<VaultSnapshotRequest>(x => x.ItemId);
 
         var asset = modelBuilder.Entity<Asset>();
         asset.ToTable("assets", table =>

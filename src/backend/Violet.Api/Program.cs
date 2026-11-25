@@ -1,9 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using Violet.Api;
 using Violet.Infrastructure.BlobStorage;
+using Violet.Infrastructure.Curation;
 using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Ingestion;
 using Violet.Infrastructure.Persistence;
+using Violet.Infrastructure.Retention;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddDbContext<VioletDbContext>(options => options.UseNpgsql(
@@ -15,9 +17,12 @@ builder.Services.AddSingleton<ImageDerivativePipeline>();
 builder.Services.AddScoped<BlobReferenceStore>();
 builder.Services.AddScoped<CaptureMediaStore>();
 builder.Services.AddScoped<CaptureService>();
+builder.Services.AddScoped<CurationService>();
+builder.Services.AddScoped<StreamRetentionReaper>();
+builder.Services.AddHostedService<StreamRetentionWorker>();
 
 var app = builder.Build();
-app.MapDevelopmentIngestion();
+app.MapLocalDevelopmentEndpoints();
 app.Run();
 
 /// <summary>

@@ -99,7 +99,17 @@ public sealed class CaptureMediaStore(VioletDbContext db, BlobReferenceStore ref
             }
             else if (!preparedBySha256.ContainsKey(hash))
             {
-                throw new CaptureRejectedException("An image reference is unavailable. Try again with its bytes.", isConflict: true);
+                if (uploadsBySha256[hash] is not { } bytes)
+                {
+                    throw new CaptureRejectedException("An image reference is unavailable. Try again with its bytes.", isConflict: true);
+                }
+                // The last reference was reaped while we waited. Reuse the locks if they cover the regenerated preview.
+                var upload = await PrepareImageAsync(bytes, cancellationToken);
+                if (!lockedDigests.Contains(upload.ThumbnailSha256))
+                {
+                    throw new CaptureRejectedException("An image changed during capture. Run preflight and try again.", isConflict: true);
+                }
+                preparedBySha256.Add(hash, upload);
             }
         }
 
