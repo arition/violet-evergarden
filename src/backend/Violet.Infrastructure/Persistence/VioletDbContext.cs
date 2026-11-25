@@ -18,6 +18,9 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
     /// <summary>Singleton owner account row (<c>owner_account</c>).</summary>
     public DbSet<OwnerAccount> OwnerAccounts => Set<OwnerAccount>();
 
+    /// <summary>Durable record of completed owner setup.</summary>
+    internal DbSet<OwnerBootstrapCompletion> OwnerBootstrapCompletions => Set<OwnerBootstrapCompletion>();
+
     /// <summary>Issued cookie sessions (<c>sessions</c>).</summary>
     public DbSet<Session> Sessions => Set<Session>();
 
@@ -77,6 +80,11 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         owner.Property(x => x.PasswordHash).HasColumnName("password_hash");
         owner.Property(x => x.ProtectedTotpSecret).HasColumnName("protected_totp_secret");
         owner.Property(x => x.CreatedAt).HasColumnName("created_at");
+
+        var completion = modelBuilder.Entity<OwnerBootstrapCompletion>();
+        completion.ToTable("owner_bootstrap_completion", table =>
+            table.HasCheckConstraint("ck_owner_bootstrap_completion_singleton", $"id = {OwnerAccount.SingletonId}"));
+        completion.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
 
         var session = modelBuilder.Entity<Session>();
         session.ToTable("sessions", table =>

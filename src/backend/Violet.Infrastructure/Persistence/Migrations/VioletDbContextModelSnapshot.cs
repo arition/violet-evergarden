@@ -441,6 +441,20 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.OwnerBootstrapCompletion", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("owner_bootstrap_completion", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_owner_bootstrap_completion_singleton", "id = 1");
+                        });
+                });
+
             modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.Session", b =>
                 {
                     b.Property<Guid>("Id")

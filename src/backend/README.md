@@ -24,18 +24,32 @@ dotnet ef database update --project Violet.Infrastructure --startup-project Viol
 
 The API does not apply migrations at startup. The initial migration creates an empty schema; it does not seed an owner or credentials.
 
-To run the PostgreSQL tests, apply the migration to a fresh, disposable database first. Set `VIOLET_TEST_POSTGRES` to that database's connection string, then run `dotnet test --configuration Debug`. The tests do not apply migrations. Schema tests roll back their writes. Blob lifetime, capture, curation, and retention tests commit and clean up their own rows, including temporary capture settings.
+To run the PostgreSQL tests, apply the migrations to a fresh, disposable database first. Set `VIOLET_TEST_POSTGRES` to that database's connection string, then run `dotnet test --configuration Debug`. Owner setup tests apply migrations in temporary schemas they create and remove; the test database role needs permission to create schemas. Other schema tests roll back their writes. Blob lifetime, capture, curation, and retention tests commit and clean up their own rows, including temporary capture settings.
+
+## Set up the owner
+
+Apply all migrations before starting the API. Initialize the owner either from an environment seed or through interactive setup.
+
+With an environment seed, inject `OwnerBootstrap__Password` into the API process through your deployment's secret manager. The API creates the owner before accepting requests. An invalid seed prevents startup on an uninitialized database, and the database must be reachable whenever the seed is set. The seed never replaces credentials and does not create a browser session. Remove the seed from the deployment and restart after setup.
+
+For interactive setup, leave `OwnerBootstrap__Password` unset. Generate 32 random bytes encoded as hexadecimal (for example, with `openssl rand -hex 32`) and inject the 64 characters as `OwnerBootstrap__SetupToken`. Send `POST /api/auth/setup` over HTTPS with the token in `X-Violet-Setup-Token` and a JSON object with a `password` string. Success returns `204` and an `HttpOnly`, `Secure`, `SameSite=Lax` `__Host-violet_session` cookie. The server stores only the cookie token's SHA-256 digest and expires the session after 12 hours. Login, logout, and session verification are not available yet. Remove the setup token from every instance and restart after setup.
+
+Use a unique password of at least 15 characters and at most 1,024 UTF-8 bytes. Setup preserves spaces and case and stores a salted Argon2id hash. Keep the seed, setup token, password, and cookie out of source control, command-line arguments, URLs, and logs. Use a trusted HTTPS client that reads secrets from protected input. Do not log setup headers or bodies at the reverse proxy.
+
+Interactive setup is off without a deployment token. If a reverse proxy terminates TLS, set `OwnerBootstrap__TrustedProxy` to its exact source IP as seen by the API. Keep the API listener private and use TLS on the proxy-to-API hop if it crosses a shared network. Configure the proxy to drop any client `X-Forwarded-Proto` and set it from the actual connection. Do not enable `ASPNETCORE_FORWARDEDHEADERS_ENABLED` with interactive setup. The app accepts no forwarded client IP for setup and limits authorized attempts and failed token attempts separately to five per minute per API process. A throttled response is `429` with `Retry-After`. During setup, restrict network access at the edge where possible.
+
+The owner's credentials and the permanent setup lock commit together. Once setup completes, later setup calls are forbidden (`403`), even after a restart or if the owner row is removed. Preserve `owner_bootstrap_completion` in database backups. Restoring a backup made before setup restores the initial state, so keep setup secrets unset unless deliberately initializing a new database.
 
 ## Local capture API
 
 The capture and curation routes have no owner authentication yet. To exercise them locally, set `ASPNETCORE_ENVIRONMENT=Development`, `Ingestion__EnableDevelopmentEndpoints=true`, and `Ingestion__BlobRoot` to the absolute path of a trusted blob directory. Use a direct loopback Kestrel listener such as `ASPNETCORE_URLS=http://127.0.0.1:5100` and the migrated database from the previous section. Do not expose or proxy this listener. The routes require a loopback peer and loopback HTTP Host. They provide no CORS access, do not use forwarded headers to identify clients, and are not mapped outside Development or when automatic ASP.NET Core forwarded headers are enabled.
 
-| JSON POST | Request | Success |
-|---|---|---|
-| `/api/ingest/preflight` | `sha256Hashes` and/or `canonicalUrls` arrays. `{}` reads the current screenshot setting. | `images` (`sha256`, `present`), `urls` (`canonicalUrl`, `present`), and `visualSnapshotsEnabled`. |
-| `/api/ingest/image` | `tier`, `sha256` and/or `bytes`; optional `url`, `canonicalUrl`, `sourcePageUrl`, `referrerUrl`, and `title`. | `id`, effective `tier`, and `expiresAt` (`null` for Vault). |
-| `/api/ingest/webpage` | `tier`, `url`; optional `canonicalUrl`, `referrerUrl`, `title`, `readableMarkdown`, and `images`. Vault saves supply any required missing `htmlSnapshot` and `visualSnapshot`. Each `images` entry has `sha256` and/or `bytes`, a `role` (`Primary`, `Embedded`, or `Viewport`), and optional `sourceUrl`. | Same as image capture. |
-| `/api/ingest/url` | `url` only. The server fetches the page and archives it to Vault. | Same as image capture. |
+| JSON POST               | Request                                                                                                                                                                                                                                                                                                    | Success                                                                                           |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `/api/ingest/preflight` | `sha256Hashes` and/or `canonicalUrls` arrays. `{}` reads the current screenshot setting.                                                                                                                                                                                                                   | `images` (`sha256`, `present`), `urls` (`canonicalUrl`, `present`), and `visualSnapshotsEnabled`. |
+| `/api/ingest/image`     | `tier`, `sha256` and/or `bytes`; optional `url`, `canonicalUrl`, `sourcePageUrl`, `referrerUrl`, and `title`.                                                                                                                                                                                              | `id`, effective `tier`, and `expiresAt` (`null` for Vault).                                       |
+| `/api/ingest/webpage`   | `tier`, `url`; optional `canonicalUrl`, `referrerUrl`, `title`, `readableMarkdown`, and `images`. Vault saves supply any required missing `htmlSnapshot` and `visualSnapshot`. Each `images` entry has `sha256` and/or `bytes`, a `role` (`Primary`, `Embedded`, or `Viewport`), and optional `sourceUrl`. | Same as image capture.                                                                            |
+| `/api/ingest/url`       | `url` only. The server fetches the page and archives it to Vault.                                                                                                                                                                                                                                          | Same as image capture.                                                                            |
 
 Use `Stream` or `Vault` for `tier`. Digests are lowercase SHA-256 hex. `bytes` and `visualSnapshot` are Base64 strings. For a known image, omit `bytes` and submit only its digest and capture metadata. For a new image, send the bytes; the server checks any supplied digest against them. Preflight is advisory. If an asset is gone at capture time, retry with bytes. If a stored file is corrupt or missing while its asset row remains, restore the file before retrying. A known URL does not skip a Vault save or update.
 
@@ -59,19 +73,19 @@ Outbound fetches use public HTTP(S) destinations on default ports only. Every co
 
 Use the same Development flag and direct loopback listener as for capture. The routes below are not mapped in Production.
 
-| Method and route | Request | Success |
-|---|---|---|
-| `GET /api/items/{id}/curation` | None | Item `id`, `tier`, `expiresAt`, `isFavorite`, `tags` (`id`, `name`, `source`), and `collectionIds`. |
-| `PUT /api/items/{id}/promote` | None | `204`; keeps the original item ID and clears expiry. |
-| `PUT /api/items/{id}/favorite` | `{"isFavorite": true}` or `false`. | `204`; protects an item from TTL without changing its tier or expiry. |
-| `POST /api/items/{id}/tags/manual` | `{"name": "..."}` | `204`; adds a manual assignment. |
-| `PUT /api/items/{id}/tags/ai/{tagId}/accept` | None | `204`; converts an AI assignment to manual. |
-| `DELETE /api/items/{id}/tags/{source}/{tagId}` | `source` is `manual` or `ai`. | `204`; removes only that assignment. |
-| `GET /api/collections`, `POST /api/collections` | No body for GET; `{"name": "..."}` for POST. | List of collections, or `201` with the new collection. |
-| `GET /api/collections/{collectionId}` | None | Collection `id`, `name`, `createdAt`, and `itemIds`. |
-| `PUT /api/collections/{collectionId}` | `{"name": "..."}` | `204`; renames the collection. |
-| `DELETE /api/collections/{collectionId}` | None | `204`; deletes its memberships, not the captures. |
-| `PUT` or `DELETE /api/collections/{collectionId}/items/{id}` | None | `204`; adds or removes the membership without copying the item. |
+| Method and route                                             | Request                                      | Success                                                                                             |
+| ------------------------------------------------------------ | -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `GET /api/items/{id}/curation`                               | None                                         | Item `id`, `tier`, `expiresAt`, `isFavorite`, `tags` (`id`, `name`, `source`), and `collectionIds`. |
+| `PUT /api/items/{id}/promote`                                | None                                         | `204`; keeps the original item ID and clears expiry.                                                |
+| `PUT /api/items/{id}/favorite`                               | `{"isFavorite": true}` or `false`.           | `204`; protects an item from TTL without changing its tier or expiry.                               |
+| `POST /api/items/{id}/tags/manual`                           | `{"name": "..."}`                            | `204`; adds a manual assignment.                                                                    |
+| `PUT /api/items/{id}/tags/ai/{tagId}/accept`                 | None                                         | `204`; converts an AI assignment to manual.                                                         |
+| `DELETE /api/items/{id}/tags/{source}/{tagId}`               | `source` is `manual` or `ai`.                | `204`; removes only that assignment.                                                                |
+| `GET /api/collections`, `POST /api/collections`              | No body for GET; `{"name": "..."}` for POST. | List of collections, or `201` with the new collection.                                              |
+| `GET /api/collections/{collectionId}`                        | None                                         | Collection `id`, `name`, `createdAt`, and `itemIds`.                                                |
+| `PUT /api/collections/{collectionId}`                        | `{"name": "..."}`                            | `204`; renames the collection.                                                                      |
+| `DELETE /api/collections/{collectionId}`                     | None                                         | `204`; deletes its memberships, not the captures.                                                   |
+| `PUT` or `DELETE /api/collections/{collectionId}/items/{id}` | None                                         | `204`; adds or removes the membership without copying the item.                                     |
 
 Missing items, collections, or tags to accept return `404`. Names are trimmed and limited to 256 characters. Adding a manual tag with the same name as an AI tag leaves the two assignments distinct until the AI tag is accepted or removed. Removing a favorite from an already expired Stream capture makes it eligible for the next sweep. Collection membership does not protect a Stream item from expiry.
 

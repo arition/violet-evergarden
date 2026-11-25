@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Violet.Api;
+using Violet.Infrastructure.Authentication;
 using Violet.Infrastructure.BlobStorage;
 using Violet.Infrastructure.Curation;
 using Violet.Infrastructure.Imaging;
@@ -11,6 +12,9 @@ using Violet.Infrastructure.UrlCapture;
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddDbContext<VioletDbContext>(options => options.UseNpgsql(
     builder.Configuration.GetConnectionString("Violet"), postgres => postgres.UseVector()));
+builder.Services.AddSingleton(services => new OwnerBootstrapAccess(services.GetRequiredService<IConfiguration>()));
+builder.Services.AddScoped<OwnerBootstrapService>();
+builder.Services.AddHostedService<OwnerBootstrapSeeder>();
 builder.Services.AddSingleton(services => new ContentAddressedBlobStore(
     services.GetRequiredService<IConfiguration>()["Ingestion:BlobRoot"] is { } root && Path.IsPathFullyQualified(root)
         ? root : throw new InvalidOperationException("Set Ingestion:BlobRoot to an absolute path to a trusted blob directory.")));
@@ -24,6 +28,7 @@ builder.Services.AddScoped<StreamRetentionReaper>();
 builder.Services.AddHostedService<StreamRetentionWorker>();
 
 var app = builder.Build();
+app.MapOwnerBootstrap();
 app.MapLocalDevelopmentEndpoints();
 app.Run();
 
