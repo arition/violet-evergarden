@@ -26,6 +26,23 @@ public sealed class LocalEnrichmentModels(string? directory, ILogger<LocalEnrich
     internal Task<Vector> EncodeQueryAsync(string query, CancellationToken cancellationToken) =>
         RunSerializedAsync(loaded => loaded.Siglip.EncodeText(query, cancellationToken), cancellationToken);
 
+    /// <summary>Encodes a hybrid query only if the verified sessions and their shared CPU slot are ready.</summary>
+    internal Vector? TryEncodeQuery(string query, CancellationToken cancellationToken)
+    {
+        if (!models.IsValueCreated || models.Value is not { } loaded || !inferenceSlot.Wait(0, cancellationToken))
+        {
+            return null;
+        }
+        try
+        {
+            return loaded.Siglip.EncodeText(query, cancellationToken);
+        }
+        finally
+        {
+            inferenceSlot.Release();
+        }
+    }
+
     /// <summary>Runs one local inference operation at a time and fails cleanly when models are unavailable.</summary>
     private async Task<TResult> RunSerializedAsync<TResult>(Func<ModelSet, TResult> action, CancellationToken cancellationToken)
     {

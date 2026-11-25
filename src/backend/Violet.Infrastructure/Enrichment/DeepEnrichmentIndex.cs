@@ -27,9 +27,19 @@ public sealed class DeepEnrichmentIndex(VioletDbContext db, DeepEnrichmentOption
 
     /// <summary>Returns the version this process can claim, or null if no provider is usable for the active deployment.</summary>
     public Task<long?> GetCurrentGenerationAsync(CancellationToken cancellationToken) => options.IsEnabled
-        ? db.Set<DeepIndexState>().Where(state => state.Revision == options.Revision && state.Signature == options.Signature)
+        ? ActiveDeployment().Select(state => (long?)state.Generation).SingleOrDefaultAsync(cancellationToken)
+        : Task.FromResult<long?>(null);
+
+    /// <summary>Skips query egress until this deployment has compatible stored embeddings to search.</summary>
+    internal Task<long?> GetSearchGenerationAsync(CancellationToken cancellationToken) => options.EmbeddingModelId is { } modelId
+        ? ActiveDeployment().Where(state => state.ModelId == modelId && state.Dimensions == options.Dimensions &&
+                db.TextEmbeddings.Any(row => row.ModelId == modelId && row.Dimensions == options.Dimensions))
             .Select(state => (long?)state.Generation).SingleOrDefaultAsync(cancellationToken)
         : Task.FromResult<long?>(null);
+
+    /// <summary>Matches the deployed revision and provider fingerprint against the database.</summary>
+    private IQueryable<DeepIndexState> ActiveDeployment() => db.Set<DeepIndexState>()
+        .Where(state => state.Revision == options.Revision && state.Signature == options.Signature);
 
     /// <summary>Schedules one rebuild per minute. Repeated requests in the window are accepted without queuing another generation.</summary>
     public async Task<bool> RequestRebuildAsync(CancellationToken cancellationToken)

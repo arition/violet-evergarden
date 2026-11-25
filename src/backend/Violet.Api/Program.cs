@@ -32,6 +32,9 @@ builder.Services.AddScoped<CaptureService>();
 builder.Services.AddBareUrlCapture(builder.Configuration["Renderer:BaseUrl"]);
 builder.Services.AddScoped<CurationService>();
 builder.Services.AddScoped<LexicalSearch>();
+builder.Services.AddScoped<HybridSearch>();
+builder.Services.AddScoped<DeepTextSearch>();
+builder.Services.AddSingleton(services => new HybridSearchOptions(key => services.GetRequiredService<IConfiguration>()[$"HybridSearch:{key}"]));
 builder.Services.AddSingleton(services => new LocalEnrichmentModels(
     services.GetRequiredService<IConfiguration>()["LocalEnrichment:ModelDirectory"],
     services.GetRequiredService<ILogger<LocalEnrichmentModels>>()));
@@ -49,6 +52,7 @@ builder.Services.AddHostedService<StreamRetentionWorker>();
 
 var app = builder.Build();
 _ = app.Services.GetRequiredService<DeepEnrichmentOptions>();
+_ = app.Services.GetRequiredService<HybridSearchOptions>();
 app.MapOwnerBootstrap();
 app.MapOwnerAuth();
 app.MapSignedResourceReads();

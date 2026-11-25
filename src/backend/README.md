@@ -154,12 +154,21 @@ Missing items, collections, or tags to accept return `404`. Names are trimmed an
 
 Standalone promotion stores a `vault_snapshot_requests` row for any missing webpage outputs: HTML by default and a screenshot if enabled at promotion. A later Vault capture, including a bare URL recapture, removes the request once all requested outputs are stored.
 
-## Keyword search and live events
+## Search, previews, and live events
 
-Both routes require an active owner session cookie on `OwnerAuth__Origin` over HTTPS, with the same trusted proxy rules as browser login. A device token cannot read them. For a browser GET, `Origin` can be absent; if present, it must match the configured origin. Responses are not cached.
+These routes require an active owner session cookie on `OwnerAuth__Origin` over HTTPS, with the same trusted proxy rules as browser login. A device token cannot read them. For a browser GET, `Origin` can be absent; if present, it must match the configured origin. Responses are not cached.
 
-- `GET /api/search?q=...` accepts one non-blank, URL-encoded query of up to 512 characters. It returns up to 50 results with `id`, `kind`, `tier`, `title`, `canonicalUrl`, and `domain`. It ranks indexed matches in titles, URLs (including path keywords), domains, readable text, notes, and assigned tag names. It also searches OCR and vision descriptions from primary or linked images. PostgreSQL web search syntax applies separately to item text, each tag, and each image. Queries without an indexable term return no results. Keyword search can find committed capture metadata before enrichment runs.
-- `GET /api/events/stream` opens a `text/event-stream` response. `item-captured`, `item-promoted`, and `deep-enrichment-completed` send only `{"itemId":"<uuid>"}`. `local-enrichment-completed` sends only `{"assetId":"<uuid>"}`. The server emits changes after the corresponding transaction commits.
+`GET /api/search?q=...` accepts one non-blank, URL-encoded query of up to 512 characters. It returns up to 50 results with `id`, `kind`, `tier`, `title`, `canonicalUrl`, and `domain`. Hybrid search is the default. It combines PostgreSQL `ts_rank_cd` keyword ranks, local SigLIP cosine ranks, and optional deep text embedding ranks. Each signal contributes at most 50 distinct items, using the nearest asset or chunk for each item's semantic rank. Reciprocal Rank Fusion adds `1 / (60 + rank)` for each signal that returned the item, with ranks starting at one. `HybridSearch__VaultBoost` multiplies a Vault item's fused score (default `1.2`, allowed `1` to `2`).
+
+Set `HybridSearch__AllowExternalQueryEmbeddings=true` only if the configured embedding provider may receive the owner's search terms. It defaults to `false`, even when Deep Enrichment sends capture content to that provider for indexing. Search sends a query only to the active embedding deployment and only if the index has compatible rows. Model ID and dimension must match; a response from a query overtaken by a model switch or rebuild is discarded. Existing vectors in the same embedding space remain searchable during rebuilds.
+
+Either semantic signal can be missing without disabling the others. Both have a 500 ms budget per search. Local query encoding skips a busy inference slot instead of waiting for indexing. The hybrid path computes exact cosine ranks at the item level so many assets or chunks on one item cannot fill the candidate list. This scans compatible vectors and can miss the search deadline as the library grows. The separate asset-level lookup still uses pgvector's HNSW index.
+
+Use `&mode=keyword` to skip models, provider requests, and Vault boosting and keep the original keyword response. Keyword search can find committed capture metadata before enrichment runs. It matches titles, URLs (including path keywords), domains, readable text, notes, tags, OCR, and vision descriptions. PostgreSQL web search syntax applies separately to item text, each tag, and each image. In keyword mode, queries without an indexable term return no results.
+
+Hybrid results also include `sourcePageId`, `sourcePageUrl`, and `preview`, each nullable. A standalone image keeps its captured source URL even if the page is not in the library. For a webpage hit with a preview, the source is that page itself. A preview contains `assetId`, `width`, and `height` in original pixels, and `hasThumbnail`. Use `GET /api/media/{assetId}/thumbnail` for the verified WebP (up to 1 MiB) when `hasThumbnail` is true. This route never serves originals; a missing or corrupt thumbnail returns `404`.
+
+`GET /api/events/stream` opens a `text/event-stream` response. `item-captured`, `item-promoted`, and `deep-enrichment-completed` send only `{"itemId":"<uuid>"}`. `local-enrichment-completed` sends only `{"assetId":"<uuid>"}`. The server emits changes after the corresponding transaction commits.
 
 The stream sends a keepalive comment after 15 seconds of inactivity and checks that the session is still active before every frame. Each process accepts 16 streams; excess requests receive `429` with `Retry-After`. A stream closes after at most 15 minutes, sooner if the session ends or a write stalls. Configure the reverse proxy to flush events without buffering, with an idle timeout longer than the keepalive interval. Use events as refresh notices: delivery is local to the API process, lagging subscribers can lose old notices, and reconnects do not replay missed events. Avoid logging session cookies, event bodies, or search query strings at the proxy.
 
@@ -199,7 +208,7 @@ Set `LocalEnrichment__ModelDirectory` to an absolute path on a trusted, read-onl
 
 RapidOCR reads the first, orientation-corrected frame of each verified original and stores text on the shared asset. It recognizes Chinese and English text, works best on upright text, and does not run an orientation classifier. To bound CPU work, it uses an image edge of at most 1,280 pixels and processes at most 48 detected text regions per image. Indexing and query encoding share one inference slot per API process, with at most two ONNX threads per run.
 
-SigLIP stores each 768-dimensional image embedding in `assets.local_siglip_vec`. The backend's `LocalVisualSearch.FindAsync` encodes a natural-language query in the same space and orders asset hits by cosine distance using the existing pgvector HNSW index. This is not part of the keyword HTTP route.
+SigLIP stores each 768-dimensional image embedding in `assets.local_siglip_vec`. Text queries use the paired text encoder in the same space. `LocalVisualSearch.FindAsync` orders assets by cosine distance using the pgvector HNSW index; the hybrid route ranks items by their closest linked asset.
 
 ### Prepare the model files for a disposable test
 
@@ -228,7 +237,7 @@ The script verifies the three downloads before opening the graphs and writes the
 | `siglip-text-int8.onnx`   | `6d2e552ba8e6c45223799df157eaff90476a67b52b3bd4e2cdd916f0b7d7a6dc` |
 | `tokenizer.json`          | `c6e405cb7c670d56636a9402c81023a55bc6c3c53d89cf02b92f5c5005bfe920` |
 
-Set `VIOLET_TEST_POSTGRES` as in [Apply migrations](#apply-migrations) and `VIOLET_TEST_LOCAL_MODELS` to the absolute path of the new model directory. Run `dotnet test --configuration Debug --filter FullyQualifiedName~LocalEnrichmentTests`. The test uses original fixture images to check OCR keyword recall and natural-language visual ranking without outbound HTTP. It skips the real inference case if `VIOLET_TEST_LOCAL_MODELS` is unset. No model weights are stored in the repository.
+Set `VIOLET_TEST_POSTGRES` as in [Apply migrations](#apply-migrations) and `VIOLET_TEST_LOCAL_MODELS` to the absolute path of the new model directory. Run `dotnet test --configuration Debug --filter 'FullyQualifiedName~LocalEnrichmentTests|FullyQualifiedName~HybridSearchTests'`. The tests use fixture images to check OCR keyword recall, natural-language visual ranking, and hybrid fusion. Provider calls in hybrid tests go only to a disposable loopback mock. The real inference cases skip if `VIOLET_TEST_LOCAL_MODELS` is unset. No model weights are stored in the repository.
 
 ## Stream retention
 

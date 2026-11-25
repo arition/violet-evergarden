@@ -112,11 +112,11 @@ public sealed class LocalEnrichmentTests(ITestOutputHelper output)
             $"https://fixtures.test/{urlPart}", null, null, null, "Reference"), cancellationToken)).Id;
 
     /// <summary>Reads an original test illustration or the rendered text fixture from the test output directory.</summary>
-    private static Task<byte[]> ReadFixtureAsync(string filename, CancellationToken cancellationToken) =>
+    internal static Task<byte[]> ReadFixtureAsync(string filename, CancellationToken cancellationToken) =>
         File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "LocalEnrichment", filename), cancellationToken);
 
     /// <summary>Polls for committed jobs in a separate context and reports any terminal failure immediately.</summary>
-    private static async Task WaitForLocalJobsAsync(VioletDbContext db, int count, CancellationToken cancellationToken)
+    internal static async Task WaitForLocalJobsAsync(VioletDbContext db, int count, CancellationToken cancellationToken)
     {
         while (true)
         {

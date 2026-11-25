@@ -358,13 +358,13 @@ public sealed class DeepEnrichmentTests
         }, context.RequestAborted);
 
     /// <summary>Reads the text batch sent to the mock provider.</summary>
-    private static string[] ReadInputs(JsonElement payload) => [.. payload.GetProperty("input").EnumerateArray().Select(input => input.GetString()!)];
+    internal static string[] ReadInputs(JsonElement payload) => [.. payload.GetProperty("input").EnumerateArray().Select(input => input.GetString()!)];
 
     /// <summary>A captured mock request; fixtures never use a real provider credential.</summary>
-    private sealed record ProviderRequest(string Path, JsonElement Payload, string? Authorization);
+    internal sealed record ProviderRequest(string Path, JsonElement Payload, string? Authorization);
 
     /// <summary>Runs real HTTP over a unique loopback port with no contact to a live AI provider.</summary>
-    private sealed class MockModel(WebApplication app, ConcurrentQueue<ProviderRequest> requests) : IAsyncDisposable
+    internal sealed class MockModel(WebApplication app, ConcurrentQueue<ProviderRequest> requests) : IAsyncDisposable
     {
         /// <summary>Loopback provider base URL ending with the OpenAI-compatible version prefix.</summary>
         internal string BaseUrl => new UriBuilder(app.Urls.Single()) { Host = "localhost", Path = "/v1/" }.Uri.AbsoluteUri;

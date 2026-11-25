@@ -296,7 +296,7 @@ public sealed class WorkspaceReadEndpointsTests(ITestOutputHelper output)
     });
 
     /// <summary>Fetches response headers without consuming an unbounded SSE response body.</summary>
-    private static async Task<HttpResponseMessage> GetAsync(HttpClient client, string path, string? session,
+    internal static async Task<HttpResponseMessage> GetAsync(HttpClient client, string path, string? session,
         CancellationToken cancellationToken, string? origin = null, string? bearer = null, (string Name, string Value)[]? headers = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
