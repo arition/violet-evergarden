@@ -1,0 +1,282 @@
+using Microsoft.EntityFrameworkCore;
+using NpgsqlTypes;
+using Violet.Infrastructure.Persistence.Entities;
+
+namespace Violet.Infrastructure.Persistence;
+
+/// <summary>Maps Violet's single-owner data to PostgreSQL.</summary>
+public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) : DbContext(options)
+{
+    /// <summary>Shadow property name for generated PostgreSQL <c>tsvector</c> columns on indexed entities.</summary>
+    public const string SearchVectorPropertyName = "SearchVector";
+
+    /// <summary>Fixed vector dimension produced by the bundled local SigLIP encoder.</summary>
+    public const int LocalSiglipVectorDimensions = 768;
+
+    private const string FullTextSearchConfig = "simple";
+
+    /// <summary>Singleton owner account row (<c>owner_account</c>).</summary>
+    public DbSet<OwnerAccount> OwnerAccounts => Set<OwnerAccount>();
+
+    /// <summary>Issued cookie sessions (<c>sessions</c>).</summary>
+    public DbSet<Session> Sessions => Set<Session>();
+
+    /// <summary>Paired browser extension tokens (<c>device_tokens</c>).</summary>
+    public DbSet<DeviceToken> DeviceTokens => Set<DeviceToken>();
+
+    /// <summary>Key-value instance configuration (<c>system_settings</c>).</summary>
+    public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
+
+    /// <summary>Captured webpages and standalone images (<c>items</c>).</summary>
+    public DbSet<Item> Items => Set<Item>();
+
+    /// <summary>Deduplicated media blobs and local visual derivatives (<c>assets</c>).</summary>
+    public DbSet<Asset> Assets => Set<Asset>();
+
+    /// <summary>Associations between captures and shared media assets (<c>item_assets</c>).</summary>
+    public DbSet<ItemAsset> ItemAssets => Set<ItemAsset>();
+
+    /// <summary>Canonical tag definitions (<c>tags</c>).</summary>
+    public DbSet<Tag> Tags => Set<Tag>();
+
+    /// <summary>Item tag assignments with manual vs. AI provenance (<c>item_tags</c>).</summary>
+    public DbSet<ItemTag> ItemTags => Set<ItemTag>();
+
+    /// <summary>Owner-defined collections (<c>collections</c>).</summary>
+    public DbSet<Collection> Collections => Set<Collection>();
+
+    /// <summary>Many-to-many collection memberships (<c>collection_items</c>).</summary>
+    public DbSet<CollectionItem> CollectionItems => Set<CollectionItem>();
+
+    /// <summary>Model-tagged chunk vectors for deep semantic search (<c>text_embeddings</c>).</summary>
+    public DbSet<TextEmbedding> TextEmbeddings => Set<TextEmbedding>();
+
+    /// <summary>Persistent local and deep background work queue (<c>enrichment_jobs</c>).</summary>
+    public DbSet<EnrichmentJob> EnrichmentJobs => Set<EnrichmentJob>();
+
+    /// <inheritdoc />
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.HasPostgresExtension("vector");
+        ConfigureOwner(modelBuilder);
+        ConfigureCaptures(modelBuilder);
+        ConfigureCuration(modelBuilder);
+        ConfigureEnrichment(modelBuilder);
+    }
+
+    /// <summary>Maps owner credentials, issued tokens and instance settings.</summary>
+    private static void ConfigureOwner(ModelBuilder modelBuilder)
+    {
+        var owner = modelBuilder.Entity<OwnerAccount>();
+        owner.ToTable("owner_account", table =>
+            table.HasCheckConstraint("ck_owner_account_singleton", $"id = {OwnerAccount.SingletonId}"));
+        owner.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        owner.Property(x => x.PasswordHash).HasColumnName("password_hash");
+        owner.Property(x => x.ProtectedTotpSecret).HasColumnName("protected_totp_secret");
+        owner.Property(x => x.CreatedAt).HasColumnName("created_at");
+
+        var session = modelBuilder.Entity<Session>();
+        session.ToTable("sessions", table =>
+        {
+            table.HasCheckConstraint("ck_sessions_token_hash", "octet_length(token_hash) = 32");
+            table.HasCheckConstraint("ck_sessions_expiry", "expires_at > created_at");
+        });
+        session.Property(x => x.Id).HasColumnName("id");
+        session.Property(x => x.OwnerAccountId).HasColumnName("owner_account_id");
+        session.Property(x => x.TokenHash).HasColumnName("token_hash");
+        session.Property(x => x.CreatedAt).HasColumnName("created_at");
+        session.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+        session.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+        session.HasIndex(x => x.TokenHash).IsUnique();
+        session.HasOne<OwnerAccount>().WithMany().HasForeignKey(x => x.OwnerAccountId);
+
+        var device = modelBuilder.Entity<DeviceToken>();
+        device.ToTable("device_tokens", table =>
+            table.HasCheckConstraint("ck_device_tokens_token_hash", "octet_length(token_hash) = 32"));
+        device.Property(x => x.Id).HasColumnName("id");
+        device.Property(x => x.OwnerAccountId).HasColumnName("owner_account_id");
+        device.Property(x => x.Name).HasColumnName("name");
+        device.Property(x => x.TokenHash).HasColumnName("token_hash");
+        device.Property(x => x.Scopes).HasColumnName("scopes");
+        device.Property(x => x.CreatedAt).HasColumnName("created_at");
+        device.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+        device.HasIndex(x => x.TokenHash).IsUnique();
+        device.HasOne<OwnerAccount>().WithMany().HasForeignKey(x => x.OwnerAccountId);
+
+        var setting = modelBuilder.Entity<SystemSetting>();
+        setting.ToTable("system_settings");
+        setting.HasKey(x => x.Key);
+        setting.Property(x => x.Key).HasColumnName("key");
+        setting.Property(x => x.Value).HasColumnName("value").HasColumnType("jsonb");
+    }
+
+    /// <summary>Maps capture metadata and shared assets, including their search indexes.</summary>
+    private static void ConfigureCaptures(ModelBuilder modelBuilder)
+    {
+        var item = modelBuilder.Entity<Item>();
+        item.ToTable("items", table =>
+        {
+            table.HasCheckConstraint("ck_items_kind", "kind IN ('Webpage', 'Image')");
+            table.HasCheckConstraint("ck_items_tier_expiry", """
+                (tier = 'Stream' AND expires_at IS NOT NULL AND expires_at > captured_at)
+                OR (tier = 'Vault' AND expires_at IS NULL)
+                """);
+            table.HasCheckConstraint("ck_items_snapshots", """
+                (html_snapshot_blob IS NULL AND visual_snapshot_blob IS NULL) OR (kind = 'Webpage' AND tier = 'Vault')
+                """);
+            table.HasCheckConstraint("ck_items_snapshot_hashes", """
+                (html_snapshot_blob IS NULL OR html_snapshot_blob ~ '^[0-9a-f]{64}$') AND
+                (visual_snapshot_blob IS NULL OR visual_snapshot_blob ~ '^[0-9a-f]{64}$')
+                """);
+        });
+        item.Property(x => x.Id).HasColumnName("id");
+        item.Property(x => x.Kind).HasColumnName("kind").HasConversion<string>();
+        item.Property(x => x.Tier).HasColumnName("tier").HasConversion<string>();
+        item.Property(x => x.Url).HasColumnName("url");
+        item.Property(x => x.CanonicalUrl).HasColumnName("canonical_url");
+        item.Property(x => x.Domain).HasColumnName("domain");
+        item.Property(x => x.SourcePageUrl).HasColumnName("source_page_url");
+        item.Property(x => x.ReferrerUrl).HasColumnName("referrer_url");
+        item.Property(x => x.Title).HasColumnName("title");
+        item.Property(x => x.ReadableMarkdown).HasColumnName("readable_markdown");
+        item.Property(x => x.Notes).HasColumnName("notes");
+        item.Property(x => x.PrimaryAssetId).HasColumnName("primary_asset_id");
+        item.Property(x => x.HtmlSnapshotBlob).HasColumnName("html_snapshot_blob");
+        item.Property(x => x.VisualSnapshotBlob).HasColumnName("visual_snapshot_blob");
+        item.Property(x => x.IsFavorite).HasColumnName("is_favorite");
+        item.Property(x => x.CapturedAt).HasColumnName("captured_at");
+        item.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+        item.HasOne<Asset>().WithMany().HasForeignKey(x => x.PrimaryAssetId).OnDelete(DeleteBehavior.Restrict);
+        item.HasIndex(x => x.CanonicalUrl).HasMethod("hash");
+        item.HasIndex(x => x.ExpiresAt).HasFilter("tier = 'Stream' AND NOT is_favorite");
+        // Generated columns can only read their own row. Tags and asset text have separate indexes.
+        item.Property<NpgsqlTsVector>(SearchVectorPropertyName).HasColumnName("search_vector")
+            .IsGeneratedTsVectorColumn(FullTextSearchConfig, nameof(Item.Title), nameof(Item.Url), nameof(Item.CanonicalUrl),
+                nameof(Item.Domain), nameof(Item.ReadableMarkdown), nameof(Item.Notes));
+        item.HasIndex(SearchVectorPropertyName).HasMethod("gin");
+
+        var asset = modelBuilder.Entity<Asset>();
+        asset.ToTable("assets", table =>
+        {
+            table.HasCheckConstraint("ck_assets_hashes", """
+                sha256 ~ '^[0-9a-f]{64}$' AND (thumbnail_blob IS NULL OR thumbnail_blob ~ '^[0-9a-f]{64}$')
+                """);
+            table.HasCheckConstraint("ck_assets_size", "width > 0 AND height > 0 AND byte_size > 0");
+        });
+        asset.Property(x => x.Id).HasColumnName("id");
+        asset.Property(x => x.Sha256).HasColumnName("sha256");
+        asset.Property(x => x.MimeType).HasColumnName("mime_type");
+        asset.Property(x => x.Width).HasColumnName("width");
+        asset.Property(x => x.Height).HasColumnName("height");
+        asset.Property(x => x.ByteSize).HasColumnName("byte_size");
+        asset.Property(x => x.ThumbnailBlob).HasColumnName("thumbnail_blob");
+        asset.Property(x => x.Phash64).HasColumnName("phash_64");
+        asset.Property(x => x.OcrText).HasColumnName("ocr_text");
+        asset.Property(x => x.VlmCaption).HasColumnName("vlm_caption");
+        asset.Property(x => x.LocalSiglipVec).HasColumnName("local_siglip_vec")
+            .HasColumnType($"vector({LocalSiglipVectorDimensions})");
+        asset.HasIndex(x => x.Sha256).IsUnique();
+        asset.HasIndex(x => x.LocalSiglipVec).HasMethod("hnsw").HasOperators("vector_cosine_ops");
+        asset.Property<NpgsqlTsVector>(SearchVectorPropertyName).HasColumnName("search_vector")
+            .IsGeneratedTsVectorColumn(FullTextSearchConfig, nameof(Asset.OcrText), nameof(Asset.VlmCaption));
+        asset.HasIndex(SearchVectorPropertyName).HasMethod("gin");
+
+        var link = modelBuilder.Entity<ItemAsset>();
+        link.ToTable("item_assets", table =>
+            table.HasCheckConstraint("ck_item_assets_role", "role IN ('Primary', 'Embedded', 'Viewport')"));
+        link.HasKey(x => new { x.ItemId, x.AssetId, x.Role });
+        link.Property(x => x.ItemId).HasColumnName("item_id");
+        link.Property(x => x.AssetId).HasColumnName("asset_id");
+        link.Property(x => x.Role).HasColumnName("role").HasConversion<string>();
+        link.Property(x => x.SourceUrl).HasColumnName("source_url");
+        link.HasIndex(x => x.ItemId).IsUnique().HasFilter("role = 'Primary'");
+        link.HasOne<Item>().WithMany().HasForeignKey(x => x.ItemId);
+        link.HasOne<Asset>().WithMany().HasForeignKey(x => x.AssetId).OnDelete(DeleteBehavior.Restrict);
+    }
+
+    /// <summary>Maps tags and collections with their item memberships.</summary>
+    private static void ConfigureCuration(ModelBuilder modelBuilder)
+    {
+        var tag = modelBuilder.Entity<Tag>();
+        tag.ToTable("tags", table => table.HasCheckConstraint("ck_tags_name", "btrim(name) <> ''"));
+        tag.Property(x => x.Id).HasColumnName("id");
+        tag.Property(x => x.Name).HasColumnName("name");
+        tag.HasIndex(x => x.Name).IsUnique();
+        tag.Property<NpgsqlTsVector>(SearchVectorPropertyName).HasColumnName("search_vector")
+            .IsGeneratedTsVectorColumn(FullTextSearchConfig, nameof(Tag.Name));
+        tag.HasIndex(SearchVectorPropertyName).HasMethod("gin");
+
+        var assignment = modelBuilder.Entity<ItemTag>();
+        assignment.ToTable("item_tags", table =>
+            table.HasCheckConstraint("ck_item_tags_source", "source IN ('manual', 'ai')"));
+        assignment.HasKey(x => new { x.ItemId, x.TagId, x.Source });
+        assignment.Property(x => x.ItemId).HasColumnName("item_id");
+        assignment.Property(x => x.TagId).HasColumnName("tag_id");
+        assignment.Property(x => x.Source).HasColumnName("source")
+            .HasConversion(
+                source => source == TagSource.Ai ? "ai" : "manual",
+                source => Enum.Parse<TagSource>(source, ignoreCase: true));
+        assignment.HasOne<Item>().WithMany().HasForeignKey(x => x.ItemId);
+        assignment.HasOne<Tag>().WithMany().HasForeignKey(x => x.TagId);
+
+        var collection = modelBuilder.Entity<Collection>();
+        collection.ToTable("collections", table =>
+            table.HasCheckConstraint("ck_collections_name", "btrim(name) <> ''"));
+        collection.Property(x => x.Id).HasColumnName("id");
+        collection.Property(x => x.Name).HasColumnName("name");
+        collection.Property(x => x.CreatedAt).HasColumnName("created_at");
+
+        var membership = modelBuilder.Entity<CollectionItem>();
+        membership.ToTable("collection_items");
+        membership.HasKey(x => new { x.CollectionId, x.ItemId });
+        membership.Property(x => x.CollectionId).HasColumnName("collection_id");
+        membership.Property(x => x.ItemId).HasColumnName("item_id");
+        membership.HasOne<Collection>().WithMany().HasForeignKey(x => x.CollectionId);
+        membership.HasOne<Item>().WithMany().HasForeignKey(x => x.ItemId);
+    }
+
+    /// <summary>Maps model-tagged text chunks and persistent enrichment jobs.</summary>
+    private static void ConfigureEnrichment(ModelBuilder modelBuilder)
+    {
+        var embedding = modelBuilder.Entity<TextEmbedding>();
+        embedding.ToTable("text_embeddings", table =>
+        {
+            table.HasCheckConstraint("ck_text_embeddings_dimensions", "dimensions = vector_dims(embedding)");
+            table.HasCheckConstraint("ck_text_embeddings_chunk_index", "chunk_index >= 0");
+            table.HasCheckConstraint("ck_text_embeddings_model_id", "btrim(model_id) <> ''");
+        });
+        embedding.Property(x => x.Id).HasColumnName("id");
+        embedding.Property(x => x.ItemId).HasColumnName("item_id");
+        embedding.Property(x => x.ChunkIndex).HasColumnName("chunk_index");
+        embedding.Property(x => x.ModelId).HasColumnName("model_id");
+        embedding.Property(x => x.Dimensions).HasColumnName("dimensions");
+        // An HNSW index on this column would need a cast and filter for a specific model and dimension.
+        embedding.Property(x => x.Embedding).HasColumnName("embedding").HasColumnType("vector");
+        embedding.HasIndex(x => new { x.ItemId, x.ModelId, x.ChunkIndex }).IsUnique();
+        embedding.HasIndex(x => new { x.ModelId, x.Dimensions });
+        embedding.HasOne<Item>().WithMany().HasForeignKey(x => x.ItemId);
+
+        var job = modelBuilder.Entity<EnrichmentJob>();
+        job.ToTable("enrichment_jobs", table =>
+        {
+            table.HasCheckConstraint("ck_enrichment_jobs_target", """
+                (pass = 'Local' AND asset_id IS NOT NULL AND item_id IS NULL) OR
+                (pass = 'Deep' AND item_id IS NOT NULL AND asset_id IS NULL)
+                """);
+            table.HasCheckConstraint("ck_enrichment_jobs_state", "state IN ('Pending', 'Running', 'Completed', 'Failed')");
+            table.HasCheckConstraint("ck_enrichment_jobs_attempt_count", "attempt_count >= 0");
+        });
+        job.Property(x => x.Id).HasColumnName("id");
+        job.Property(x => x.Pass).HasColumnName("pass").HasConversion<string>();
+        job.Property(x => x.ItemId).HasColumnName("item_id");
+        job.Property(x => x.AssetId).HasColumnName("asset_id");
+        job.Property(x => x.State).HasColumnName("state").HasConversion<string>();
+        job.Property(x => x.AttemptCount).HasColumnName("attempt_count");
+        job.Property(x => x.CreatedAt).HasColumnName("created_at");
+        job.Property(x => x.AvailableAt).HasColumnName("available_at");
+        job.Property(x => x.LastError).HasColumnName("last_error");
+        job.HasIndex(x => new { x.Pass, x.State, x.AvailableAt });
+        job.HasOne<Item>().WithMany().HasForeignKey(x => x.ItemId).OnDelete(DeleteBehavior.Cascade);
+        job.HasOne<Asset>().WithMany().HasForeignKey(x => x.AssetId).OnDelete(DeleteBehavior.Cascade);
+    }
+}

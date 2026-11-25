@@ -1,4 +1,10 @@
+using Microsoft.EntityFrameworkCore;
+using Violet.Infrastructure.Persistence;
+
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddDbContext<VioletDbContext>(options => options.UseNpgsql(
+    builder.Configuration.GetConnectionString("Violet"), postgres => postgres.UseVector()));
+
 var app = builder.Build();
 app.Run();
 

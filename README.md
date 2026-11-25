@@ -1,10 +1,10 @@
 # Violet Evergarden
 
-Violet Evergarden is a self-hosted web and image archive for a single owner. The backend, web app, and browser extension are currently scaffolds; see the [backend README](src/backend/README.md) for local .NET build and test commands.
+Violet Evergarden is a self-hosted web and image archive for a single owner. See the [backend README](src/backend/README.md) for local .NET build, migration, and test commands.
 
 ## NAS setup
 
-Use Docker with the [Compose plugin](https://docs.docker.com/compose/install/). `deploy/docker-compose.yml` defines the `app` service and PostgreSQL 17 (`pgvector/pgvector:pg17`). The database image ships with `pgvector`, while the EF Core migration that enables the extension is not implemented yet. `deploy/docker-compose.renderer.yml` adds an optional Playwright `renderer` sidecar for server-side URL snapshots. This repository does not build the `app` or `renderer` images yet, so you can validate both Compose configurations now and start PostgreSQL on its own.
+Use Docker with the [Compose plugin](https://docs.docker.com/compose/install/). `deploy/docker-compose.yml` defines the `app` service and PostgreSQL 17 (`pgvector/pgvector:pg17`). The database image ships with `pgvector`; the initial EF Core migration enables it in the Violet database. `deploy/docker-compose.renderer.yml` adds an optional Playwright `renderer` sidecar for server-side URL snapshots. This repository does not build the `app` or `renderer` images yet, so you can validate both Compose configurations now and start PostgreSQL on its own.
 
 ### Configuration
 

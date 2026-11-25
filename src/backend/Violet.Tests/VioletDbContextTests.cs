@@ -1,0 +1,246 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using NpgsqlTypes;
+using Pgvector;
+using Pgvector.EntityFrameworkCore;
+using Violet.Infrastructure.Persistence;
+using Violet.Infrastructure.Persistence.Entities;
+using Xunit;
+
+namespace Violet.Tests;
+
+/// <summary>Tests the migrated schema on an explicitly selected disposable database.</summary>
+public sealed class VioletDbContextTests
+{
+    /// <summary>Round-trips initial credentials and settings while rejecting a second owner.</summary>
+    [Fact]
+    public async Task StoresOwnerCredentialsAndSettingsForOneOwner()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var db = CreateContext();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var owner = new OwnerAccount { PasswordHash = "test-password-hash", CreatedAt = now };
+        var session = new Session
+        {
+            TokenHash = new byte[32],
+            CreatedAt = now,
+            ExpiresAt = now.AddHours(1),
+        };
+        var device = new DeviceToken
+        {
+            Name = "Test browser",
+            TokenHash = new byte[32],
+            Scopes = ["capture"],
+            CreatedAt = now,
+        };
+        db.AddRange(owner, session, device, new SystemSetting { Key = "stream_ttl_days", Value = JsonSerializer.SerializeToElement(14) });
+        await db.SaveChangesAsync(cancellationToken);
+        db.ChangeTracker.Clear();
+
+        Assert.Equal(owner.PasswordHash, (await db.OwnerAccounts.SingleAsync(cancellationToken)).PasswordHash);
+        Assert.Equal(session.TokenHash, (await db.Sessions.SingleAsync(row => row.Id == session.Id, cancellationToken)).TokenHash);
+        Assert.Equal(device.Scopes, (await db.DeviceTokens.SingleAsync(row => row.Id == device.Id, cancellationToken)).Scopes);
+        Assert.Equal(14, (await db.SystemSettings.SingleAsync(row => row.Key == "stream_ttl_days", cancellationToken)).Value.GetInt32());
+
+        db.Add(new OwnerAccount { Id = 2, PasswordHash = "another-test-hash", CreatedAt = now });
+        await AssertRejectedAsync(db, PostgresErrorCodes.CheckViolation, cancellationToken);
+    }
+
+    /// <summary>Checks capture expiry, asset reuse, and protection of media still in use.</summary>
+    [Fact]
+    public async Task KeepsSharedAssetAfterDeletingStreamCapture()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var db = CreateContext();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var asset = CreateAsset();
+        var page = new Item
+        {
+            Id = Guid.NewGuid(),
+            Kind = ItemKind.Webpage,
+            Tier = StorageTier.Stream,
+            CapturedAt = now,
+            ExpiresAt = now.AddDays(1),
+            Url = "https://example.org/article",
+        };
+        var image = new Item
+        {
+            Id = Guid.NewGuid(),
+            Kind = ItemKind.Image,
+            Tier = StorageTier.Vault,
+            CapturedAt = now,
+            SourcePageUrl = page.Url,
+            PrimaryAssetId = asset.Id,
+        };
+        var localJob = new EnrichmentJob
+        {
+            Pass = EnrichmentPass.Local,
+            AssetId = asset.Id,
+            CreatedAt = now,
+            AvailableAt = now,
+        };
+        db.AddRange(asset, page, image, localJob,
+            new ItemAsset { ItemId = page.Id, AssetId = asset.Id, Role = AssetRole.Embedded },
+            new ItemAsset { ItemId = image.Id, AssetId = asset.Id, Role = AssetRole.Primary });
+        await db.SaveChangesAsync(cancellationToken);
+
+        db.Add(new Item { Kind = ItemKind.Webpage, Tier = StorageTier.Stream, CapturedAt = now });
+        await AssertRejectedAsync(db, PostgresErrorCodes.CheckViolation, cancellationToken);
+        db.ChangeTracker.Clear();
+
+        db.Remove(page);
+        await db.SaveChangesAsync(cancellationToken);
+        Assert.False(await db.ItemAssets.AnyAsync(link => link.ItemId == page.Id, cancellationToken));
+        Assert.Equal(asset.Id, (await db.Items.SingleAsync(item => item.Id == image.Id, cancellationToken)).PrimaryAssetId);
+        Assert.True(await db.ItemAssets.AnyAsync(link => link.ItemId == image.Id && link.AssetId == asset.Id, cancellationToken));
+        Assert.True(await db.Assets.AnyAsync(row => row.Id == asset.Id, cancellationToken));
+        Assert.True(await db.EnrichmentJobs.AnyAsync(row => row.Id == localJob.Id && row.AssetId == asset.Id, cancellationToken));
+
+        db.ChangeTracker.Clear();
+        db.Remove(asset);
+        await AssertRejectedAsync(db, PostgresErrorCodes.ForeignKeyViolation, cancellationToken);
+    }
+
+    /// <summary>Checks that accepting an AI tag can retain its origin and that collections share item identities.</summary>
+    [Fact]
+    public async Task KeepsTagProvenanceDistinctAcrossCollectionMemberships()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var db = CreateContext();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var item = CreateVaultPage();
+        var tag = new Tag { Id = Guid.NewGuid(), Name = $"tag-{Guid.NewGuid():N}" };
+        var reference = new Collection { Id = Guid.NewGuid(), Name = "Reference", CreatedAt = item.CapturedAt };
+        var inspiration = new Collection { Id = Guid.NewGuid(), Name = "Inspiration", CreatedAt = item.CapturedAt };
+        db.AddRange(item, tag, reference, inspiration,
+            new ItemTag { ItemId = item.Id, TagId = tag.Id, Source = TagSource.Ai },
+            new ItemTag { ItemId = item.Id, TagId = tag.Id, Source = TagSource.Manual },
+            new CollectionItem { ItemId = item.Id, CollectionId = reference.Id },
+            new CollectionItem { ItemId = item.Id, CollectionId = inspiration.Id });
+        await db.SaveChangesAsync(cancellationToken);
+        db.ChangeTracker.Clear();
+
+        var sources = await db.ItemTags.Where(row => row.ItemId == item.Id && row.TagId == tag.Id)
+            .Select(row => row.Source).ToListAsync(cancellationToken);
+        Assert.Contains(TagSource.Manual, sources);
+        Assert.Contains(TagSource.Ai, sources);
+        var collectionIds = await db.CollectionItems.Where(row => row.ItemId == item.Id)
+            .Select(row => row.CollectionId).ToListAsync(cancellationToken);
+        Assert.Contains(reference.Id, collectionIds);
+        Assert.Contains(inspiration.Id, collectionIds);
+    }
+
+    /// <summary>Finds fresh metadata and derived text with PostgreSQL full-text queries.</summary>
+    [Fact]
+    public async Task FindsCaptureMetadataAndEnrichedTextWhenSaved()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var db = CreateContext();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var item = CreateVaultPage();
+        item.Title = "Iridescent architecture";
+        item.Notes = "Glass texture";
+        var asset = CreateAsset();
+        var tag = new Tag { Name = $"inspiration {Guid.NewGuid():N}" };
+        db.AddRange(item, asset, tag);
+        await db.SaveChangesAsync(cancellationToken);
+        asset.OcrText = "Exhibition catalogue";
+        asset.VlmCaption = "A drawing of a pavilion";
+        await db.SaveChangesAsync(cancellationToken);
+
+        Assert.True(await db.Items.AnyAsync(row => row.Id == item.Id &&
+            EF.Property<NpgsqlTsVector>(row, VioletDbContext.SearchVectorPropertyName)
+                .Matches(EF.Functions.WebSearchToTsQuery("simple", "iridescent texture")), cancellationToken));
+        Assert.True(await db.Assets.AnyAsync(row => row.Id == asset.Id &&
+            EF.Property<NpgsqlTsVector>(row, VioletDbContext.SearchVectorPropertyName)
+                .Matches(EF.Functions.WebSearchToTsQuery("simple", "exhibition pavilion")), cancellationToken));
+        Assert.True(await db.Tags.AnyAsync(row => row.Id == tag.Id &&
+            EF.Property<NpgsqlTsVector>(row, VioletDbContext.SearchVectorPropertyName)
+                .Matches(EF.Functions.WebSearchToTsQuery("simple", "inspiration")), cancellationToken));
+    }
+
+    /// <summary>Queries a local visual vector and stores differently sized vectors for the same chunk.</summary>
+    [Fact]
+    public async Task PersistsFixedLocalVectorAndVariableModelEmbeddings()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var db = CreateContext();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var local = CreateAsset();
+        var other = CreateAsset();
+        local.LocalSiglipVec = CreateUnitVector(VioletDbContext.LocalSiglipVectorDimensions, 0);
+        other.LocalSiglipVec = CreateUnitVector(VioletDbContext.LocalSiglipVectorDimensions, 1);
+        var item = CreateVaultPage();
+        var first = new TextEmbedding { ItemId = item.Id, ModelId = "first-model", Dimensions = 1024, Embedding = CreateUnitVector(1024, 0) };
+        var second = new TextEmbedding { ItemId = item.Id, ModelId = "second-model", Dimensions = 3072, Embedding = CreateUnitVector(3072, 0) };
+        db.AddRange(local, other, item, first, second);
+        await db.SaveChangesAsync(cancellationToken);
+        db.ChangeTracker.Clear();
+
+        var probe = CreateUnitVector(VioletDbContext.LocalSiglipVectorDimensions, 0);
+        var nearest = await db.Assets.Where(row => row.Id == local.Id || row.Id == other.Id)
+            .OrderBy(row => row.LocalSiglipVec!.CosineDistance(probe)).Select(row => row.Id).FirstAsync(cancellationToken);
+        Assert.Equal(local.Id, nearest);
+        var embeddings = await db.TextEmbeddings.Where(row => row.ItemId == item.Id).ToListAsync(cancellationToken);
+        Assert.Contains(embeddings, row => row.ModelId == first.ModelId && row.Embedding.Memory.Length == first.Dimensions);
+        Assert.Contains(embeddings, row => row.ModelId == second.ModelId && row.Embedding.Memory.Length == second.Dimensions);
+
+        var invalid = CreateAsset();
+        invalid.LocalSiglipVec = CreateUnitVector(VioletDbContext.LocalSiglipVectorDimensions - 1, 0);
+        db.Add(invalid);
+        await AssertRejectedAsync(db, PostgresErrorCodes.DataException, cancellationToken);
+        db.ChangeTracker.Clear();
+        db.Add(new TextEmbedding { ItemId = item.Id, ModelId = "bad-metadata", Dimensions = 4, Embedding = CreateUnitVector(3, 0) });
+        await AssertRejectedAsync(db, PostgresErrorCodes.CheckViolation, cancellationToken);
+    }
+
+    /// <summary>Uses an opt-in connection and leaves migration application to the EF CLI.</summary>
+    private static VioletDbContext CreateContext()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("VIOLET_TEST_POSTGRES");
+        Assert.SkipUnless(!string.IsNullOrWhiteSpace(connectionString), "Set VIOLET_TEST_POSTGRES to a migrated, disposable PostgreSQL database.");
+        var options = new DbContextOptionsBuilder<VioletDbContext>()
+            .UseNpgsql(connectionString, postgres => postgres.UseVector()).Options;
+        return new VioletDbContext(options);
+    }
+
+    /// <summary>Builds a minimal captured webpage without optional metadata.</summary>
+    private static Item CreateVaultPage() => new()
+    {
+        Id = Guid.NewGuid(),
+        Kind = ItemKind.Webpage,
+        Tier = StorageTier.Vault,
+        Url = "https://example.org/article",
+        CapturedAt = DateTimeOffset.UtcNow,
+    };
+
+    /// <summary>Builds image metadata with an isolated SHA-256 identity.</summary>
+    private static Asset CreateAsset() => new()
+    {
+        Id = Guid.NewGuid(),
+        Sha256 = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
+        MimeType = "image/webp",
+        Width = 640,
+        Height = 480,
+        ByteSize = 1024,
+    };
+
+    /// <summary>Builds a nonzero vector for a cosine distance query.</summary>
+    private static Vector CreateUnitVector(int dimensions, int axis)
+    {
+        var values = new float[dimensions];
+        values[axis] = 1;
+        return new Vector(values);
+    }
+
+    /// <summary>Checks that PostgreSQL rejected the write for the expected reason.</summary>
+    private static async Task AssertRejectedAsync(VioletDbContext db, string sqlState, CancellationToken cancellationToken)
+    {
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync(cancellationToken));
+        Assert.Equal(sqlState, Assert.IsType<PostgresException>(exception.InnerException).SqlState);
+    }
+}
