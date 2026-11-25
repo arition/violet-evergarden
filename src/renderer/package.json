@@ -1,4 +1,25 @@
 {
   "name": "renderer",
-  "private": true
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "test": "pnpm build && node --test dist/*.test.js",
+    "test:browser": "pnpm build && node --test dist/*.smoke.js"
+  },
+  "dependencies": {
+    "ipaddr.js": "2.5.0",
+    "playwright": "1.65.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "typescript": "~6.0.3"
+  }
 }

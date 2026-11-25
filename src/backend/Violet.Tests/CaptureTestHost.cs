@@ -2,8 +2,10 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.PixelFormats;
@@ -25,12 +27,16 @@ internal sealed class CaptureTestHost : IAsyncDisposable
     private readonly Dictionary<string, SystemSetting> settings = [];
 
     /// <summary>Starts an opt-in local host against the explicitly selected test database.</summary>
-    internal CaptureTestHost()
+    internal CaptureTestHost(Action<IServiceCollection>? configureServices = null)
     {
         Db = PostgresTestDatabase.CreateContext();
         directory = new TestBlobDirectory();
         factory = DevelopmentIngestionEndpointsTests.CreateFactory("Development", isEnabled: true,
             blobRoot: directory.Path, connectionString: Environment.GetEnvironmentVariable("VIOLET_TEST_POSTGRES"));
+        if (configureServices is not null)
+        {
+            factory = factory.WithWebHostBuilder(builder => builder.ConfigureServices(configureServices));
+        }
         factory.UseKestrel(0);
         client = factory.CreateClient();
     }

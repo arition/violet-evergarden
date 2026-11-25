@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using Violet.Infrastructure.BlobStorage;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Persistence.Entities;
+using Violet.Infrastructure.UrlCapture;
 
 namespace Violet.Infrastructure.Ingestion;
 
@@ -38,7 +39,15 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
     }
 
     /// <summary>Saves a webpage or updates its existing item in place, promoting it on a Vault resave.</summary>
-    public async Task<CaptureResult> SaveWebpageAsync(WebpageCaptureRequest request, CancellationToken cancellationToken)
+    public Task<CaptureResult> SaveWebpageAsync(WebpageCaptureRequest request, CancellationToken cancellationToken) =>
+        SaveWebpageAsync(request, isServerCapture: false, cancellationToken);
+
+    /// <summary>Rechecks the requirements after fetching, including any promotion request created while the fetch ran.</summary>
+    internal Task<CaptureResult> SaveServerWebpageAsync(WebpageCaptureRequest request, CancellationToken cancellationToken) =>
+        SaveWebpageAsync(request, isServerCapture: true, cancellationToken);
+
+    /// <summary>Commits metadata and snapshots under the item and blob locks.</summary>
+    private async Task<CaptureResult> SaveWebpageAsync(WebpageCaptureRequest request, bool isServerCapture, CancellationToken cancellationToken)
     {
         var tier = CaptureInput.ParseTier(request.Tier);
         var sourceUrl = CaptureInput.CanonicalizeUrl(request.Url, "url") ?? throw new CaptureRejectedException("url is required for a webpage.");
@@ -78,13 +87,25 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
                 {
                     throw new CaptureRejectedException("Visual snapshots are disabled.", isConflict: true);
                 }
+                if (isServerCapture && (areVisualSnapshotsEnabled || pendingRequest?.RequestVisual == true) &&
+                    request.VisualSnapshot is null && !await media.HasStoredVisualAsync(existing?.VisualSnapshotBlob, cancellationToken))
+                {
+                    throw BareUrlCaptureService.ScreenshotUnavailable();
+                }
                 if (areVisualSnapshotsEnabled && existing?.VisualSnapshotBlob is null && request.VisualSnapshot is null)
                 {
                     throw new CaptureRejectedException("A Vault webpage requires a visual snapshot while they are enabled.", isConflict: true);
                 }
                 if (request.VisualSnapshot is { } screenshot)
                 {
-                    visual = await CaptureMediaStore.PrepareVisualSnapshotAsync(screenshot, cancellationToken);
+                    try
+                    {
+                        visual = await CaptureMediaStore.PrepareVisualSnapshotAsync(screenshot, cancellationToken);
+                    }
+                    catch (CaptureRejectedException) when (isServerCapture)
+                    {
+                        throw BareUrlCaptureService.ScreenshotUnavailable();
+                    }
                 }
             }
 

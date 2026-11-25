@@ -1,11 +1,13 @@
 using Microsoft.AspNetCore.Mvc;
 using Violet.Infrastructure.Ingestion;
+using Violet.Infrastructure.UrlCapture;
 
 namespace Violet.Api;
 
 /// <summary>Registers the local capture API until owner authentication is available.</summary>
 internal static class DevelopmentIngestionEndpoints
 {
+    private const int MaxUrlBodyBytes = 32 * 1024;
     private const int MaxPreflightBodyBytes = 128 * 1024;
     private const int MaxCaptureBodyBytes = 64 * 1024 * 1024;
 
@@ -19,6 +21,9 @@ internal static class DevelopmentIngestionEndpoints
         routes.MapPost("/webpage", (WebpageCaptureRequest request, CaptureService captures, CancellationToken cancellationToken) =>
             ExecuteCaptureAsync(() => captures.SaveWebpageAsync(request, cancellationToken)))
             .WithMetadata(new RequestSizeLimitAttribute(MaxCaptureBodyBytes));
+        routes.MapPost("/url", (BareUrlRequest request, BareUrlCaptureService captures, CancellationToken cancellationToken) =>
+            ExecuteCaptureAsync(() => captures.SaveAsync(request.Url, cancellationToken)))
+            .WithMetadata(new RequestSizeLimitAttribute(MaxUrlBodyBytes));
         routes.MapPost("/image", (ImageCaptureRequest request, CaptureService captures, CancellationToken cancellationToken) =>
             ExecuteCaptureAsync(() => captures.SaveImageAsync(request, cancellationToken)))
             .WithMetadata(new RequestSizeLimitAttribute(MaxCaptureBodyBytes));
@@ -36,5 +41,17 @@ internal static class DevelopmentIngestionEndpoints
             return Results.Problem(statusCode: exception.IsConflict ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest,
                 detail: exception.Message);
         }
+        catch (UrlCaptureException exception)
+        {
+            return Results.Problem(statusCode: exception.Failure switch
+            {
+                UrlCaptureFailure.Rejected => StatusCodes.Status400BadRequest,
+                UrlCaptureFailure.Upstream => StatusCodes.Status502BadGateway,
+                _ => StatusCodes.Status503ServiceUnavailable,
+            }, detail: exception.Message);
+        }
     }
+
+    /// <summary>The only caller-supplied input to a server-side Vault save.</summary>
+    private sealed record BareUrlRequest(string? Url);
 }

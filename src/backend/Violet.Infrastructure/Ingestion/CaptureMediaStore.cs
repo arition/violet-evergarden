@@ -29,6 +29,24 @@ public sealed class CaptureMediaStore(VioletDbContext db, BlobReferenceStore ref
         return results;
     }
 
+    /// <summary>Checks that a previously validated screenshot is still available under its recorded digest.</summary>
+    internal async Task<bool> HasStoredVisualAsync(string? digest, CancellationToken cancellationToken)
+    {
+        if (digest is null)
+        {
+            return false;
+        }
+        try
+        {
+            await blobs.VerifyAsync(digest, cancellationToken: cancellationToken);
+            return true;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or InvalidDataException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Validates a PNG or WebP screenshot before archiving its original bytes.</summary>
     internal static async Task<SnapshotUpload> PrepareVisualSnapshotAsync(byte[] bytes, CancellationToken cancellationToken)
     {

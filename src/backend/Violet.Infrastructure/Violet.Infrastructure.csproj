@@ -7,9 +7,12 @@
 
   <ItemGroup>
     <ProjectReference Include="../Violet.Core/Violet.Core.csproj" />
+    <InternalsVisibleTo Include="Violet.Tests" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="AngleSharp" Version="1.11.0" />
+    <PackageReference Include="SmartReader" Version="0.11.1" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.15" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />

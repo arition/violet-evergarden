@@ -23,7 +23,7 @@ public sealed class DevelopmentIngestionEndpointsTests
         await using var factory = CreateFactory(environment, isEnabled, hasForwardedHeaders);
         factory.UseKestrel(0);
         using var client = factory.CreateClient();
-        foreach (var route in new[] { "/api/ingest/preflight", "/api/ingest/webpage", "/api/ingest/image", "/api/collections" })
+        foreach (var route in new[] { "/api/ingest/preflight", "/api/ingest/webpage", "/api/ingest/image", "/api/ingest/url", "/api/collections" })
         {
             using var response = await client.PostAsJsonAsync(route, new { }, cancellationToken);
             Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
@@ -77,6 +77,7 @@ public sealed class DevelopmentIngestionEndpointsTests
     /// <summary>Forwarded headers cannot turn a remote TCP peer into a local caller.</summary>
     [Theory]
     [InlineData("POST", "/api/ingest/preflight")]
+    [InlineData("POST", "/api/ingest/url")]
     [InlineData("GET", "/api/collections")]
     [InlineData("PUT", "/api/items/11111111-1111-1111-1111-111111111111/promote")]
     public async Task RejectsNonLoopbackPeerWithSpoofedForwardedAddress(string method, string path)

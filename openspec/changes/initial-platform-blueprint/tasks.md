@@ -14,7 +14,7 @@
 - [x] 2.2 Implement the content-addressed blob store (`sha256` sharded directory layout, Zstandard compression for single-file HTML snapshots, reference-counted cleanup) and `ImageSharp` derivative pipeline (WebP thumbnails + 64-bit DCT `pHash`), and verify unit/integration tests cover deduplication, thumbnail generation, and `pHash` stability
 - [x] 2.3 Implement preflight deduplication (`POST /api/ingest/preflight`) and unified webpage/image ingestion endpoints (`Stream` vs. `Vault` tiers, linked parent-child `item_assets`, default single-file HTML snapshot + setting-gated visual screenshot), and verify integration tests confirm duplicate blobs are not re-uploaded and `Stream` items promote cleanly to `Vault`
 - [x] 2.4 Implement the `Stream` TTL retention reaper background worker and item curation APIs (promote to `Vault`, Favorites, Collections/Boards, manual vs. AI tag accept/remove), and verify automated tests confirm expired `Stream` items are removed while shared `Vault` assets remain intact
-- [ ] 2.5 Implement the baseline server-side URL fetcher (AngleSharp/Readability + asset inlining) and optional `src/renderer` Playwright sidecar client for bare URLs, and verify tests cover both standalone fallback extraction and renderer-backed HTML/visual snapshot capture
+- [x] 2.5 Implement the baseline server-side URL fetcher (AngleSharp/Readability + asset inlining) and optional `src/renderer` Playwright sidecar client for bare URLs, and verify tests cover both standalone fallback extraction and renderer-backed HTML/visual snapshot capture
 
 ## 3. Single-Owner Authentication & Multi-Surface Access Gateway
 

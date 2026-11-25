@@ -1,0 +1,22 @@
+# Optional URL renderer
+
+The renderer is a private HTTP service for the backend. It starts a fresh, sandboxed Chromium process for each capture. The browser runs offline; its HTTP routes receive only responses that the sidecar's public-only client fetches over a checked, pinned address. Redirects are rechecked. The browser cannot send owner cookies, authorization headers, or referrers. Service workers, WebSockets, downloads, and extra frame navigation are blocked. Blocked or unavailable subresources are omitted.
+
+## Local development
+
+Use Node.js 24 LTS. From the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter renderer exec playwright install chromium
+pnpm --filter renderer build
+pnpm --filter renderer start
+```
+
+The renderer listens on `127.0.0.1:3000` by default. Set `Renderer__BaseUrl=http://127.0.0.1:3000` on the Development backend. To verify with a controlled Chromium fixture, run `pnpm --filter renderer test:browser`. The regular `pnpm --filter renderer test` suite verifies URL and address checks without installing Chromium.
+
+## Deployment boundary
+
+The Compose overlay sets the backend's `Renderer__BaseUrl` to `http://renderer:3000`, does not publish a renderer port, and caps memory, CPU and processes. Use a trusted image with the matching Playwright Chromium installed. Run as an unprivileged user with a kernel and container profile that permit the [Chromium sandbox](https://playwright.dev/docs/docker#crawling-and-scraping); the renderer does not fall back to `--no-sandbox`. Keep it off service networks it does not need and do not mount owner data or credentials. An egress firewall should cover sensitive destinations routed over public address ranges.
+
+The sidecar accepts one capture at a time. It allows a 1 MiB HTML document, a 2 MiB subresource, 12 MiB of origin response bodies in total, up to 64 outbound fetch steps including redirects, and a 15-second capture deadline. A PNG screenshot is capped at 16 million pixels and 8 MiB. Failed or oversized captures are not published. The private response contains an effective URL, rendered HTML, and an optional Base64 PNG; the backend still processes the HTML as untrusted and stores it without serving it.

@@ -6,6 +6,7 @@ using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Ingestion;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Retention;
+using Violet.Infrastructure.UrlCapture;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddDbContext<VioletDbContext>(options => options.UseNpgsql(
@@ -17,6 +18,7 @@ builder.Services.AddSingleton<ImageDerivativePipeline>();
 builder.Services.AddScoped<BlobReferenceStore>();
 builder.Services.AddScoped<CaptureMediaStore>();
 builder.Services.AddScoped<CaptureService>();
+builder.Services.AddBareUrlCapture(builder.Configuration["Renderer:BaseUrl"]);
 builder.Services.AddScoped<CurationService>();
 builder.Services.AddScoped<StreamRetentionReaper>();
 builder.Services.AddHostedService<StreamRetentionWorker>();
