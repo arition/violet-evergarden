@@ -19,6 +19,7 @@ public sealed class ContentAddressedBlobStore(string rootPath)
 {
     private const int CopyBufferBytes = 64 * 1024;
     private const int FileStreamBufferBytes = 4096;
+    private static readonly SearchValues<char> LowerHex = SearchValues.Create("0123456789abcdef");
 
     private readonly string root = Path.GetFullPath(rootPath);
 
@@ -47,11 +48,11 @@ public sealed class ContentAddressedBlobStore(string rootPath)
                 {
                     // Disposing the compressor finishes the frame before the file is flushed and published.
                     await using var compressed = new CompressionStream(file, leaveOpen: true);
-                    sha256 = await CopyAndHashAsync(content, compressed, cancellationToken);
+                    sha256 = await CopyAndHashAsync(content, compressed, long.MaxValue, cancellationToken);
                 }
                 else
                 {
-                    sha256 = await CopyAndHashAsync(content, file, cancellationToken);
+                    sha256 = await CopyAndHashAsync(content, file, long.MaxValue, cancellationToken);
                 }
 
                 if (expectedSha256 is not null && expectedSha256 != sha256)
@@ -85,11 +86,17 @@ public sealed class ContentAddressedBlobStore(string rootPath)
 
     /// <summary>Copies the original bytes to a destination and verifies their SHA-256 before returning.</summary>
     /// <remarks>The destination may receive partial or corrupt data on failure. Use a disposable destination until verification succeeds.</remarks>
-    public async Task CopyToAsync(string sha256, Stream destination, BlobEncoding encoding = BlobEncoding.Raw,
-        CancellationToken cancellationToken = default)
+    public Task CopyToAsync(string sha256, Stream destination, BlobEncoding encoding = BlobEncoding.Raw,
+        CancellationToken cancellationToken = default) => CopyToAsync(sha256, destination, encoding, long.MaxValue, cancellationToken);
+
+    /// <summary>Verifies and copies a blob without writing more than the given number of decoded bytes.</summary>
+    /// <remarks>Discard the destination on failure, even if the bytes written are within the limit.</remarks>
+    public async Task CopyToAsync(string sha256, Stream destination, BlobEncoding encoding, long maxBytes,
+        CancellationToken cancellationToken)
     {
         ValidateSha256(sha256);
         ArgumentNullException.ThrowIfNull(destination);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
         var path = GetPath(sha256, GetSuffix(encoding));
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileStreamBufferBytes,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -102,11 +109,11 @@ public sealed class ContentAddressedBlobStore(string rootPath)
             }
 
             await using var decompressed = new DecompressionStream(file, leaveOpen: true);
-            actualSha256 = await CopyAndHashAsync(decompressed, destination, cancellationToken);
+            actualSha256 = await CopyAndHashAsync(decompressed, destination, maxBytes, cancellationToken);
         }
         else
         {
-            actualSha256 = await CopyAndHashAsync(file, destination, cancellationToken);
+            actualSha256 = await CopyAndHashAsync(file, destination, maxBytes, cancellationToken);
         }
 
         if (actualSha256 != sha256)
@@ -131,24 +138,10 @@ public sealed class ContentAddressedBlobStore(string rootPath)
     internal static void ValidateSha256(string sha256)
     {
         ArgumentNullException.ThrowIfNull(sha256);
-        if (sha256.Length != 64 || !IsLowerHex(sha256))
+        if (sha256.Length != 64 || sha256.AsSpan().ContainsAnyExcept(LowerHex))
         {
             throw new ArgumentException("Expected a lowercase 64-character SHA-256 hex digest.", nameof(sha256));
         }
-    }
-
-    /// <summary>Checks whether every character is lowercase hexadecimal without allocating.</summary>
-    private static bool IsLowerHex(ReadOnlySpan<char> value)
-    {
-        foreach (var ch in value)
-        {
-            if (ch is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /// <summary>Builds the sharded path for a validated digest.</summary>
@@ -163,7 +156,7 @@ public sealed class ContentAddressedBlobStore(string rootPath)
     };
 
     /// <summary>Copies a stream while hashing the same bytes, using bounded memory.</summary>
-    private static async Task<string> CopyAndHashAsync(Stream source, Stream destination, CancellationToken cancellationToken)
+    private static async Task<string> CopyAndHashAsync(Stream source, Stream destination, long maxBytes, CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferBytes);
@@ -172,6 +165,11 @@ public sealed class ContentAddressedBlobStore(string rootPath)
             int bytesRead;
             while ((bytesRead = await source.ReadAsync(buffer.AsMemory(), cancellationToken)) != 0)
             {
+                if (bytesRead > maxBytes)
+                {
+                    throw new InvalidDataException("The blob exceeds the decoded size limit.");
+                }
+                maxBytes -= bytesRead;
                 hash.AppendData(buffer, 0, bytesRead);
                 await destination.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
             }

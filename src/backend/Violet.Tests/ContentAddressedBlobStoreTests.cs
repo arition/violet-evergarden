@@ -55,6 +55,26 @@ public sealed class ContentAddressedBlobStoreTests
         Assert.Equal(bytes, decoded.ToArray());
     }
 
+    /// <summary>A read limit applies to the decoded bytes, not the smaller compressed file.</summary>
+    [Fact]
+    public async Task BoundedCopyRejectsSnapshotsOverTheDecodedLimit()
+    {
+        using var directory = new TestBlobDirectory();
+        var store = directory.OpenStore();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var bytes = Encoding.UTF8.GetBytes(new string('a', 1024));
+        using var source = new MemoryStream(bytes);
+        var digest = await store.WriteAsync(source, BlobEncoding.ZstandardHtml, cancellationToken: cancellationToken);
+
+        using var bounded = new MemoryStream();
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.CopyToAsync(digest, bounded,
+            BlobEncoding.ZstandardHtml, bytes.Length - 1, cancellationToken));
+        Assert.True(bounded.Length < bytes.Length);
+        using var exact = new MemoryStream();
+        await store.CopyToAsync(digest, exact, BlobEncoding.ZstandardHtml, bytes.Length, cancellationToken);
+        Assert.Equal(bytes, exact.ToArray());
+    }
+
     /// <summary>A digest mismatch leaves no published or temporary file.</summary>
     [Fact]
     public async Task RejectsUnexpectedDigestWithoutPublishing()

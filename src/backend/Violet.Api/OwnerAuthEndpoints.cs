@@ -61,6 +61,7 @@ internal static class OwnerAuthEndpoints
         routes.MapOwnerPassword();
         routes.MapOwnerPasskeys();
         routes.MapDeviceAuth();
+        routes.MapSignedResourceIssuance();
     }
 
     /// <summary>Maps a cookie-independent extension pairing step with a separate rate quota.</summary>
