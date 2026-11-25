@@ -38,9 +38,9 @@ builder.Services.AddSingleton(services => new LocalEnrichmentModels(
 builder.Services.AddScoped<LocalVisualSearch>();
 builder.Services.AddKeyedScoped<IEnrichmentPassHandler>(EnrichmentPass.Local, (services, _) => new LocalEnrichmentPass(
     services.GetRequiredService<VioletDbContext>(),
-    services.GetRequiredService<IConfiguration>()["Ingestion:BlobRoot"] is { } root && Path.IsPathFullyQualified(root)
-        ? services.GetRequiredService<ContentAddressedBlobStore>() : null,
+    services.ResolveConfiguredBlobStore(),
     services.GetRequiredService<LocalEnrichmentModels>()));
+builder.Services.AddDeepEnrichment();
 builder.Services.AddSingleton<LibraryEvents>();
 builder.Services.AddScoped<EnrichmentQueue>();
 builder.Services.AddHostedService<EnrichmentWorker>();
@@ -48,6 +48,7 @@ builder.Services.AddScoped<StreamRetentionReaper>();
 builder.Services.AddHostedService<StreamRetentionWorker>();
 
 var app = builder.Build();
+_ = app.Services.GetRequiredService<DeepEnrichmentOptions>();
 app.MapOwnerBootstrap();
 app.MapOwnerAuth();
 app.MapSignedResourceReads();

@@ -117,6 +117,8 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             var assetIds = await media.AttachAsync(observedImages, html, visual, cancellationToken);
             var now = DateTimeOffset.UtcNow;
             var item = existing ?? CreateItem(ItemKind.Webpage, now);
+            var previousMarkdown = item.ReadableMarkdown;
+            var previousPrimary = item.PrimaryAssetId;
             var shouldUpdateMetadata = existing is null || existing.Tier == StorageTier.Stream || tier == StorageTier.Vault;
             if (shouldUpdateMetadata)
             {
@@ -151,8 +153,9 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             {
                 var assetId = assetIds[image.Sha256];
                 var role = image.Role;
-                if (role == AssetRole.Primary && !shouldUpdateMetadata && item.PrimaryAssetId is { } primaryId && primaryId != assetId)
+                if (role == AssetRole.Primary && !shouldUpdateMetadata && item.PrimaryAssetId != assetId)
                 {
+                    // A passive resave can link a new image, yet must keep it ineligible for Vault vision enrichment.
                     role = AssetRole.Embedded;
                 }
                 var key = (assetId, role);
@@ -162,7 +165,9 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
                 }
             }
             await LinkAssetsAsync(item, links, cancellationToken);
-            await SaveWithEnrichmentAsync(item, [.. assetIds.Values], cancellationToken);
+            var shouldRefreshDeep = existing is not null && tier == StorageTier.Vault &&
+                (item.ReadableMarkdown != previousMarkdown || item.PrimaryAssetId != previousPrimary);
+            await SaveWithEnrichmentAsync(item, [.. assetIds.Values], cancellationToken, shouldRefreshDeep);
             await transaction.CommitAsync(cancellationToken);
             result = ToResult(item);
         }
@@ -226,10 +231,10 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
     }
 
     /// <summary>Saves capture metadata (including generated FTS columns) and queues work in the same transaction.</summary>
-    private async Task SaveWithEnrichmentAsync(Item item, Guid[] assetIds, CancellationToken cancellationToken)
+    private async Task SaveWithEnrichmentAsync(Item item, Guid[] assetIds, CancellationToken cancellationToken, bool shouldRefreshDeep = false)
     {
         await db.SaveChangesAsync(cancellationToken);
-        await queue.EnqueueAsync(item.Tier == StorageTier.Vault ? item.Id : null, assetIds, cancellationToken);
+        await queue.EnqueueAsync(item.Tier == StorageTier.Vault ? item.Id : null, assetIds, cancellationToken, shouldRefreshDeep);
     }
 
     /// <summary>Distinguishes committed promotions from other capture writes.</summary>

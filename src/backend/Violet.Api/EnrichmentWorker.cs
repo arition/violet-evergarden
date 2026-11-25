@@ -46,6 +46,7 @@ internal sealed class EnrichmentWorker(IServiceScopeFactory scopes, IServiceProv
     /// <summary>Polls committed job IDs only when the worker can accept more.</summary>
     private async Task DispatchAsync(EnrichmentPass pass, ChannelWriter<Guid> writer, CancellationToken stoppingToken)
     {
+        var isReconciled = false;
         try
         {
             while (await writer.WaitToWriteAsync(stoppingToken))
@@ -55,8 +56,16 @@ internal sealed class EnrichmentWorker(IServiceScopeFactory scopes, IServiceProv
                     Guid[] jobIds;
                     await using (var scope = scopes.CreateAsyncScope())
                     {
-                        jobIds = await scope.ServiceProvider.GetRequiredService<EnrichmentQueue>()
-                            .FindReadyAsync(pass, ChannelCapacity, stoppingToken);
+                        var services = scope.ServiceProvider;
+                        var handler = services.GetRequiredKeyedService<IEnrichmentPassHandler>(pass);
+                        if (!isReconciled)
+                        {
+                            await handler.ReconcileAsync(stoppingToken);
+                            isReconciled = true;
+                        }
+                        var generation = await handler.GetClaimGenerationAsync(stoppingToken);
+                        jobIds = !handler.CanClaim(generation) ? [] : await services.GetRequiredService<EnrichmentQueue>()
+                            .FindReadyAsync(pass, ChannelCapacity, stoppingToken, generation);
                     }
                     foreach (var jobId in jobIds)
                     {
@@ -97,8 +106,11 @@ internal sealed class EnrichmentWorker(IServiceScopeFactory scopes, IServiceProv
     private async Task RunJobAsync(EnrichmentPass pass, Guid jobId, CancellationToken stoppingToken)
     {
         await using var scope = scopes.CreateAsyncScope();
-        var queue = scope.ServiceProvider.GetRequiredService<EnrichmentQueue>();
-        if (await queue.TryClaimAsync(pass, jobId, stoppingToken) is not { } claim)
+        var services = scope.ServiceProvider;
+        var queue = services.GetRequiredService<EnrichmentQueue>();
+        var handler = services.GetRequiredKeyedService<IEnrichmentPassHandler>(pass);
+        var generation = await handler.GetClaimGenerationAsync(stoppingToken);
+        if (!handler.CanClaim(generation) || await queue.TryClaimAsync(pass, jobId, stoppingToken, generation) is not { } claim)
         {
             return;
         }
@@ -106,10 +118,9 @@ internal sealed class EnrichmentWorker(IServiceScopeFactory scopes, IServiceProv
         deadline.CancelAfter(AttemptDeadline);
         try
         {
-            var handler = scope.ServiceProvider.GetRequiredKeyedService<IEnrichmentPassHandler>(pass);
-            await handler.StageOutputAsync(claim.TargetId, deadline.Token);
+            await handler.StageOutputAsync(claim.TargetId, generation, deadline.Token);
             deadline.Token.ThrowIfCancellationRequested();
-            if (await queue.CompleteAsync(claim, deadline.Token))
+            if (await queue.CompleteAsync(claim, deadline.Token, token => handler.PersistOutputAsync(generation, token)))
             {
                 events.PublishEnriched(pass, claim.TargetId);
             }

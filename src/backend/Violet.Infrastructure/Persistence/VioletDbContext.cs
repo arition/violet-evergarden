@@ -175,6 +175,7 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         item.Property(x => x.ReadableMarkdown).HasColumnName("readable_markdown");
         item.Property(x => x.Notes).HasColumnName("notes");
         item.Property(x => x.PrimaryAssetId).HasColumnName("primary_asset_id");
+        item.Property(x => x.DeepVisionInput).HasColumnName("deep_vision_input");
         item.Property(x => x.HtmlSnapshotBlob).HasColumnName("html_snapshot_blob");
         item.Property(x => x.VisualSnapshotBlob).HasColumnName("visual_snapshot_blob");
         item.Property(x => x.IsFavorite).HasColumnName("is_favorite");
@@ -220,6 +221,8 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         asset.Property(x => x.Phash64).HasColumnName("phash_64");
         asset.Property(x => x.OcrText).HasColumnName("ocr_text");
         asset.Property(x => x.VlmCaption).HasColumnName("vlm_caption");
+        asset.Property(x => x.VlmModelId).HasColumnName("vlm_model_id");
+        asset.Property(x => x.VlmTags).HasColumnName("vlm_tags");
         asset.Property(x => x.LocalSiglipVec).HasColumnName("local_siglip_vec")
             .HasColumnType($"vector({LocalSiglipVectorDimensions})");
         asset.HasIndex(x => x.Sha256).IsUnique();
@@ -285,6 +288,22 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
     /// <summary>Maps model-tagged text chunks and persistent enrichment jobs.</summary>
     private static void ConfigureEnrichment(ModelBuilder modelBuilder)
     {
+        var state = modelBuilder.Entity<DeepIndexState>();
+        state.ToTable("deep_index_state", table =>
+        {
+            table.HasCheckConstraint("ck_deep_index_state_singleton", $"id = {DeepIndexState.SingletonId}");
+            table.HasCheckConstraint("ck_deep_index_state_version", "revision >= 0 AND generation >= 0");
+            table.HasCheckConstraint("ck_deep_index_state_model", "(model_id IS NULL) = (dimensions IS NULL) AND (dimensions IS NULL OR dimensions > 0)");
+        });
+        state.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        state.Property(x => x.Revision).HasColumnName("revision");
+        state.Property(x => x.Signature).HasColumnName("signature");
+        state.Property(x => x.ModelId).HasColumnName("model_id");
+        state.Property(x => x.Dimensions).HasColumnName("dimensions");
+        state.Property(x => x.Generation).HasColumnName("generation");
+        state.Property(x => x.LastRebuildAt).HasColumnName("last_rebuild_at");
+        state.HasData(new DeepIndexState { Id = DeepIndexState.SingletonId, Signature = "" });
+
         var embedding = modelBuilder.Entity<TextEmbedding>();
         embedding.ToTable("text_embeddings", table =>
         {
@@ -323,6 +342,7 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         job.Property(x => x.AssetId).HasColumnName("asset_id");
         job.Property(x => x.State).HasColumnName("state").HasConversion<string>();
         job.Property(x => x.AttemptCount).HasColumnName("attempt_count");
+        job.Property(x => x.DeepGeneration).HasColumnName("deep_generation").HasDefaultValue(0L);
         job.Property(x => x.CreatedAt).HasColumnName("created_at");
         job.Property(x => x.AvailableAt).HasColumnName("available_at");
         job.Property(x => x.LastError).HasColumnName("last_error");
@@ -330,6 +350,7 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         job.Property(x => x.LeaseExpiresAt).HasColumnName("lease_expires_at");
         job.HasIndex(x => new { x.Pass, x.AvailableAt }).HasFilter("state = 'Pending'");
         job.HasIndex(x => new { x.Pass, x.LeaseExpiresAt }).HasFilter("state = 'Running'");
+        job.HasIndex(x => new { x.DeepGeneration, x.Id }).HasFilter("pass = 'Deep'");
         job.HasIndex(x => x.ItemId).IsUnique();
         job.HasIndex(x => x.AssetId).IsUnique();
         job.HasOne<Item>().WithMany().HasForeignKey(x => x.ItemId).OnDelete(DeleteBehavior.Cascade);

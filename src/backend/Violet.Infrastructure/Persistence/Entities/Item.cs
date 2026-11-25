@@ -39,6 +39,9 @@ public sealed class Item
     /// <summary>Hero or standalone media asset displayed as the item's primary visual, if any.</summary>
     public Guid? PrimaryAssetId { get; set; }
 
+    /// <summary>Identifies the image and vision model whose tag suggestions have been offered for this item.</summary>
+    public string? DeepVisionInput { get; set; }
+
     /// <summary>Lowercase SHA-256 hex digest of the single-file HTML before compression (<c>Vault</c> webpages only).</summary>
     public string? HtmlSnapshotBlob { get; set; }
 

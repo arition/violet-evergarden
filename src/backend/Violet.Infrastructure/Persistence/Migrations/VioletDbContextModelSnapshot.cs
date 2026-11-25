@@ -78,6 +78,14 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("vlm_caption");
 
+                    b.Property<string>("VlmModelId")
+                        .HasColumnType("text")
+                        .HasColumnName("vlm_model_id");
+
+                    b.PrimitiveCollection<string[]>("VlmTags")
+                        .HasColumnType("text[]")
+                        .HasColumnName("vlm_tags");
+
                     b.Property<int>("Width")
                         .HasColumnType("integer")
                         .HasColumnName("width");
@@ -143,6 +151,58 @@ namespace Violet.Infrastructure.Persistence.Migrations
                     b.HasIndex("ItemId");
 
                     b.ToTable("collection_items", (string)null);
+                });
+
+            modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.DeepIndexState", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<int?>("Dimensions")
+                        .HasColumnType("integer")
+                        .HasColumnName("dimensions");
+
+                    b.Property<long>("Generation")
+                        .HasColumnType("bigint")
+                        .HasColumnName("generation");
+
+                    b.Property<DateTimeOffset?>("LastRebuildAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_rebuild_at");
+
+                    b.Property<string>("ModelId")
+                        .HasColumnType("text")
+                        .HasColumnName("model_id");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("revision");
+
+                    b.Property<string>("Signature")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("signature");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("deep_index_state", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_deep_index_state_model", "(model_id IS NULL) = (dimensions IS NULL) AND (dimensions IS NULL OR dimensions > 0)");
+
+                            t.HasCheckConstraint("ck_deep_index_state_singleton", "id = 1");
+
+                            t.HasCheckConstraint("ck_deep_index_state_version", "revision >= 0 AND generation >= 0");
+                        });
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            Generation = 0L,
+                            Revision = 0L,
+                            Signature = ""
+                        });
                 });
 
             modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.DeviceToken", b =>
@@ -215,6 +275,12 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<long>("DeepGeneration")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("deep_generation");
+
                     b.Property<Guid?>("ItemId")
                         .HasColumnType("uuid")
                         .HasColumnName("item_id");
@@ -249,6 +315,9 @@ namespace Violet.Infrastructure.Persistence.Migrations
                     b.HasIndex("ItemId")
                         .IsUnique();
 
+                    b.HasIndex("DeepGeneration", "Id")
+                        .HasFilter("pass = 'Deep'");
+
                     b.HasIndex("Pass", "AvailableAt")
                         .HasFilter("state = 'Pending'");
 
@@ -281,6 +350,10 @@ namespace Violet.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CapturedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("captured_at");
+
+                    b.Property<string>("DeepVisionInput")
+                        .HasColumnType("text")
+                        .HasColumnName("deep_vision_input");
 
                     b.Property<string>("Domain")
                         .HasColumnType("text")

@@ -11,8 +11,8 @@ public sealed class EnrichmentQueue(VioletDbContext db)
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
-    /// <summary>Queues missing passes after saving capture rows, inside the same transaction.</summary>
-    internal async Task EnqueueAsync(Guid? vaultItemId, Guid[] assetIds, CancellationToken cancellationToken)
+    /// <summary>Queues missing passes and invalidates Deep work if its capture inputs changed.</summary>
+    internal async Task EnqueueAsync(Guid? vaultItemId, Guid[] assetIds, CancellationToken cancellationToken, bool shouldRefreshDeep = false)
     {
         if (db.Database.CurrentTransaction is null)
         {
@@ -34,33 +34,62 @@ public sealed class EnrichmentQueue(VioletDbContext db)
                 VALUES (gen_random_uuid(), 'Deep', {itemId}, 'Pending', 0, statement_timestamp(), statement_timestamp())
                 ON CONFLICT (item_id) DO NOTHING
                 """, cancellationToken);
+            if (shouldRefreshDeep)
+            {
+                // Take away the old lease in the capture transaction, after the item write.
+                await db.Database.ExecuteSqlAsync($"""
+                    UPDATE enrichment_jobs
+                    SET state = 'Pending', attempt_count = 0, available_at = statement_timestamp(),
+                        lease_id = NULL, lease_expires_at = NULL, last_error = NULL
+                    WHERE item_id = {itemId}
+                    """, cancellationToken);
+            }
         }
     }
 
     /// <summary>Finds a bounded batch without leasing jobs while they wait in memory.</summary>
-    public Task<Guid[]> FindReadyAsync(EnrichmentPass pass, int limit, CancellationToken cancellationToken) =>
-        db.Database.SqlQuery<Guid>($"""
+    public async Task<Guid[]> FindReadyAsync(EnrichmentPass pass, int limit, CancellationToken cancellationToken, long? deepGeneration = null)
+    {
+        if (deepGeneration is { } generation)
+        {
+            // Find older generations through a separate index, regardless of their state or lease.
+            var outdated = await db.Database.SqlQuery<Guid>($"""
+                SELECT id AS "Value" FROM enrichment_jobs
+                WHERE pass = 'Deep' AND deep_generation < {generation}
+                ORDER BY deep_generation, id LIMIT {limit}
+                """).ToArrayAsync(cancellationToken);
+            if (outdated.Length != 0)
+            {
+                return outdated;
+            }
+        }
+        return await db.Database.SqlQuery<Guid>($"""
             SELECT id AS "Value"
             FROM enrichment_jobs
-            WHERE pass = {pass.ToString()} AND
+            WHERE pass = {pass.ToString()} AND ({deepGeneration}::bigint IS NULL OR deep_generation = {deepGeneration}) AND
                 ((state = 'Pending' AND available_at <= statement_timestamp()) OR
                  (state = 'Running' AND lease_expires_at <= statement_timestamp()))
             ORDER BY available_at, id LIMIT {limit}
             """).ToArrayAsync(cancellationToken);
+    }
 
     /// <summary>Claims a ready job or replaces an abandoned lease without waiting for another worker.</summary>
-    public async Task<EnrichmentClaim?> TryClaimAsync(EnrichmentPass pass, Guid jobId, CancellationToken cancellationToken)
+    public async Task<EnrichmentClaim?> TryClaimAsync(EnrichmentPass pass, Guid jobId, CancellationToken cancellationToken, long? deepGeneration = null)
     {
         var leaseId = Guid.NewGuid();
         var claims = await db.Database.SqlQuery<EnrichmentClaim>($"""
             UPDATE enrichment_jobs AS job
-            SET state = 'Running', attempt_count = job.attempt_count + 1,
+            SET state = 'Running',
+                attempt_count = CASE WHEN job.deep_generation < {deepGeneration}::bigint THEN 1 ELSE job.attempt_count + 1 END,
+                deep_generation = coalesce({deepGeneration}::bigint, job.deep_generation),
                 lease_id = {leaseId}, lease_expires_at = statement_timestamp() + {LeaseDuration}
             FROM (
                 SELECT id FROM enrichment_jobs
                 WHERE id = {jobId} AND pass = {pass.ToString()} AND
-                    ((state = 'Pending' AND available_at <= statement_timestamp()) OR
-                     (state = 'Running' AND lease_expires_at <= statement_timestamp()))
+                    (deep_generation < {deepGeneration}::bigint OR
+                     ({deepGeneration}::bigint IS NULL OR deep_generation = {deepGeneration}) AND
+                     ((state = 'Pending' AND available_at <= statement_timestamp()) OR
+                      (state = 'Running' AND lease_expires_at <= statement_timestamp())))
                 FOR UPDATE SKIP LOCKED
             ) AS ready
             WHERE job.id = ready.id
@@ -71,10 +100,15 @@ public sealed class EnrichmentQueue(VioletDbContext db)
     }
 
     /// <summary>Saves staged output and completion atomically, rolling back if the lease was lost.</summary>
-    public async Task<bool> CompleteAsync(EnrichmentClaim claim, CancellationToken cancellationToken)
+    public async Task<bool> CompleteAsync(EnrichmentClaim claim, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<bool>>? persistOutput = null)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         // Write target rows first, as retention locks the target before cascading to the job.
+        if (persistOutput is not null && !await persistOutput(cancellationToken))
+        {
+            return false;
+        }
         await db.SaveChangesAsync(cancellationToken);
         var hasCompleted = await db.Database.ExecuteSqlAsync($"""
             UPDATE enrichment_jobs
@@ -104,12 +138,27 @@ public sealed class EnrichmentQueue(VioletDbContext db)
 /// <summary>Identifies one leased attempt; a replacement attempt receives a different lease ID.</summary>
 public sealed record EnrichmentClaim(Guid JobId, Guid LeaseId, int AttemptCount, Guid TargetId);
 
-/// <summary>Stages output in the scoped VioletDbContext without saving or starting a transaction.</summary>
+/// <summary>Stages output in the scoped VioletDbContext and optionally persists fenced writes during completion.</summary>
 public interface IEnrichmentPassHandler
 {
     /// <summary>Checks pass-wide prerequisites once before the worker starts claiming jobs.</summary>
     bool IsReady() => true;
 
+    /// <summary>Reconciles pass-wide deployment state once before polling jobs.</summary>
+    Task ReconcileAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>Returns the generation required to claim a job, or null for generation-free passes.</summary>
+    Task<long?> GetClaimGenerationAsync(CancellationToken cancellationToken) => Task.FromResult<long?>(null);
+
+    /// <summary>Checks whether the resolved generation allows claiming a job.</summary>
+    bool CanClaim(long? generation) => true;
+
     /// <summary>Processes an asset (Local) or item (Deep). Honor cancellation and expect another attempt after a crash.</summary>
     Task StageOutputAsync(Guid targetId, CancellationToken cancellationToken);
+
+    /// <summary>Stages output under an optional claim generation.</summary>
+    Task StageOutputAsync(Guid targetId, long? generation, CancellationToken cancellationToken) => StageOutputAsync(targetId, cancellationToken);
+
+    /// <summary>Applies fenced writes inside the queue completion transaction before saving tracked changes.</summary>
+    Task<bool> PersistOutputAsync(long? generation, CancellationToken cancellationToken) => Task.FromResult(true);
 }

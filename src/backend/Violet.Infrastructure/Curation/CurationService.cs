@@ -105,10 +105,7 @@ public sealed class CurationService(VioletDbContext db, EnrichmentQueue queue, L
     /// <summary>Adds a manual assignment without changing any AI assignment with the same name.</summary>
     public Task<bool> AddManualTagAsync(Guid itemId, string name, CancellationToken cancellationToken) => WithLockedItemAsync(itemId, async _ =>
     {
-        // Different items can add the same tag name concurrently.
-        await db.Database.ExecuteSqlAsync($"INSERT INTO tags (id, name) VALUES ({Guid.NewGuid()}, {name}) ON CONFLICT (name) DO NOTHING",
-            cancellationToken);
-        var tagId = await db.Tags.Where(tag => tag.Name == name).Select(tag => tag.Id).SingleAsync(cancellationToken);
+        var tagId = await TagNames.GetOrAddAsync(db, name, cancellationToken);
         await EnsureManualTagAsync(itemId, tagId, cancellationToken);
         return true;
     }, cancellationToken);

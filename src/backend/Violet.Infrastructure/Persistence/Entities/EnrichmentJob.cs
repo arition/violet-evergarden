@@ -21,6 +21,9 @@ public sealed class EnrichmentJob
     /// <summary>Number of processing attempts made so far.</summary>
     public int AttemptCount { get; set; }
 
+    /// <summary>Deep index generation of the last claim. Local jobs leave this at zero.</summary>
+    public long DeepGeneration { get; set; }
+
     /// <summary>UTC timestamp when the job was first enqueued.</summary>
     public DateTimeOffset CreatedAt { get; init; }
 
