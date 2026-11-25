@@ -152,7 +152,24 @@ Use the same Development flag and direct loopback listener as for capture. The r
 
 Missing items, collections, or tags to accept return `404`. Names are trimmed and limited to 256 characters. Adding a manual tag with the same name as an AI tag leaves the two assignments distinct until the AI tag is accepted or removed. Removing a favorite from an already expired Stream capture makes it eligible for the next sweep. Collection membership does not protect a Stream item from expiry.
 
-Both standalone promotion and a Vault resave of an existing Stream item enqueue a pending Deep enrichment job in the same transaction as the upgrade. Standalone promotion stores a `vault_snapshot_requests` row for any missing webpage outputs: HTML by default and a screenshot if enabled at promotion. A later Vault capture, including a bare URL recapture, removes the request once all requested outputs are stored. Job execution and owner access to curation are separate work.
+Standalone promotion stores a `vault_snapshot_requests` row for any missing webpage outputs: HTML by default and a screenshot if enabled at promotion. A later Vault capture, including a bare URL recapture, removes the request once all requested outputs are stored.
+
+## Keyword search and live events
+
+Both routes require an active owner session cookie on `OwnerAuth__Origin` over HTTPS, with the same trusted proxy rules as browser login. A device token cannot read them. For a browser GET, `Origin` can be absent; if present, it must match the configured origin. Responses are not cached.
+
+- `GET /api/search?q=...` accepts one non-blank, URL-encoded query of up to 512 characters. It returns up to 50 results with `id`, `kind`, `tier`, `title`, `canonicalUrl`, and `domain`. It ranks indexed matches in titles, URLs (including path keywords), domains, readable text, notes, and assigned tag names. PostgreSQL web search syntax applies separately to item text and each tag. Queries without an indexable term return no results. Keyword search can find committed captures before enrichment runs.
+- `GET /api/events/stream` opens a `text/event-stream` response. `item-captured`, `item-promoted`, and `deep-enrichment-completed` send only `{"itemId":"<uuid>"}`. `local-enrichment-completed` sends only `{"assetId":"<uuid>"}`. The server emits changes after the corresponding transaction commits.
+
+The stream sends a keepalive comment after 15 seconds of inactivity and checks that the session is still active before every frame. Each process accepts 16 streams; excess requests receive `429` with `Retry-After`. A stream closes after at most 15 minutes, sooner if the session ends or a write stalls. Configure the reverse proxy to flush events without buffering, with an idle timeout longer than the keepalive interval. Use events as refresh notices: delivery is local to the API process, lagging subscribers can lose old notices, and reconnects do not replay missed events. Avoid logging session cookies, event bodies, or search query strings at the proxy.
+
+## Enrichment queue
+
+Ingestion commits the capture metadata, generated search vectors, and pending jobs together. It queues one Local job per shared image asset, and one Deep job per Vault item on capture or promotion. Repeated captures and promotions do not duplicate jobs. The migration also queues work for existing assets and Vault items. Webpage snapshot requests continue to be fulfilled by a later Vault capture, not by an enrichment job.
+
+Each registered pass has a bounded channel of job IDs and one worker per API process. Workers poll PostgreSQL; an ID in memory does not reserve a job. The worker claims it in PostgreSQL before running the pass. A claim abandoned by a crash or shutdown can be reclaimed after its 90-second lease expires. Observed failures retry after five seconds, stopping if the failed attempt was the third or later claim. An expired claim itself does not prevent recovery, even if it was the last scheduled retry.
+
+The Local and Deep model handlers are not registered yet; their jobs remain pending. Register a scoped `IEnrichmentPassHandler` keyed by `EnrichmentPass` to enable a pass. The handler receives an asset ID for Local or an item ID for Deep. It must honor cancellation (the attempt deadline is 60 seconds) and stage database changes in the worker's scoped `VioletDbContext` without saving, opening a transaction, or making irreversible writes. The worker commits those changes with the completion record only if the claim still owns the lease. A handler can be invoked again after a crash, so external work must tolerate retries.
 
 ## Stream retention
 

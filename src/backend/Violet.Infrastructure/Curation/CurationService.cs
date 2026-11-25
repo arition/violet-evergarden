@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Ingestion;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Persistence.Entities;
@@ -7,7 +8,7 @@ using Violet.Infrastructure.Persistence.Entities;
 namespace Violet.Infrastructure.Curation;
 
 /// <summary>Reads and modifies owner curation without changing capture media references.</summary>
-public sealed class CurationService(VioletDbContext db)
+public sealed class CurationService(VioletDbContext db, EnrichmentQueue queue, LibraryEvents events)
 {
     /// <summary>Reads current retention, tag assignments, and collection memberships for one item.</summary>
     public Task<ItemCuration?> GetItemAsync(Guid itemId, CancellationToken cancellationToken) => db.Items.Where(item => item.Id == itemId)
@@ -21,15 +22,26 @@ public sealed class CurationService(VioletDbContext db)
                 .Select(membership => membership.CollectionId).ToArray())).SingleOrDefaultAsync(cancellationToken);
 
     /// <summary>Keeps the item permanently and records any work triggered by the tier transition.</summary>
-    public Task<bool> PromoteAsync(Guid itemId, CancellationToken cancellationToken) => WithLockedItemAsync(itemId, async item =>
+    public async Task<bool> PromoteAsync(Guid itemId, CancellationToken cancellationToken)
     {
-        if (item.Tier == StorageTier.Stream)
+        var wasPromoted = false;
+        var wasFound = await WithLockedItemAsync(itemId, async item =>
         {
-            var areVisualSnapshotsEnabled = item.Kind == ItemKind.Webpage && await VaultPromotion.AreVisualSnapshotsEnabledAsync(db, cancellationToken);
-            VaultPromotion.Apply(db, item, isExisting: true, areVisualSnapshotsEnabled, DateTimeOffset.UtcNow);
+            if (item.Tier == StorageTier.Stream)
+            {
+                var areVisualSnapshotsEnabled = item.Kind == ItemKind.Webpage && await VaultPromotion.AreVisualSnapshotsEnabledAsync(db, cancellationToken);
+                VaultPromotion.Apply(db, item, isExisting: true, areVisualSnapshotsEnabled);
+                await queue.EnqueueAsync(item.Id, [], cancellationToken);
+                wasPromoted = true;
+            }
+            return true;
+        }, cancellationToken);
+        if (wasPromoted)
+        {
+            events.PublishPromoted(itemId);
         }
-        return true;
-    }, cancellationToken);
+        return wasFound;
+    }
 
     /// <summary>Sets or removes TTL protection without changing the tier or expiry.</summary>
     public Task<bool> SetFavoriteAsync(Guid itemId, bool isFavorite, CancellationToken cancellationToken) => WithLockedItemAsync(itemId, item =>

@@ -15,6 +15,9 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
 
     private const string FullTextSearchConfig = "simple";
 
+    /// <summary>Splits URL components into words while the original URL contributes host and path lexemes.</summary>
+    internal const string UrlWordSeparators = "[^[:alnum:]]+";
+
     /// <summary>Singleton owner account row (<c>owner_account</c>).</summary>
     public DbSet<OwnerAccount> OwnerAccounts => Set<OwnerAccount>();
 
@@ -180,10 +183,14 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         item.HasOne<Asset>().WithMany().HasForeignKey(x => x.PrimaryAssetId).OnDelete(DeleteBehavior.Restrict);
         item.HasIndex(x => x.CanonicalUrl).HasMethod("hash");
         item.HasIndex(x => x.ExpiresAt).HasFilter("tier = 'Stream' AND NOT is_favorite");
-        // Generated columns can only read their own row. Tags and asset text have separate indexes.
+        // PostgreSQL's URL parser keeps a path together. Also index its words so a single path segment can match.
         item.Property<NpgsqlTsVector>(SearchVectorPropertyName).HasColumnName("search_vector")
-            .IsGeneratedTsVectorColumn(FullTextSearchConfig, nameof(Item.Title), nameof(Item.Url), nameof(Item.CanonicalUrl),
-                nameof(Item.Domain), nameof(Item.ReadableMarkdown), nameof(Item.Notes));
+            .HasComputedColumnSql($"""
+                to_tsvector('{FullTextSearchConfig}', coalesce(title, '') || ' ' || coalesce(url, '') || ' ' ||
+                    coalesce(canonical_url, '') || ' ' || coalesce(domain, '') || ' ' ||
+                    regexp_replace(coalesce(url, '') || ' ' || coalesce(canonical_url, ''), '{UrlWordSeparators}', ' ', 'g') || ' ' ||
+                    coalesce(readable_markdown, '') || ' ' || coalesce(notes, ''))
+                """, stored: true);
         item.HasIndex(SearchVectorPropertyName).HasMethod("gin");
 
         var snapshotRequest = modelBuilder.Entity<VaultSnapshotRequest>();
@@ -305,6 +312,10 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
                 """);
             table.HasCheckConstraint("ck_enrichment_jobs_state", "state IN ('Pending', 'Running', 'Completed', 'Failed')");
             table.HasCheckConstraint("ck_enrichment_jobs_attempt_count", "attempt_count >= 0");
+            table.HasCheckConstraint("ck_enrichment_jobs_lease", """
+                (state = 'Running' AND lease_id IS NOT NULL AND lease_expires_at IS NOT NULL) OR
+                (state <> 'Running' AND lease_id IS NULL AND lease_expires_at IS NULL)
+                """);
         });
         job.Property(x => x.Id).HasColumnName("id");
         job.Property(x => x.Pass).HasColumnName("pass").HasConversion<string>();
@@ -315,7 +326,12 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         job.Property(x => x.CreatedAt).HasColumnName("created_at");
         job.Property(x => x.AvailableAt).HasColumnName("available_at");
         job.Property(x => x.LastError).HasColumnName("last_error");
-        job.HasIndex(x => new { x.Pass, x.State, x.AvailableAt });
+        job.Property(x => x.LeaseId).HasColumnName("lease_id");
+        job.Property(x => x.LeaseExpiresAt).HasColumnName("lease_expires_at");
+        job.HasIndex(x => new { x.Pass, x.AvailableAt }).HasFilter("state = 'Pending'");
+        job.HasIndex(x => new { x.Pass, x.LeaseExpiresAt }).HasFilter("state = 'Running'");
+        job.HasIndex(x => x.ItemId).IsUnique();
+        job.HasIndex(x => x.AssetId).IsUnique();
         job.HasOne<Item>().WithMany().HasForeignKey(x => x.ItemId).OnDelete(DeleteBehavior.Cascade);
         job.HasOne<Asset>().WithMany().HasForeignKey(x => x.AssetId).OnDelete(DeleteBehavior.Cascade);
     }

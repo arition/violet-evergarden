@@ -223,6 +223,14 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("last_error");
 
+                    b.Property<DateTimeOffset?>("LeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lease_expires_at");
+
+                    b.Property<Guid?>("LeaseId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("lease_id");
+
                     b.Property<string>("Pass")
                         .IsRequired()
                         .HasColumnType("text")
@@ -235,15 +243,23 @@ namespace Violet.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("AssetId");
+                    b.HasIndex("AssetId")
+                        .IsUnique();
 
-                    b.HasIndex("ItemId");
+                    b.HasIndex("ItemId")
+                        .IsUnique();
 
-                    b.HasIndex("Pass", "State", "AvailableAt");
+                    b.HasIndex("Pass", "AvailableAt")
+                        .HasFilter("state = 'Pending'");
+
+                    b.HasIndex("Pass", "LeaseExpiresAt")
+                        .HasFilter("state = 'Running'");
 
                     b.ToTable("enrichment_jobs", null, t =>
                         {
                             t.HasCheckConstraint("ck_enrichment_jobs_attempt_count", "attempt_count >= 0");
+
+                            t.HasCheckConstraint("ck_enrichment_jobs_lease", "(state = 'Running' AND lease_id IS NOT NULL AND lease_expires_at IS NOT NULL) OR\n(state <> 'Running' AND lease_id IS NULL AND lease_expires_at IS NULL)");
 
                             t.HasCheckConstraint("ck_enrichment_jobs_state", "state IN ('Pending', 'Running', 'Completed', 'Failed')");
 
@@ -307,8 +323,7 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("tsvector")
                         .HasColumnName("search_vector")
-                        .HasAnnotation("Npgsql:TsVectorConfig", "simple")
-                        .HasAnnotation("Npgsql:TsVectorProperties", new[] { "Title", "Url", "CanonicalUrl", "Domain", "ReadableMarkdown", "Notes" });
+                        .HasComputedColumnSql("to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(url, '') || ' ' ||\n    coalesce(canonical_url, '') || ' ' || coalesce(domain, '') || ' ' ||\n    regexp_replace(coalesce(url, '') || ' ' || coalesce(canonical_url, ''), '[^[:alnum:]]+', ' ', 'g') || ' ' ||\n    coalesce(readable_markdown, '') || ' ' || coalesce(notes, ''))", true);
 
                     b.Property<string>("SourcePageUrl")
                         .HasColumnType("text")

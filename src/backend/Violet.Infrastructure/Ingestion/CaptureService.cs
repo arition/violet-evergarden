@@ -7,6 +7,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Violet.Infrastructure.BlobStorage;
+using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Persistence.Entities;
 using Violet.Infrastructure.UrlCapture;
@@ -15,7 +16,7 @@ namespace Violet.Infrastructure.Ingestion;
 
 /// <summary>Ingests webpage and image captures without fetching their sources.</summary>
 public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, BlobReferenceStore references,
-    ILogger<CaptureService> logger)
+    EnrichmentQueue queue, LibraryEvents events, ILogger<CaptureService> logger)
 {
     private const string StreamTtlKey = "stream_ttl_days";
     private const int DefaultStreamTtlDays = 30;
@@ -62,6 +63,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
         }
 
         CaptureResult result;
+        bool wasPromoted;
         string? replacedHtml = null;
         string? replacedVisual = null;
         await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
@@ -136,6 +138,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
                 replacedVisual = item.VisualSnapshotBlob;
                 item.VisualSnapshotBlob = visual.Sha256;
             }
+            wasPromoted = existing?.Tier == StorageTier.Stream && tier == StorageTier.Vault;
             await ApplyTierAsync(item, tier, existing is not null, areVisualSnapshotsEnabled, now, cancellationToken);
             if (pendingRequest is not null && (!pendingRequest.RequestHtml || item.HtmlSnapshotBlob is not null) &&
                 (!pendingRequest.RequestVisual || item.VisualSnapshotBlob is not null))
@@ -159,11 +162,12 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
                 }
             }
             await LinkAssetsAsync(item, links, cancellationToken);
-            await db.SaveChangesAsync(cancellationToken);
+            await SaveWithEnrichmentAsync(item, [.. assetIds.Values], cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             result = ToResult(item);
         }
 
+        PublishCapture(result.Id, wasPromoted);
         // A rollback could restore a replaced reference. Only ask for cleanup after disposing the committed transaction.
         foreach (var digest in new[] { replacedHtml, replacedVisual }.OfType<string>().Distinct())
         {
@@ -207,6 +211,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             item.ReferrerUrl = request.ReferrerUrl ?? item.ReferrerUrl;
             item.Title = request.Title ?? item.Title;
         }
+        var wasPromoted = existing?.Tier == StorageTier.Stream && tier == StorageTier.Vault;
         await ApplyTierAsync(item, tier, existing is not null, areVisualSnapshotsEnabled: false, now, cancellationToken);
         await LinkAssetsAsync(item, new() { [(assetId, AssetRole.Primary)] = image.SourceUrl }, cancellationToken);
         if (parent is not null)
@@ -214,9 +219,30 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             await LinkAssetsAsync(parent, new() { [(assetId, AssetRole.Viewport)] = image.SourceUrl }, cancellationToken);
         }
 
-        await db.SaveChangesAsync(cancellationToken);
+        await SaveWithEnrichmentAsync(item, [assetId], cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        PublishCapture(item.Id, wasPromoted);
         return ToResult(item);
+    }
+
+    /// <summary>Saves capture metadata (including generated FTS columns) and queues work in the same transaction.</summary>
+    private async Task SaveWithEnrichmentAsync(Item item, Guid[] assetIds, CancellationToken cancellationToken)
+    {
+        await db.SaveChangesAsync(cancellationToken);
+        await queue.EnqueueAsync(item.Tier == StorageTier.Vault ? item.Id : null, assetIds, cancellationToken);
+    }
+
+    /// <summary>Distinguishes committed promotions from other capture writes.</summary>
+    private void PublishCapture(Guid itemId, bool wasPromoted)
+    {
+        if (wasPromoted)
+        {
+            events.PublishPromoted(itemId);
+        }
+        else
+        {
+            events.PublishCaptured(itemId);
+        }
     }
 
     /// <summary>Finds observations and keeps their source items from expiring before the page links them.</summary>
@@ -293,7 +319,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
     {
         if (requested == StorageTier.Vault || item.Tier == StorageTier.Vault)
         {
-            VaultPromotion.Apply(db, item, isExisting, areVisualSnapshotsEnabled, now);
+            VaultPromotion.Apply(db, item, isExisting, areVisualSnapshotsEnabled);
             return;
         }
         var setting = await ReadSettingAsync(StreamTtlKey, cancellationToken);

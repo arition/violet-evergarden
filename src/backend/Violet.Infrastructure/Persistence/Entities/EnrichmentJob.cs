@@ -27,6 +27,12 @@ public sealed class EnrichmentJob
     /// <summary>Earliest UTC timestamp at which workers may claim or retry the job.</summary>
     public DateTimeOffset AvailableAt { get; set; }
 
+    /// <summary>Fencing token for the current running attempt.</summary>
+    public Guid? LeaseId { get; set; }
+
+    /// <summary>UTC time after which another worker may reclaim a running attempt.</summary>
+    public DateTimeOffset? LeaseExpiresAt { get; set; }
+
     /// <summary>Diagnostic message recorded from the most recent failed attempt.</summary>
     public string? LastError { get; set; }
 }

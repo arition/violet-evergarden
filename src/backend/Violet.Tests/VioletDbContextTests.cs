@@ -105,6 +105,36 @@ public sealed class VioletDbContextTests
         await AssertRejectedAsync(db, PostgresErrorCodes.ForeignKeyViolation, cancellationToken);
     }
 
+    /// <summary>Queues existing assets and Vault items on upgrade without replacing an existing job identity.</summary>
+    [Fact]
+    public async Task DurableEnrichmentMigrationBackfillsExistingCapturesAndRecoversLegacyJobs()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var fixture = await OwnerBootstrapTestDatabase.CreateAsync("20261125072634_OwnerWebAuthentication");
+        await using var db = fixture.CreateContext();
+        var asset = CreateAsset();
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var existingJob = Guid.NewGuid();
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO assets (id, sha256, mime_type, width, height, byte_size)
+            VALUES ({asset.Id}, {asset.Sha256}, {asset.MimeType}, {asset.Width}, {asset.Height}, {asset.ByteSize});
+            INSERT INTO items (id, kind, tier, is_favorite, captured_at) VALUES
+                ({first}, 'Webpage', 'Vault', false, statement_timestamp()),
+                ({second}, 'Webpage', 'Vault', false, statement_timestamp());
+            INSERT INTO enrichment_jobs (id, pass, item_id, state, attempt_count, created_at, available_at)
+            VALUES ({existingJob}, 'Deep', {first}, 'Running', 1, statement_timestamp(), statement_timestamp());
+            """, cancellationToken);
+
+        await db.Database.MigrateAsync(cancellationToken);
+        var jobs = await db.EnrichmentJobs.ToArrayAsync(cancellationToken);
+        Assert.Equal(3, jobs.Length);
+        Assert.All(jobs, job => Assert.Equal(EnrichmentJobState.Pending, job.State));
+        Assert.Equal(asset.Id, Assert.Single(jobs, job => job.Pass == EnrichmentPass.Local).AssetId);
+        Assert.Equal(existingJob, Assert.Single(jobs, job => job.ItemId == first).Id);
+        Assert.Single(jobs, job => job.ItemId == second);
+    }
+
     /// <summary>Checks that accepting an AI tag can retain its origin and that collections share item identities.</summary>
     [Fact]
     public async Task KeepsTagProvenanceDistinctAcrossCollectionMemberships()

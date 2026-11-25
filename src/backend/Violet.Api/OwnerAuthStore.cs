@@ -43,6 +43,14 @@ internal sealed class OwnerAuthStore(VioletDbContext db, TimeProvider clock)
         return session;
     }
 
+    /// <summary>Rechecks an already authenticated stream without changing cookies on a started response.</summary>
+    internal Task<bool> IsActiveSessionAsync(Guid sessionId, CancellationToken cancellationToken)
+    {
+        var now = clock.GetUtcNow();
+        return db.Sessions.AnyAsync(session => session.Id == sessionId && session.RevokedAt == null && session.ExpiresAt > now,
+            cancellationToken);
+    }
+
     /// <summary>Checks inside an active transaction that the browser's session is still unrevoked, locking the row.</summary>
     internal async Task<bool> IsActiveLockedSessionAsync(HttpContext context, Guid expectedSessionId, CancellationToken cancellationToken) =>
         await FindSessionAsync(context, cancellationToken, shouldLockRow: true) is { } active && active.Id == expectedSessionId;
