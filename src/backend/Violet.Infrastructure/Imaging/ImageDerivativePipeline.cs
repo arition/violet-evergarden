@@ -66,8 +66,8 @@ public sealed class ImageDerivativePipeline
     }
 
     /// <summary>Decodes only the first frame and leaves the caller's stream open.</summary>
-    private static Task<Image<Rgba32>> LoadFirstFrameAsync(Stream source, CancellationToken cancellationToken) =>
-        Image.LoadAsync<Rgba32>(new DecoderOptions { MaxFrames = 1 }, source, cancellationToken);
+    internal static Task<Image<Rgba32>> LoadFirstFrameAsync(Stream source, CancellationToken cancellationToken, Size? targetSize = null) =>
+        Image.LoadAsync<Rgba32>(new DecoderOptions { MaxFrames = 1, TargetSize = targetSize }, source, cancellationToken);
 
     /// <summary>Thresholds the low frequencies of a 32 by 32 luminance sample into 64 bits.</summary>
     private static long CalculatePerceptualHash(Image<Rgba32> image)

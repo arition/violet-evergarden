@@ -7,6 +7,7 @@ using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Ingestion;
 using Violet.Infrastructure.Persistence;
+using Violet.Infrastructure.Persistence.Entities;
 using Violet.Infrastructure.Retention;
 using Violet.Infrastructure.Search;
 using Violet.Infrastructure.UrlCapture;
@@ -31,6 +32,15 @@ builder.Services.AddScoped<CaptureService>();
 builder.Services.AddBareUrlCapture(builder.Configuration["Renderer:BaseUrl"]);
 builder.Services.AddScoped<CurationService>();
 builder.Services.AddScoped<LexicalSearch>();
+builder.Services.AddSingleton(services => new LocalEnrichmentModels(
+    services.GetRequiredService<IConfiguration>()["LocalEnrichment:ModelDirectory"],
+    services.GetRequiredService<ILogger<LocalEnrichmentModels>>()));
+builder.Services.AddScoped<LocalVisualSearch>();
+builder.Services.AddKeyedScoped<IEnrichmentPassHandler>(EnrichmentPass.Local, (services, _) => new LocalEnrichmentPass(
+    services.GetRequiredService<VioletDbContext>(),
+    services.GetRequiredService<IConfiguration>()["Ingestion:BlobRoot"] is { } root && Path.IsPathFullyQualified(root)
+        ? services.GetRequiredService<ContentAddressedBlobStore>() : null,
+    services.GetRequiredService<LocalEnrichmentModels>()));
 builder.Services.AddSingleton<LibraryEvents>();
 builder.Services.AddScoped<EnrichmentQueue>();
 builder.Services.AddHostedService<EnrichmentWorker>();

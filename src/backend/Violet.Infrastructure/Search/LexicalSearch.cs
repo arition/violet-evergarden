@@ -3,7 +3,7 @@ using Violet.Infrastructure.Persistence;
 
 namespace Violet.Infrastructure.Search;
 
-/// <summary>Ranks keyword hits from the stored item metadata and tag GIN indexes.</summary>
+/// <summary>Ranks keyword hits from the item, tag and shared asset GIN indexes.</summary>
 public sealed class LexicalSearch(VioletDbContext db)
 {
     /// <summary>Returns up to 50 item summaries; a query without an indexable term returns no hits.</summary>
@@ -15,6 +15,9 @@ public sealed class LexicalSearch(VioletDbContext db)
                         ELSE {query} END) AS terms
             ), searchable AS (
                 SELECT terms FROM parsed WHERE querytree(terms) NOT IN ('', 'T')
+            ), asset_hits AS (
+                SELECT a.id, ts_rank_cd(a.search_vector, q.terms) AS rank
+                FROM searchable q JOIN assets a ON a.search_vector @@ q.terms
             ), hits AS (
                 SELECT i.id, ts_rank_cd(i.search_vector, q.terms) AS rank
                 FROM searchable q JOIN items i ON i.search_vector @@ q.terms
@@ -22,6 +25,10 @@ public sealed class LexicalSearch(VioletDbContext db)
                 SELECT it.item_id AS id, ts_rank_cd(t.search_vector, q.terms) AS rank
                 FROM searchable q JOIN tags t ON t.search_vector @@ q.terms
                 JOIN item_tags it ON it.tag_id = t.id
+                UNION ALL
+                SELECT i.id, a.rank FROM asset_hits a JOIN items i ON i.primary_asset_id = a.id
+                UNION ALL
+                SELECT ia.item_id, a.rank FROM asset_hits a JOIN item_assets ia ON ia.asset_id = a.id
             ), ranked AS (
                 SELECT id, max(rank) AS rank FROM hits GROUP BY id
             )

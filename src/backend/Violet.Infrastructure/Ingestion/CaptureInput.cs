@@ -8,7 +8,8 @@ namespace Violet.Infrastructure.Ingestion;
 /// <summary>Validates capture input before it can be used as metadata, a lock key, or a blob.</summary>
 internal static class CaptureInput
 {
-    private const int MaxImageBytes = 16 * 1024 * 1024;
+    /// <summary>Maximum size of an image payload, including reads of a stored original.</summary>
+    internal const int MaxImageBytes = 16 * 1024 * 1024;
     private const int MaxHtmlBytes = 16 * 1024 * 1024;
     private const int MaxUrlChars = 4096;
     private const int MaxPageImages = 32;

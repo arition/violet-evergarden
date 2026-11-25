@@ -107,6 +107,9 @@ public sealed record EnrichmentClaim(Guid JobId, Guid LeaseId, int AttemptCount,
 /// <summary>Stages output in the scoped VioletDbContext without saving or starting a transaction.</summary>
 public interface IEnrichmentPassHandler
 {
+    /// <summary>Checks pass-wide prerequisites once before the worker starts claiming jobs.</summary>
+    bool IsReady() => true;
+
     /// <summary>Processes an asset (Local) or item (Deep). Honor cancellation and expect another attempt after a crash.</summary>
     Task StageOutputAsync(Guid targetId, CancellationToken cancellationToken);
 }

@@ -158,7 +158,7 @@ Standalone promotion stores a `vault_snapshot_requests` row for any missing webp
 
 Both routes require an active owner session cookie on `OwnerAuth__Origin` over HTTPS, with the same trusted proxy rules as browser login. A device token cannot read them. For a browser GET, `Origin` can be absent; if present, it must match the configured origin. Responses are not cached.
 
-- `GET /api/search?q=...` accepts one non-blank, URL-encoded query of up to 512 characters. It returns up to 50 results with `id`, `kind`, `tier`, `title`, `canonicalUrl`, and `domain`. It ranks indexed matches in titles, URLs (including path keywords), domains, readable text, notes, and assigned tag names. PostgreSQL web search syntax applies separately to item text and each tag. Queries without an indexable term return no results. Keyword search can find committed captures before enrichment runs.
+- `GET /api/search?q=...` accepts one non-blank, URL-encoded query of up to 512 characters. It returns up to 50 results with `id`, `kind`, `tier`, `title`, `canonicalUrl`, and `domain`. It ranks indexed matches in titles, URLs (including path keywords), domains, readable text, notes, assigned tag names, and OCR from primary or linked images. PostgreSQL web search syntax applies separately to item text, each tag, and each image. Queries without an indexable term return no results. Keyword search can find committed capture metadata before enrichment runs.
 - `GET /api/events/stream` opens a `text/event-stream` response. `item-captured`, `item-promoted`, and `deep-enrichment-completed` send only `{"itemId":"<uuid>"}`. `local-enrichment-completed` sends only `{"assetId":"<uuid>"}`. The server emits changes after the corresponding transaction commits.
 
 The stream sends a keepalive comment after 15 seconds of inactivity and checks that the session is still active before every frame. Each process accepts 16 streams; excess requests receive `429` with `Retry-After`. A stream closes after at most 15 minutes, sooner if the session ends or a write stalls. Configure the reverse proxy to flush events without buffering, with an idle timeout longer than the keepalive interval. Use events as refresh notices: delivery is local to the API process, lagging subscribers can lose old notices, and reconnects do not replay missed events. Avoid logging session cookies, event bodies, or search query strings at the proxy.
@@ -169,7 +169,44 @@ Ingestion commits the capture metadata, generated search vectors, and pending jo
 
 Each registered pass has a bounded channel of job IDs and one worker per API process. Workers poll PostgreSQL; an ID in memory does not reserve a job. The worker claims it in PostgreSQL before running the pass. A claim abandoned by a crash or shutdown can be reclaimed after its 90-second lease expires. Observed failures retry after five seconds, stopping if the failed attempt was the third or later claim. An expired claim itself does not prevent recovery, even if it was the last scheduled retry.
 
-The Local and Deep model handlers are not registered yet; their jobs remain pending. Register a scoped `IEnrichmentPassHandler` keyed by `EnrichmentPass` to enable a pass. The handler receives an asset ID for Local or an item ID for Deep. It must honor cancellation (the attempt deadline is 60 seconds) and stage database changes in the worker's scoped `VioletDbContext` without saving, opening a transaction, or making irreversible writes. The worker commits those changes with the completion record only if the claim still owns the lease. A handler can be invoked again after a crash, so external work must tolerate retries.
+The Local handler runs when the blob root and supported model files are available. The Deep handler is not registered; its jobs remain pending. Each scoped `IEnrichmentPassHandler` receives an asset ID for Local or an item ID for Deep. It must honor cancellation (the attempt deadline is 60 seconds) and stage database changes in the worker's `VioletDbContext` without saving, opening a transaction, or making irreversible writes. The worker commits those changes with the completion record only if the claim still owns the lease. A handler can run again after a crash.
+
+## Local CPU inference
+
+Set `LocalEnrichment__ModelDirectory` to an absolute path on a trusted, read-only filesystem containing the five files below. Also configure `Ingestion__BlobRoot`. At startup the worker verifies each model file by SHA-256 and opens the ONNX sessions before claiming jobs. Without this setting or with an incomplete or incompatible directory, Local jobs remain pending and keyword search still works. Restart after adding or fixing the files. The API never downloads models or calls an external service for local inference.
+
+RapidOCR reads the first, orientation-corrected frame of each verified original and stores text on the shared asset. It recognizes Chinese and English text, works best on upright text, and does not run an orientation classifier. To bound CPU work, it uses an image edge of at most 1,280 pixels and processes at most 48 detected text regions per image. Indexing and query encoding share one inference slot per API process, with at most two ONNX threads per run.
+
+SigLIP stores each 768-dimensional image embedding in `assets.local_siglip_vec`. The backend's `LocalVisualSearch.FindAsync` encodes a natural-language query in the same space and orders asset hits by cosine distance using the existing pgvector HNSW index. This is not part of the keyword HTTP route.
+
+### Prepare the model files for a disposable test
+
+The test uses two Apache-2.0 model sources:
+
+- [RapidOCR ONNX Runtime 1.4.4](https://pypi.org/project/rapidocr-onnxruntime/1.4.4/) provides the Chinese/English PP-OCRv4 detector and recognizer. The setup script dynamically quantizes their convolution and matrix weights to 8-bit for ONNX CPU. The recognizer carries its own matching character dictionary.
+- [ONNX Community SigLIP base patch16-224](https://huggingface.co/onnx-community/siglip-base-patch16-224-ONNX/tree/9f0328bdd0eb4f62d0f6c10625f43d882b32102b) provides the paired INT8 graph. The script extracts its image and text embeddings into separate graphs without requantizing. `tokenizer.json` comes from the [matching Google checkpoint](https://huggingface.co/google/siglip-base-patch16-224/tree/7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed).
+
+Start in `src/backend` with a disposable Python 3.13 environment and a fresh `WORK` directory outside the repository. Downloads and Python are only needed to prepare the files.
+
+```sh
+python -m pip install onnx==1.20.1 onnxruntime==1.24.4 protobuf==7.36.2
+python -m pip download --no-deps --only-binary=:all: --python-version 3.12 rapidocr-onnxruntime==1.4.4 -d "$WORK"
+curl -fL 'https://huggingface.co/onnx-community/siglip-base-patch16-224-ONNX/resolve/9f0328bdd0eb4f62d0f6c10625f43d882b32102b/onnx/model_int8.onnx?download=true' -o "$WORK/siglip-paired-int8.onnx"
+curl -fL 'https://huggingface.co/google/siglip-base-patch16-224/resolve/7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed/tokenizer.json' -o "$WORK/tokenizer.json"
+python Violet.Tests/Fixtures/LocalEnrichment/prepare_models.py "$WORK" "$WORK/models"
+```
+
+The script verifies the three downloads before opening the graphs and writes the following files (about 207 MiB total):
+
+| File                      | SHA-256                                                            |
+| ------------------------- | ------------------------------------------------------------------ |
+| `rapidocr-det-int8.onnx`  | `3b6b25a39dce1b52e1bbc42d0bf1f21b26c4d0a30e0c64f9f23835536002908a` |
+| `rapidocr-rec-int8.onnx`  | `f54c98fab990df42384670c8e3eef1750021245d14982658dfc79673a00d2d19` |
+| `siglip-vision-int8.onnx` | `9c092661d657706fc8f7188756072886c3fff3f0bab64ac47bda16d8010b2202` |
+| `siglip-text-int8.onnx`   | `6d2e552ba8e6c45223799df157eaff90476a67b52b3bd4e2cdd916f0b7d7a6dc` |
+| `tokenizer.json`          | `c6e405cb7c670d56636a9402c81023a55bc6c3c53d89cf02b92f5c5005bfe920` |
+
+Set `VIOLET_TEST_POSTGRES` as in [Apply migrations](#apply-migrations) and `VIOLET_TEST_LOCAL_MODELS` to the absolute path of the new model directory. Run `dotnet test --configuration Debug --filter FullyQualifiedName~LocalEnrichmentTests`. The test uses original fixture images to check OCR keyword recall and natural-language visual ranking without outbound HTTP. It skips the real inference case if `VIOLET_TEST_LOCAL_MODELS` is unset. No model weights are stored in the repository.
 
 ## Stream retention
 

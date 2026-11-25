@@ -20,6 +20,14 @@ internal sealed class EnrichmentWorker(IServiceScopeFactory scopes, IServiceProv
     /// <summary>Runs a separate bounded dispatch channel for each enabled pass.</summary>
     private async Task RunPassAsync(EnrichmentPass pass, CancellationToken stoppingToken)
     {
+        await using (var scope = scopes.CreateAsyncScope())
+        {
+            if (!scope.ServiceProvider.GetRequiredKeyedService<IEnrichmentPassHandler>(pass).IsReady())
+            {
+                return;
+            }
+        }
+
         var channel = Channel.CreateBounded<Guid>(new BoundedChannelOptions(ChannelCapacity)
         {
             SingleReader = true,

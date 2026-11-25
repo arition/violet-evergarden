@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Violet.Api/Violet.Api.csproj" />
+    <None Update="Fixtures/LocalEnrichment/*.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
