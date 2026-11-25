@@ -32,6 +32,7 @@ var app = builder.Build();
 app.MapOwnerBootstrap();
 app.MapOwnerAuth();
 app.MapLocalDevelopmentEndpoints();
+app.MapDeviceCapture();
 app.Run();
 
 /// <summary>

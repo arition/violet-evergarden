@@ -13,8 +13,8 @@ internal sealed class OwnerAuthCeremonies(TimeProvider clock)
     internal bool Start(HttpContext context, OwnerCeremony kind, Guid? sessionId, object state)
     {
         var cookieName = CookieName(kind);
-        var previousDigest = OwnerAuthCookies.HashToken(context.Request.Cookies[cookieName]);
-        var (token, digest) = OwnerAuthCookies.CreateToken();
+        var previousDigest = AuthTokens.Hash(context.Request.Cookies[cookieName]);
+        var (token, digest) = AuthTokens.Create();
         lock (gate)
         {
             var now = clock.GetTimestamp();
@@ -45,7 +45,7 @@ internal sealed class OwnerAuthCeremonies(TimeProvider clock)
     internal T? Take<T>(HttpContext context, OwnerCeremony kind, Guid? sessionId = null) where T : class
     {
         var cookieName = CookieName(kind);
-        var digest = OwnerAuthCookies.HashToken(context.Request.Cookies[cookieName]);
+        var digest = AuthTokens.Hash(context.Request.Cookies[cookieName]);
         if (context.Request.Cookies.ContainsKey(cookieName))
         {
             OwnerAuthCookies.Clear(context, cookieName);

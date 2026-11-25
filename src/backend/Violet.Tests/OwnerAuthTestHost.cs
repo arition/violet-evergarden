@@ -25,7 +25,8 @@ internal static class OwnerAuthTestHost
 
     /// <summary>Starts the real API with test-only deployment settings.</summary>
     internal static WebApplicationFactory<Program> Create(OwnerBootstrapTestDatabase? fixture = null, AuthClock? clock = null, string? keyRing = null,
-        bool isSeeded = true, string? origin = Origin, string? proxy = null, int attemptsPerMinute = 60, bool hasAutomaticForwarding = false) =>
+        bool isSeeded = true, string? origin = Origin, string? proxy = null, int attemptsPerMinute = 60, bool hasAutomaticForwarding = false,
+        string? blobRoot = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.UseEnvironment("Production")
             .ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -37,6 +38,7 @@ internal static class OwnerAuthTestHost
                 ["OwnerAuth:AttemptsPerMinute"] = attemptsPerMinute.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["OwnerAuth:TotpKeyDirectory"] = keyRing,
                 ["ForwardedHeaders_Enabled"] = hasAutomaticForwarding ? "true" : "false",
+                ["Ingestion:BlobRoot"] = blobRoot,
                 ["Retention:Enabled"] = "false",
             }))
             .ConfigureServices(services => services.AddSingleton<TimeProvider>(clock ?? new AuthClock())));

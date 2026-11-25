@@ -9,8 +9,8 @@ using Xunit;
 
 namespace Violet.Tests;
 
-/// <summary>Tests the temporary access boundary without opening a database connection.</summary>
-public sealed class DevelopmentIngestionEndpointsTests
+/// <summary>Tests the local Development capture and curation boundary without opening a database connection.</summary>
+public sealed class LocalDevelopmentEndpointsTests
 {
     /// <summary>Capture routes are unavailable unless explicitly enabled in Development without forwarded headers.</summary>
     [Theory]
@@ -58,6 +58,25 @@ public sealed class DevelopmentIngestionEndpointsTests
         using var form = new FormUrlEncodedContent(new Dictionary<string, string> { ["name"] = "Board" });
         using var nonJsonCollection = await client.PostAsync("/api/collections", form, cancellationToken);
         Assert.Equal(HttpStatusCode.UnsupportedMediaType, nonJsonCollection.StatusCode);
+    }
+
+    /// <summary>Present credentials or forwarding headers cannot fall through to ownerless loopback capture.</summary>
+    [Theory]
+    [InlineData("Authorization", "Basic invalid")]
+    [InlineData("Authorization", "Bearer invalid")]
+    [InlineData("Forwarded", "proto=https")]
+    [InlineData("X-Forwarded-For", "198.51.100.1")]
+    [InlineData("X-Forwarded-Host", "violet.test")]
+    [InlineData("X-Forwarded-Proto", "https")]
+    public async Task RejectsCredentialsAndForwardingOnDirectLoopbackBypass(string header, string value)
+    {
+        await using var factory = CreateFactory("Development", isEnabled: true);
+        factory.UseKestrel(0);
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/ingest/preflight") { Content = JsonContent.Create(new { }) };
+        request.Headers.Add(header, value);
+        using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
     /// <summary>Rejects oversized JSON on the small preflight route before opening storage.</summary>

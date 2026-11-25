@@ -5,19 +5,22 @@ namespace Violet.Api;
 /// <summary>Limits ownerless capture and curation to opt-in, direct loopback Development requests.</summary>
 internal static class LocalDevelopmentEndpoints
 {
+    /// <summary>Allows local routes only in Development, with opt-in and no automatic forwarding.</summary>
+    internal static bool IsEnabled(WebApplication app) =>
+        app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Ingestion:EnableDevelopmentEndpoints") &&
+        !string.Equals(app.Configuration["ForwardedHeaders_Enabled"], "true", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Checks the actual peer and Host before route handlers can bind bodies or open storage.</summary>
     internal static void MapLocalDevelopmentEndpoints(this WebApplication app)
     {
-        if (!app.Environment.IsDevelopment() || !app.Configuration.GetValue<bool>("Ingestion:EnableDevelopmentEndpoints") ||
-            string.Equals(app.Configuration["ForwardedHeaders_Enabled"], "true", StringComparison.OrdinalIgnoreCase))
+        if (!IsEnabled(app))
         {
             return;
         }
 
         app.Use(async (context, next) =>
         {
-            if (IsLocalDevelopmentRoute(context.Request.Path) &&
-                (context.Connection.RemoteIpAddress is not { } peer || !IsLoopback(peer) || !IsLoopbackHost(context.Request.Host.Host)))
+            if (IsLocalDevelopmentRoute(context.Request.Path) && !IsLoopbackRequest(context))
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
@@ -25,13 +28,17 @@ internal static class LocalDevelopmentEndpoints
             await next(context);
         });
 
-        app.MapDevelopmentIngestion();
+        app.MapDevelopmentUrlCapture();
         app.MapDevelopmentCuration();
     }
 
-    /// <summary>Matches the route prefixes mapped by the local Development capture and curation APIs.</summary>
+    /// <summary>Checks the unforwarded peer and Host when called before the route's forwarding middleware.</summary>
+    internal static bool IsLoopbackRequest(HttpContext context) =>
+        context.Connection.RemoteIpAddress is { } peer && IsLoopback(peer) && IsLoopbackHost(context.Request.Host.Host);
+
+    /// <summary>Matches the route prefixes mapped only for local Development capture and curation.</summary>
     private static bool IsLocalDevelopmentRoute(PathString path) =>
-        path.StartsWithSegments("/api/ingest", StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWithSegments("/api/ingest/url", StringComparison.OrdinalIgnoreCase) ||
         path.StartsWithSegments("/api/items", StringComparison.OrdinalIgnoreCase) ||
         path.StartsWithSegments("/api/collections", StringComparison.OrdinalIgnoreCase);
 

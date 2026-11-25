@@ -22,7 +22,7 @@ internal sealed class OwnerAuthStore(VioletDbContext db, TimeProvider clock)
     internal async Task<Session?> FindSessionAsync(HttpContext context, CancellationToken cancellationToken, bool shouldLockRow = false)
     {
         var token = context.Request.Cookies[OwnerAuthCookies.Session];
-        var digest = OwnerAuthCookies.HashToken(token);
+        var digest = AuthTokens.Hash(token);
         Session? session = null;
         if (digest is not null)
         {
@@ -50,7 +50,7 @@ internal sealed class OwnerAuthStore(VioletDbContext db, TimeProvider clock)
     /// <summary>Revokes a session by its current token, leaving other clients signed in.</summary>
     internal Task<int> RevokeAsync(HttpContext context, CancellationToken cancellationToken)
     {
-        var digest = OwnerAuthCookies.HashToken(context.Request.Cookies[OwnerAuthCookies.Session]);
+        var digest = AuthTokens.Hash(context.Request.Cookies[OwnerAuthCookies.Session]);
         var now = clock.GetUtcNow();
         return digest is null ? Task.FromResult(0) : db.Sessions
             .Where(x => x.TokenHash == digest && x.RevokedAt == null && x.ExpiresAt > now)
@@ -68,7 +68,7 @@ internal sealed class OwnerAuthStore(VioletDbContext db, TimeProvider clock)
     internal async Task IssueAsync(HttpContext context, IDbContextTransaction transaction, CancellationToken cancellationToken)
     {
         await RevokeAsync(context, cancellationToken);
-        var (token, digest) = OwnerAuthCookies.CreateToken();
+        var (token, digest) = AuthTokens.Create();
         var now = clock.GetUtcNow();
         await db.Sessions.Where(x => x.ExpiresAt <= now).ExecuteDeleteAsync(cancellationToken);
         db.Sessions.Add(Session.Create(digest, now));

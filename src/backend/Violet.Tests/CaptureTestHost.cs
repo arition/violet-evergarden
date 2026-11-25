@@ -31,7 +31,7 @@ internal sealed class CaptureTestHost : IAsyncDisposable
     {
         Db = PostgresTestDatabase.CreateContext();
         directory = new TestBlobDirectory();
-        factory = DevelopmentIngestionEndpointsTests.CreateFactory("Development", isEnabled: true,
+        factory = LocalDevelopmentEndpointsTests.CreateFactory("Development", isEnabled: true,
             blobRoot: directory.Path, connectionString: Environment.GetEnvironmentVariable("VIOLET_TEST_POSTGRES"));
         if (configureServices is not null)
         {
@@ -54,7 +54,7 @@ internal sealed class CaptureTestHost : IAsyncDisposable
     internal ContentAddressedBlobStore Blobs => directory.OpenStore();
 
     /// <summary>Starts a host with the worker enabled against this host's database and blob root.</summary>
-    internal WebApplicationFactory<Program> CreateWorkerHost() => DevelopmentIngestionEndpointsTests.CreateFactory("Development", isEnabled: true,
+    internal WebApplicationFactory<Program> CreateWorkerHost() => LocalDevelopmentEndpointsTests.CreateFactory("Development", isEnabled: true,
         blobRoot: directory.Path, connectionString: Environment.GetEnvironmentVariable("VIOLET_TEST_POSTGRES"), isRetentionEnabled: true);
 
     /// <summary>Sends a request to an API route and checks its response status.</summary>

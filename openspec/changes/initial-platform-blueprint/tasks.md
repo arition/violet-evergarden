@@ -20,7 +20,7 @@
 
 - [x] 3.1 Implement single-owner bootstrap setup (environment variable seed or first-run setup API) with `Argon2id` password hashing, rate limiting, and permanent lockout of repeated setup calls, and verify integration tests cover first-run initialization and rejection of subsequent setup attempts
 - [x] 3.2 Implement `HttpOnly` cookie session login/logout, optional TOTP verification, and WebAuthn Passkey registration/assertion endpoints (`Fido2NetLib`), and verify integration tests cover password+TOTP, Passkey assertion ceremonies, and brute-force rate limiting
-- [ ] 3.3 Implement browser extension Device Pairing (`pair-request`, owner approval, token exchange) and revocable `Bearer ve_pat_...` Device Token authentication middleware, and verify integration tests confirm per-device revocation immediately blocks only the revoked token
+- [x] 3.3 Implement browser extension Device Pairing (`pair-request`, owner approval, token exchange) and revocable `Bearer ve_pat_...` Device Token authentication middleware, and verify integration tests confirm per-device revocation immediately blocks only the revoked token
 - [ ] 3.4 Implement short-lived HMAC-SHA256 signed URL generation and validation for `/api/snapshots/{id}/raw` (with restrictive sandbox CSP headers) and temporary external media links, and verify tests reject expired, tampered, or cross-resource signatures
 
 ## 4. Two-Pass Multimodal Enrichment & Hybrid Search Engine

@@ -22,7 +22,9 @@ internal static class OwnerAuthEndpoints
         services.AddSingleton(provider => new OwnerTotp(provider.GetRequiredService<IConfiguration>()));
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<OwnerAuthCeremonies>();
+        services.AddSingleton<DevicePairings>();
         services.AddScoped<OwnerAuthStore>();
+        services.AddScoped<DeviceTokenStore>();
         services.AddSingleton<IFido2>(provider =>
         {
             var access = provider.GetRequiredService<OwnerAuthAccess>();
@@ -58,9 +60,14 @@ internal static class OwnerAuthEndpoints
         routes.MapPost("/logout", LogoutAsync);
         routes.MapOwnerPassword();
         routes.MapOwnerPasskeys();
+        routes.MapDeviceAuth();
     }
 
-    /// <summary>Applies the same rate, concurrency and body limits to every credential operation.</summary>
+    /// <summary>Maps a cookie-independent extension pairing step with a separate rate quota.</summary>
+    internal static void MapExtensionPairingPost(this RouteGroupBuilder routes, string route, Delegate handler) =>
+        routes.MapPost(route, handler).WithMetadata(new ExtensionPairingAttempt(), new RequestSizeLimitAttribute(CredentialBodyLimitBytes));
+
+    /// <summary>Applies the same rate, concurrency and body limits to every owner credential operation.</summary>
     internal static void MapCredentialPost(this RouteGroupBuilder routes, string route, Delegate handler, int maxBodyBytes = CredentialBodyLimitBytes) =>
         routes.MapPost(route, handler).WithMetadata(new CredentialAttempt(), new RequestSizeLimitAttribute(maxBodyBytes));
 
@@ -103,7 +110,10 @@ internal static class OwnerAuthEndpoints
     {
         var context = invocation.HttpContext;
         context.Response.Headers.CacheControl = "no-store";
-        if (!access.IsAllowed(context.Request))
+        var metadata = context.GetEndpoint()?.Metadata;
+        var isPairingAttempt = metadata?.GetMetadata<ExtensionPairingAttempt>() is not null;
+        // The extension start and exchange do not read cookies or use the owner's Origin header.
+        if (!(isPairingAttempt ? access.IsTransportAllowed(context.Request) : access.IsAllowed(context.Request)))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
@@ -111,14 +121,14 @@ internal static class OwnerAuthEndpoints
         {
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
-        var isCredentialAttempt = context.GetEndpoint()?.Metadata.GetMetadata<CredentialAttempt>() is not null;
+        var isCredentialAttempt = metadata?.GetMetadata<CredentialAttempt>() is not null;
         var aborted = context.RequestAborted;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(aborted);
         deadline.CancelAfter(RequestDeadline);
         context.RequestAborted = deadline.Token;
         try
         {
-            return await access.LimitAsync(invocation, next, isCredentialAttempt);
+            return await access.LimitAsync(invocation, next, isCredentialAttempt, isPairingAttempt);
         }
         catch (BadHttpRequestException exception)
         {
@@ -154,6 +164,9 @@ internal static class OwnerAuthEndpoints
         return revoked == 1 ? Results.NoContent() : Results.Unauthorized();
     }
 
-    /// <summary>Marks routes that spend the authentication attempt quota.</summary>
+    /// <summary>Marks routes that spend the owner authentication attempt quota.</summary>
     private sealed class CredentialAttempt;
+
+    /// <summary>Marks only the unauthenticated extension start and exchange routes.</summary>
+    private sealed class ExtensionPairingAttempt;
 }

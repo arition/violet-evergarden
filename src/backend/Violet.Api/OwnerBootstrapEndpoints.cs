@@ -70,7 +70,7 @@ internal static class OwnerBootstrapEndpoints
             {
                 return Results.BadRequest();
             }
-            var (sessionToken, sessionTokenHash) = OwnerAuthCookies.CreateToken();
+            var (sessionToken, sessionTokenHash) = AuthTokens.Create();
             var isInitialized = await bootstrap.TryInitializeAsync(password!, sessionTokenHash, cancellationToken);
             access.MarkComplete();
             if (!isInitialized)

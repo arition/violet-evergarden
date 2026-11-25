@@ -8,15 +8,8 @@ namespace Violet.Api;
 /// <summary>Checks the configured browser origin and bounds authentication work per API process.</summary>
 internal sealed class OwnerAuthAccess : IDisposable
 {
-    private const int ProcessAttemptLimit = 120;
-    private static readonly TimeSpan AttemptWindow = TimeSpan.FromMinutes(1);
-    private readonly Lock attemptGate = new();
-    private readonly Dictionary<string, int> attemptsByIp = [];
-    private readonly TimeProvider clock;
-    private readonly int peerAttemptLimit;
-    private long windowStarted;
-    private int attemptsThisWindow;
-    private readonly ConcurrencyLimiter inFlight = new(new ConcurrencyLimiterOptions { PermitLimit = 4 });
+    private readonly AttemptLimits browserLimits;
+    private readonly AttemptLimits pairingLimits;
 
     /// <summary>Loads deployment settings and rejects automatic forwarding when auth is enabled.</summary>
     internal OwnerAuthAccess(IConfiguration configuration, TimeProvider clock)
@@ -63,9 +56,9 @@ internal sealed class OwnerAuthAccess : IDisposable
         {
             throw new InvalidOperationException("OwnerAuth:AttemptsPerMinute must be an integer from 2 to 60.");
         }
-        peerAttemptLimit = attemptLimit;
-        this.clock = clock;
-        windowStarted = clock.GetTimestamp();
+        browserLimits = new AttemptLimits(clock, attemptLimit);
+        // Anonymous pairing traffic must not exhaust the browser sign-in quota.
+        pairingLimits = new AttemptLimits(clock, peerAttemptLimit: 30);
     }
 
     /// <summary>The operator-configured origin, or null when browser auth is disabled.</summary>
@@ -74,14 +67,17 @@ internal sealed class OwnerAuthAccess : IDisposable
     /// <summary>The exact value sent in an HTTPS browser's Origin header.</summary>
     internal string CanonicalOrigin => Origin!.GetLeftPart(UriPartial.Authority);
 
-    /// <summary>Forwarded headers configuration scoped to the owner browser auth routes.</summary>
+    /// <summary>Forwarding policy for routes served at the configured authentication origin.</summary>
     internal ForwardedHeadersOptions? Forwarding { get; }
 
-    /// <summary>Rejects untrusted transport, alternate host names and cross-origin writes.</summary>
+    /// <summary>Checks the effective HTTPS scheme and exact host and port after trusted forwarding.</summary>
+    internal bool IsTransportAllowed(HttpRequest request) => Origin is { } origin && request.IsHttps &&
+        string.Equals(request.Host.Host, origin.IdnHost, StringComparison.OrdinalIgnoreCase) && (request.Host.Port ?? 443) == origin.Port;
+
+    /// <summary>Requires the browser's same-origin header on requests that change owner state.</summary>
     internal bool IsAllowed(HttpRequest request)
     {
-        if (!request.IsHttps || !string.Equals(request.Host.Host, Origin!.IdnHost, StringComparison.OrdinalIgnoreCase) ||
-            (request.Host.Port ?? 443) != Origin.Port)
+        if (!IsTransportAllowed(request))
         {
             return false;
         }
@@ -90,54 +86,78 @@ internal sealed class OwnerAuthAccess : IDisposable
     }
 
     /// <summary>Admits a bounded number of requests before reading bodies or verifying credentials.</summary>
-    internal async ValueTask<object?> LimitAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next, bool isCredentialAttempt)
-    {
-        var context = invocation.HttpContext;
-        using var concurrency = inFlight.AttemptAcquire();
-        if (!concurrency.IsAcquired)
-        {
-            return OwnerAuthResponses.TooManyRequests(context, concurrency);
-        }
-        if (!isCredentialAttempt)
-        {
-            return await next(invocation);
-        }
-
-        var ip = context.Connection.RemoteIpAddress;
-        if (ip?.IsIPv4MappedToIPv6 == true)
-        {
-            ip = ip.MapToIPv4();
-        }
-        return TryAdmitAttempt(ip?.ToString() ?? "unknown", out var retryAfter)
-            ? await next(invocation) : OwnerAuthResponses.TooManyRequests(context, retryAfter);
-    }
+    internal ValueTask<object?> LimitAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next,
+        bool isCredentialAttempt, bool isPairingAttempt) => isPairingAttempt
+        ? pairingLimits.RunAsync(invocation, next, shouldCountAttempt: true)
+        : browserLimits.RunAsync(invocation, next, isCredentialAttempt);
 
     /// <inheritdoc />
-    public void Dispose() => inFlight.Dispose();
-
-    /// <summary>Bounds both total admitted work and IP bucket allocation without counting rejected guesses twice.</summary>
-    private bool TryAdmitAttempt(string ip, out TimeSpan retryAfter)
+    public void Dispose()
     {
-        lock (attemptGate)
+        browserLimits.Dispose();
+        pairingLimits.Dispose();
+    }
+
+    /// <summary>Bounds concurrent work and the number of tracked IPs within each rate window.</summary>
+    private sealed class AttemptLimits(TimeProvider clock, int peerAttemptLimit) : IDisposable
+    {
+        private const int ProcessAttemptLimit = 120;
+        private static readonly TimeSpan AttemptWindow = TimeSpan.FromMinutes(1);
+        private readonly Lock gate = new();
+        private readonly Dictionary<string, int> attemptsByIp = [];
+        private readonly ConcurrencyLimiter inFlight = new(new ConcurrencyLimiterOptions { PermitLimit = 4 });
+        private long windowStarted = clock.GetTimestamp();
+        private int attemptsThisWindow;
+
+        /// <summary>Rejects excess work without counting denied requests against the rate window.</summary>
+        internal async ValueTask<object?> RunAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next, bool shouldCountAttempt)
         {
-            var now = clock.GetTimestamp();
-            var elapsed = clock.GetElapsedTime(windowStarted, now);
-            if (elapsed >= AttemptWindow)
+            var context = invocation.HttpContext;
+            using var concurrency = inFlight.AttemptAcquire();
+            if (!concurrency.IsAcquired)
             {
-                windowStarted = now;
-                elapsed = TimeSpan.Zero;
-                attemptsThisWindow = 0;
-                attemptsByIp.Clear();
+                return OwnerAuthResponses.TooManyRequests(context, concurrency);
             }
-            retryAfter = AttemptWindow - elapsed;
-            var attempts = attemptsByIp.GetValueOrDefault(ip);
-            if (attemptsThisWindow >= ProcessAttemptLimit || attempts >= peerAttemptLimit)
+            if (!shouldCountAttempt)
             {
-                return false;
+                return await next(invocation);
             }
-            attemptsByIp[ip] = attempts + 1;
-            attemptsThisWindow++;
-            return true;
+            var ip = context.Connection.RemoteIpAddress;
+            if (ip?.IsIPv4MappedToIPv6 == true)
+            {
+                ip = ip.MapToIPv4();
+            }
+            return TryAdmit(ip?.ToString() ?? "unknown", out var retryAfter)
+                ? await next(invocation) : OwnerAuthResponses.TooManyRequests(context, retryAfter);
+        }
+
+        /// <inheritdoc />
+        public void Dispose() => inFlight.Dispose();
+
+        /// <summary>Keeps IP buckets for admitted attempts only, resetting them at the end of each window.</summary>
+        private bool TryAdmit(string ip, out TimeSpan retryAfter)
+        {
+            lock (gate)
+            {
+                var now = clock.GetTimestamp();
+                var elapsed = clock.GetElapsedTime(windowStarted, now);
+                if (elapsed >= AttemptWindow)
+                {
+                    windowStarted = now;
+                    elapsed = TimeSpan.Zero;
+                    attemptsThisWindow = 0;
+                    attemptsByIp.Clear();
+                }
+                retryAfter = AttemptWindow - elapsed;
+                var attempts = attemptsByIp.GetValueOrDefault(ip);
+                if (attemptsThisWindow >= ProcessAttemptLimit || attempts >= peerAttemptLimit)
+                {
+                    return false;
+                }
+                attemptsByIp[ip] = attempts + 1;
+                attemptsThisWindow++;
+                return true;
+            }
         }
     }
 }
