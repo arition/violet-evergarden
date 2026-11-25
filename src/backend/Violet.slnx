@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Violet.Api/Violet.Api.csproj" />
+  <Project Path="Violet.Core/Violet.Core.csproj" />
+  <Project Path="Violet.Infrastructure/Violet.Infrastructure.csproj" />
+  <Project Path="Violet.Tests/Violet.Tests.csproj" />
+</Solution>

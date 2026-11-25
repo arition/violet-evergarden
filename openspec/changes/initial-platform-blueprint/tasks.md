@@ -3,7 +3,7 @@
 ## 1. Monorepo Foundation & Local Development Infrastructure
 
 - [x] 1.1 Create the monorepo layout (`src/backend`, `src/web`, `src/extension`, `src/renderer`, `deploy/`) with root workspace configuration and `.gitignore`, and verify all directories and workspace manifests exist
-- [ ] 1.2 Scaffold the .NET 10 LTS solution under `src/backend` (`Violet.Core`, `Violet.Infrastructure`, `Violet.Api`, `Violet.Tests`) with EF Core, `Npgsql`, `Pgvector.EntityFrameworkCore`, and `ImageSharp`, and verify `dotnet build` and `dotnet test` succeed
+- [x] 1.2 Scaffold the .NET 10 LTS solution under `src/backend` (`Violet.Core`, `Violet.Infrastructure`, `Violet.Api`, `Violet.Tests`) with EF Core, `Npgsql`, `Pgvector.EntityFrameworkCore`, and `ImageSharp`, and verify `dotnet build` and `dotnet test` succeed
 - [ ] 1.3 Scaffold the Vue 3 + Vite + TypeScript web app under `src/web` with `shadcn-vue`, `motion-v`, `oxlint`, and `oxfmt`, and verify `pnpm --filter web lint`, `format:check`, and `build` succeed
 - [ ] 1.4 Scaffold the WXT cross-browser extension under `src/extension` targeting Chrome MV3, Edge MV3, and Firefox with Vue 3, `oxlint`, and `oxfmt`, and verify builds succeed for both Chromium and Firefox targets
 - [ ] 1.5 Author `deploy/docker-compose.yml` (PostgreSQL 17 with `pgvector` + app service + NAS `/data/blobs` volume) and `deploy/docker-compose.renderer.yml` (optional Playwright renderer overlay) with setup documentation in `README.md`, and verify `docker compose config` validates both files cleanly
