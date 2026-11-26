@@ -27,7 +27,15 @@ public sealed class LocalEnrichmentModels(string? directory, ILogger<LocalEnrich
         RunSerializedAsync(loaded => loaded.Siglip.EncodeText(query, cancellationToken), cancellationToken);
 
     /// <summary>Encodes a hybrid query only if the verified sessions and their shared CPU slot are ready.</summary>
-    internal Vector? TryEncodeQuery(string query, CancellationToken cancellationToken)
+    internal Vector? TryEncodeQuery(string query, CancellationToken cancellationToken) =>
+        TryEncode(siglip => siglip.EncodeText(query, cancellationToken), cancellationToken);
+
+    /// <summary>Uses the indexing vision tower without waiting for a busy inference slot.</summary>
+    internal Vector? TryEncodeImage(Image<Rgba32> image, CancellationToken cancellationToken) =>
+        TryEncode(siglip => siglip.EncodeImage(image, cancellationToken), cancellationToken);
+
+    /// <summary>Shares the ready SigLIP sessions without loading models on the request path.</summary>
+    private Vector? TryEncode(Func<Siglip, Vector> encode, CancellationToken cancellationToken)
     {
         if (!models.IsValueCreated || models.Value is not { } loaded || !inferenceSlot.Wait(0, cancellationToken))
         {
@@ -35,7 +43,7 @@ public sealed class LocalEnrichmentModels(string? directory, ILogger<LocalEnrich
         }
         try
         {
-            return loaded.Siglip.EncodeText(query, cancellationToken);
+            return encode(loaded.Siglip);
         }
         finally
         {

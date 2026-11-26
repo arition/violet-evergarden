@@ -33,6 +33,7 @@ builder.Services.AddBareUrlCapture(builder.Configuration["Renderer:BaseUrl"]);
 builder.Services.AddScoped<CurationService>();
 builder.Services.AddScoped<LexicalSearch>();
 builder.Services.AddScoped<HybridSearch>();
+builder.Services.AddScoped<ImageSearch>();
 builder.Services.AddScoped<DeepTextSearch>();
 builder.Services.AddSingleton(services => new HybridSearchOptions(key => services.GetRequiredService<IConfiguration>()[$"HybridSearch:{key}"]));
 builder.Services.AddSingleton(services => new LocalEnrichmentModels(

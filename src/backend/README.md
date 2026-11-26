@@ -168,6 +168,20 @@ Use `&mode=keyword` to skip models, provider requests, and Vault boosting and ke
 
 Hybrid results also include `sourcePageId`, `sourcePageUrl`, and `preview`, each nullable. A standalone image keeps its captured source URL even if the page is not in the library. For a webpage hit with a preview, the source is that page itself. A preview contains `assetId`, `width`, and `height` in original pixels, and `hasThumbnail`. Use `GET /api/media/{assetId}/thumbnail` for the verified WebP (up to 1 MiB) when `hasThumbnail` is true. This route never serves originals; a missing or corrupt thumbnail returns `404`.
 
+### Image search
+
+`GET /api/items/{id}/similar` uses the item's primary image. Set `assetId` to the UUID of a linked image to search from that image instead, such as an embedded image in a webpage hit. The route returns `404` if the item or requested image is missing or if no primary image is set and no `assetId` is supplied. The query item is excluded from the results. Other items that share its image can still match.
+
+`POST /api/search/image` accepts one raw JPEG, PNG, WebP, or GIF, such as a pasted browser `File` or `Blob`. Set `Content-Type` to match the bytes and send the exact configured `Origin` header. The route rejects multipart, JSON, URLs, and `Content-Encoding`. It reads the first, orientation-corrected frame and accepts at most 8 MiB, 8 million pixels, and 8192 pixels per edge. Invalid or oversized images return `400` or `413`; an unsupported media type returns `415`. Each API process admits one upload search at a time; overlapping uploads return `429` with `Retry-After`. Both routes share the workspace's five-second deadline. The server keeps the upload and its features in memory without sending them to an inference provider, storing them, or queueing a job. Keep request bodies out of proxy logs.
+
+Both routes accept one `tier` (`All`, `Vault`, `Stream`, or `Favorites`) and one `media` (`Everything`, `Webpages`, or `Images`). The defaults are `All` and `Everything`. Results are limited to 50 captures and use the same preview and source fields as hybrid search. Each item appears once with its best matching image. The additional fields are `matchKind`, `hammingDistance`, and `cosineSimilarity`; a measurement is `null` if either image lacks that signal.
+
+`Exact` means the stored SHA-256 matches. `NearDuplicate` means the 64-bit perceptual hash differs by at most eight bits. These groups come first, ordered by Hamming distance and then cosine similarity where available. `Visual` matches follow in descending cosine similarity, with a minimum similarity of `0.5`. Ties use stable IDs. For an upload, unavailable or busy local inference (or an encoding deadline of two seconds) leaves just exact and near-duplicate matching. A stored query can still use an already indexed embedding without loading models.
+
+The duplicate path checks library hashes independently of vector indexing. The visual path uses the existing pgvector cosine HNSW index and considers up to 200 candidate assets before choosing the best match per item. On a small library PostgreSQL can use a scan instead. Restrictive filters or many images on the same item can leave fewer visual hits than an exhaustive search, even if more qualifying images are present. The hash scan may take longer on a large library; a search that exceeds its deadline returns `503`.
+
+### Live events
+
 `GET /api/events/stream` opens a `text/event-stream` response. `item-captured`, `item-promoted`, and `deep-enrichment-completed` send only `{"itemId":"<uuid>"}`. `local-enrichment-completed` sends only `{"assetId":"<uuid>"}`. The server emits changes after the corresponding transaction commits.
 
 The stream sends a keepalive comment after 15 seconds of inactivity and checks that the session is still active before every frame. Each process accepts 16 streams; excess requests receive `429` with `Retry-After`. A stream closes after at most 15 minutes, sooner if the session ends or a write stalls. Configure the reverse proxy to flush events without buffering, with an idle timeout longer than the keepalive interval. Use events as refresh notices: delivery is local to the API process, lagging subscribers can lose old notices, and reconnects do not replay missed events. Avoid logging session cookies, event bodies, or search query strings at the proxy.
@@ -237,7 +251,7 @@ The script verifies the three downloads before opening the graphs and writes the
 | `siglip-text-int8.onnx`   | `6d2e552ba8e6c45223799df157eaff90476a67b52b3bd4e2cdd916f0b7d7a6dc` |
 | `tokenizer.json`          | `c6e405cb7c670d56636a9402c81023a55bc6c3c53d89cf02b92f5c5005bfe920` |
 
-Set `VIOLET_TEST_POSTGRES` as in [Apply migrations](#apply-migrations) and `VIOLET_TEST_LOCAL_MODELS` to the absolute path of the new model directory. Run `dotnet test --configuration Debug --filter 'FullyQualifiedName~LocalEnrichmentTests|FullyQualifiedName~HybridSearchTests'`. The tests use fixture images to check OCR keyword recall, natural-language visual ranking, and hybrid fusion. Provider calls in hybrid tests go only to a disposable loopback mock. The real inference cases skip if `VIOLET_TEST_LOCAL_MODELS` is unset. No model weights are stored in the repository.
+Set `VIOLET_TEST_POSTGRES` as in [Apply migrations](#apply-migrations) and `VIOLET_TEST_LOCAL_MODELS` to the absolute path of the new model directory. Run `dotnet test --configuration Debug --filter 'FullyQualifiedName~LocalEnrichmentTests|FullyQualifiedName~HybridSearchTests|FullyQualifiedName~ImageSearchTests'`. The tests use fixture images to check OCR keyword recall, natural-language visual ranking, hybrid fusion, and exact and recompressed image matches ahead of broader visual matches. Provider calls in hybrid tests go only to a disposable loopback mock. The real inference cases skip if `VIOLET_TEST_LOCAL_MODELS` is unset. No model weights are stored in the repository.
 
 ## Stream retention
 

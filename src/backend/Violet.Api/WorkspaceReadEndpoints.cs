@@ -17,7 +17,7 @@ internal static class WorkspaceReadEndpoints
     private const int MaxThumbnailBytes = 1024 * 1024;
     private static readonly TimeSpan RequestDeadline = TimeSpan.FromSeconds(5);
 
-    /// <summary>Maps only the protected read routes and applies trusted forwarding only to those endpoints.</summary>
+    /// <summary>Maps protected workspace queries and applies trusted forwarding only to those endpoints.</summary>
     internal static void MapWorkspaceReads(this WebApplication app)
     {
         var access = app.Services.GetRequiredService<OwnerAuthAccess>();
@@ -35,12 +35,13 @@ internal static class WorkspaceReadEndpoints
             .WithHttpLogging(HttpLoggingFields.None)
             .AddEndpointFilter((invocation, next) => AuthorizeAsync(invocation, next, access));
         routes.MapGet("/search", SearchAsync);
+        routes.MapImageSearch();
         routes.MapGet("/media/{id:guid}/thumbnail", ThumbnailAsync);
         routes.MapGet("/events/stream", (HttpContext context, LibraryEvents events, OwnerAuthStore owner, TimeProvider clock,
             IHostApplicationLifetime lifetime) => new OwnerEventStream(events, owner, clock, lifetime, (Session)context.Items[typeof(Session)]!));
     }
 
-    /// <summary>Checks canonical HTTPS and a live cookie before a read; does not hold the auth permit during SSE.</summary>
+    /// <summary>Checks canonical HTTPS, the request origin, and a live cookie without holding the auth permit during SSE.</summary>
     private static async ValueTask<object?> AuthorizeAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next,
         OwnerAuthAccess access)
     {

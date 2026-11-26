@@ -1,6 +1,10 @@
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats;
+using SixLabors.ImageSharp.Formats.Gif;
+using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.Formats.Webp;
+using SixLabors.ImageSharp.Memory;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
 
@@ -69,8 +73,61 @@ public sealed class ImageDerivativePipeline
     internal static Task<Image<Rgba32>> LoadFirstFrameAsync(Stream source, CancellationToken cancellationToken, Size? targetSize = null) =>
         Image.LoadAsync<Rgba32>(new DecoderOptions { MaxFrames = 1, TargetSize = targetSize }, source, cancellationToken);
 
-    /// <summary>Thresholds the low frequencies of a 32 by 32 luminance sample into 64 bits.</summary>
-    private static long CalculatePerceptualHash(Image<Rgba32> image)
+    /// <summary>Validates dimensions against caller limits and decodes only the first, orientation-corrected frame.</summary>
+    internal static async Task<Image<Rgba32>> DecodeValidatedFirstFrameAsync(Stream source, DecoderOptions decoder, string expectedMimeType,
+        int maxPixels, int maxEdge, CancellationToken cancellationToken)
+    {
+        Image<Rgba32>? image = null;
+        try
+        {
+            var info = await Image.IdentifyAsync(decoder, source, cancellationToken);
+            if (!string.Equals(info.Metadata.DecodedImageFormat?.DefaultMimeType, expectedMimeType, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("The query image does not match its Content-Type.");
+            }
+            if (info.Width <= 0 || info.Height <= 0 || info.Width > maxEdge || info.Height > maxEdge ||
+                (long)info.Width * info.Height > maxPixels)
+            {
+                throw new InvalidDataException($"The query image may have at most {maxPixels:N0} pixels and {maxEdge} pixels per edge.");
+            }
+            source.Position = 0;
+            image = await Image.LoadAsync<Rgba32>(decoder, source, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            image.Mutate(operation => operation.AutoOrient());
+            var oriented = image;
+            image = null;
+            return oriented;
+        }
+        catch (Exception exception) when (exception is UnknownImageFormatException or InvalidImageContentException or
+            EndOfStreamException or NotSupportedException or InvalidMemoryOperationException)
+        {
+            throw new InvalidDataException("The query image could not be decoded.", exception);
+        }
+        finally
+        {
+            image?.Dispose();
+        }
+    }
+
+    /// <summary>Creates a bounded first-frame decoder restricted to JPEG, PNG, WebP, and GIF.</summary>
+    internal static DecoderOptions CreateBoundedRasterDecoder(int allocationLimitMegabytes, int accumulativeLimitMegabytes) => new()
+    {
+        Configuration = new Configuration(new JpegConfigurationModule(), new PngConfigurationModule(),
+            new WebpConfigurationModule(), new GifConfigurationModule())
+        {
+            MaxDegreeOfParallelism = 1,
+            MemoryAllocator = MemoryAllocator.Create(new MemoryAllocatorOptions
+            {
+                AllocationLimitMegabytes = allocationLimitMegabytes,
+                AccumulativeAllocationLimitMegabytes = accumulativeLimitMegabytes,
+                MaximumPoolSizeMegabytes = 0,
+            }),
+        },
+        MaxFrames = 1,
+    };
+
+    /// <summary>Thresholds a 32 by 32 luminance sample of the orientation-corrected first frame into 64 bits.</summary>
+    internal static long CalculatePerceptualHash(Image<Rgba32> image)
     {
         using var sample = image.Clone(operation => operation.Resize(HashSize, HashSize, KnownResamplers.Bicubic));
         var rows = new double[HashSize, LowFrequencySize];
