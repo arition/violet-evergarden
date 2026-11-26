@@ -42,6 +42,8 @@ export class FakeVioletServer {
   readonly storedImageHashes = new Set<string>()
   /** How preflight answers: like the capture routes, `offline` fails and a number is a status. */
   preflightMode: 'online' | 'offline' | number = 'online'
+  /** The screenshot setting preflight reports. */
+  visualSnapshotsEnabled = false
   /** Runs after preflight answered, for example to remove a stored image before the upload. */
   afterPreflight: (() => void) | null = null
   isApproved = false
@@ -134,7 +136,7 @@ export class FakeVioletServer {
     const response = json(200, {
       images: hashes.map((sha256) => ({ sha256, present: this.storedImageHashes.has(sha256) })),
       urls: [],
-      visualSnapshotsEnabled: false,
+      visualSnapshotsEnabled: this.visualSnapshotsEnabled,
     })
     this.afterPreflight?.()
     return response

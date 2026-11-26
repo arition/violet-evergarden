@@ -2,8 +2,10 @@ import { IDBFactory } from 'fake-indexeddb'
 import { vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { BackgroundService } from '@/background/backgroundService'
+import type { BackgroundServiceOptions } from '@/background/backgroundService'
 import { CaptureOutbox } from '@/background/captureOutbox'
 import { isBackgroundRequest } from '@/lib/backgroundMessages'
+import { isVaultPageSaveRequest } from '@/lib/vaultCapture'
 import { FakeVioletServer } from './fakeVioletServer'
 
 /** Origin of the main fake server. */
@@ -74,8 +76,11 @@ export class BackgroundHarness {
     return this.grantedOrigins.has(pattern) || this.grantedOrigins.has(`${scheme}://*/*`)
   }
 
-  /** Starts the background as a browser would, over whatever the outbox database already holds. */
-  async start() {
+  /**
+   * Starts the background as a browser would, over whatever the outbox database already holds.
+   * `options` overrides service dependencies, such as the screenshot canvas.
+   */
+  async start(options: Partial<BackgroundServiceOptions> = {}) {
     const outbox = await CaptureOutbox.open(this.factory)
     const service = new BackgroundService({
       outbox,
@@ -83,6 +88,7 @@ export class BackgroundHarness {
       random: () => 1,
       createPairingId: () => `pairing-${++this.pairingCount}`,
       createPassiveSessionId: () => `session-${++this.sessionCount}`,
+      ...options,
     })
     return { service, outbox }
   }
@@ -90,11 +96,15 @@ export class BackgroundHarness {
   /** Routes runtime messages from extension pages to this background service. */
   connectPages(service: BackgroundService) {
     fakeBrowser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if (!isBackgroundRequest(message)) {
-        return false
+      if (isBackgroundRequest(message)) {
+        void service.handleRequest(message).then(sendResponse)
+        return true
       }
-      void service.handleRequest(message).then(sendResponse)
-      return true
+      if (isVaultPageSaveRequest(message)) {
+        void service.vault.savePage(message).then(sendResponse)
+        return true
+      }
+      return false
     })
   }
 

@@ -1,6 +1,7 @@
 import type { BackgroundProblem } from './backgroundMessages'
 import type { DeliveryStatus, QuarantineReason } from './extensionStatus'
 import { maxDomainRules } from './passiveCapturePolicy'
+import type { VaultSaveProblem } from './vaultCapture'
 
 /** Explains why a settings action failed, in words the owner can act on. */
 export function describeProblem(
@@ -54,6 +55,38 @@ export function describeDelivery(delivery: DeliveryStatus): string {
       return 'The server is busy. Captures stay in this browser until it can take them.'
     case 'permission-missing':
       return 'The browser no longer lets the extension reach this server. Allow access to resume.'
+  }
+}
+
+/** Explains why an explicit Vault save did not reach the outbox. */
+export function describeVaultProblem(problem: VaultSaveProblem): string {
+  switch (problem) {
+    case 'not-connected':
+      return 'Pair this browser with your server in settings first.'
+    case 'private-tab':
+      return 'Pages in private windows aren’t saved.'
+    case 'unsupported-page':
+      return 'Only web pages (http and https) can be saved.'
+    case 'violet-page':
+      return 'Violet’s own pages aren’t saved to Vault.'
+    case 'page-changed':
+      return 'The page changed or closed while saving. Try again.'
+    case 'page-unavailable':
+      return 'The browser didn’t let the extension read this page.'
+    case 'page-too-large':
+      return 'The page is too large to archive as a single file.'
+    case 'screenshot-unavailable':
+      return 'Screenshots are turned on in Violet, but the browser couldn’t capture this page. Try again, or turn screenshots off in Violet’s settings.'
+    case 'screenshot-too-large':
+      return 'Screenshots are turned on in Violet, but this page is too large to capture whole. Turn screenshots off in Violet’s settings to save it.'
+    case 'image-unreadable':
+      return 'The site doesn’t let extensions read this image.'
+    case 'image-unsupported':
+      return 'Only JPEG, PNG, WebP and GIF images up to 16 MB can be saved.'
+    case 'outbox-full':
+      return 'The outbox is full. Send or discard queued captures in settings.'
+    case 'capture-too-large':
+      return 'This capture is too large to queue.'
   }
 }
 

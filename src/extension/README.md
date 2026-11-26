@@ -14,11 +14,11 @@ pnpm test           # Vitest unit and component tests
 
 The tests use WXT's in-memory browser APIs, `fake-indexeddb`, and a stubbed `fetch` that plays the backend's pairing, preflight and capture routes and serves synthetic page images. The passive observer tests run the real observer in a jsdom page against the real background service, with fake timers and a stand-in `IntersectionObserver`. They never reach a network.
 
-This version pairs with the server, stores the Device Token, keeps an offline outbox, and runs Mode 1 passive capture: readable pages after 10 seconds of active reading and large images that stay in view, both filtered by the privacy settings below. Explicit `Vault` saves come later.
+This version pairs with the server, stores the Device Token, keeps an offline outbox, and runs Mode 1 passive capture: readable pages after 10 seconds of active reading and large images that stay in view, both filtered by the privacy settings below. It also saves to `Vault` on request: the current page from the popup, and single images from the context menu.
 
 ## Permissions
 
-The manifest asks for `storage`, `alarms` and `scripting`. `scripting` lets the background inject the passive observer into a tab; Chromium shows no install warning for it. The manifest lists no content scripts and no host permissions, so nothing runs in web pages after install.
+The manifest asks for `storage`, `alarms`, `scripting`, `activeTab` and `contextMenus`. `scripting` lets the background inject the passive observer and the Vault script into a tab. `activeTab` gives temporary access to the one tab where the owner opened the popup or used the context menu, which explicit saves need to read the page and take a screenshot. `contextMenus` adds **Save Image to Vault** (Firefox treats it as `menus`). Chromium shows no install warning for any of them. The manifest lists no content scripts and no host permissions, so nothing runs in web pages after install.
 
 Host access is optional, through the `http://*/*` and `https://*/*` patterns (`optional_host_permissions` in MV3, `optional_permissions` in Firefox MV2). Settings asks for it from a click, in two separate ways:
 
@@ -93,6 +93,39 @@ Images are read the way the page itself could read them. Same-origin images are 
 Before an address is queued, the user name, password and fragment are removed, along with query parameters and `;jsessionid=` style path parameters that look like secrets: names containing `token`, `secret`, `password`, `session`, `signature`, `api_key` or `credential`, `X-Amz-*` and `X-Goog-*`, and `code`, `state`, `key`, `sig`, `sid`, `auth`, `otp`, `nonce`, `ticket`, `expires`, `policy` and `Key-Pair-Id`. A page's `<link rel="canonical">` is used only when it is on the page's own origin.
 
 Pages become `Stream` webpage captures. Images become `Stream` image captures with the image's address, and with the page's canonical URL as `sourcePageUrl`, which the backend uses to link the image to the page. The observer keeps no history; the background remembers up to 512 image hashes per run so one image is queued once per page.
+
+## Explicit Vault saves
+
+Explicit saves run only from the owner's click, on the tab that click came from. They do not use the passive capture settings, so a page on a `Block Domain`, a sign-in or banking page, or a page on the local network can still be saved on purpose. They are refused, with a message saying why, in private and incognito windows (judged from the browser's own `tabs.Tab` record, as for passive capture), on pages that are not `http:` or `https:` (browser, extension and store pages), and on the paired Violet server's own host. Saves need a paired browser and go through the same outbox, pairing binding and server origin as passive captures.
+
+**Save to Vault** in the popup reads the active tab of the popup's window once, when the popup opens, and shows its title with **Tags** (comma-separated, up to 32 tags of up to 256 characters) and **Notes** (up to 10,000 characters). On save, the background checks that the tab is still active at the address the popup showed, injects the Vault script (`content-scripts/vault.js`) into its top frame and sends it commands. In Chromium the commands go to the exact document the script was injected into. The capture is a `Vault` webpage with:
+
+| Field                 | What it holds                                                                                                                          |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`, `canonicalUrl` | The tab's address, cleaned as for passive capture, and the page's same-origin canonical link                                           |
+| `readableMarkdown`    | Readable content, extracted as for passive pages                                                                                       |
+| `htmlSnapshot`        | A single-file HTML archive of the page as it is now, described below                                                                   |
+| `visualSnapshot`      | A full-page screenshot, only while visual snapshots are on in Violet's settings                                                        |
+| `tags`, `notes`       | What the owner typed. The server adds the tags as manual tags, keeping the item's other tags, and non-blank notes replace earlier ones |
+
+The HTML archive copies the live page into an inert document, where nothing loads or runs, and then:
+
+- drops scripts, `noscript`, templates, frames, plugins, video and audio, `canvas`, `base`, `meta` refresh and CSP tags, form fields (`input`, `textarea`, `select`, `option`, `output`), editable regions, event handler attributes, and attributes that load or submit (`srcset`, `poster`, `action`, `formaction`, `ping` and similar);
+- keeps cleaned `http:` and `https:` addresses on links and the canonical link, and in-page `#` references, and drops every other address;
+- inlines, as `data:` URLs, the images the page has finished loading, stylesheets (including rules added by script, and `@import` up to three levels), and images and fonts referenced from CSS, `style` attributes and `image-set()`.
+
+Resources are read the way the page itself could read them, as described under passive observation: same-origin with the page's cookies, cross-origin only through CORS without credentials. A resource the page cannot read, such as an image on a hotlink-protected CDN, is left out of the archive. Each resource may be up to 8 MiB; six are read at a time, up to 600 in total, with 10 seconds each and 45 seconds overall. The archive must fit the backend's 16 MiB: resources that no longer fit are left out, and a page whose markup alone is too large, or that has more than 100,000 elements, is not saved. Open shadow roots, iframes and canvas drawings are not archived.
+
+Before the save, the background asks the server whether screenshots are required with an empty `POST /api/ingest/preflight`, and remembers the answer for the current pairing. If the server cannot be reached, the last answer is used; with none, the page is saved without one, and the server holds it back as a conflict if screenshots turn out to be on. While screenshots are on, a save either carries a full-page screenshot or fails with a message; it never stores a cropped one.
+
+| Browser      | How the screenshot is taken                                                                                                                                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Firefox      | One `tabs.captureVisibleTab` call with a `rect` covering the whole document (Firefox 82+, and 126+ for `activeTab`). The page does not scroll.                                                                                  |
+| Chrome, Edge | The page scrolls tile by tile, each tile is captured at least 600 ms after the last to stay within Chromium's two captures a second, and the tiles are stitched. The owner's scroll position is restored, even after a failure. |
+
+Pages up to 8,192 by 16,384 CSS pixels are captured, in at most 48 tiles and 90 seconds; larger pages fail with a message suggesting to turn screenshots off. Before and after every capture the tab must still be the window's active tab at the same address, outside a private window, and in Chromium each scroll goes to the same document; otherwise the save fails. The image is drawn at up to the device pixel ratio, within 32 megapixels, and encoded as WebP (PNG where WebP encoding is missing) within 16 MiB. In stitched screenshots, fixed and sticky elements such as headers appear in every tile, and content that loads or animates on scroll may be missing or caught mid-change.
+
+**Save Image to Vault** appears in the context menu of images on `http:` and `https:` pages. The background accepts only its own menu item for an image, checks that the tab still shows the page that was clicked, and injects the Vault script into the frame the image is in. The script reads the image only if an `<img>` in that document shows exactly the clicked address, so no other address is fetched, and reads it with the page's access as above. An image the page cannot read is reported, not fetched another way. The background checks the bytes (JPEG, PNG, WebP or GIF, up to 16 MiB), computes the SHA-256, and queues a `Vault` image with the image's cleaned address, the page's address (or its same-origin canonical link, for images in the top frame) as `sourcePageUrl`, and the tab's title. The toolbar button of that tab then shows a check mark or `!`, with a tooltip naming any problem; the browser clears it when the tab navigates. Images in frames from another site need website access, since `activeTab` covers only the tab's own site.
 
 ## Offline outbox
 

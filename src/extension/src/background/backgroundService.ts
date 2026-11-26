@@ -47,6 +47,8 @@ import {
   savePassiveCaptureSettings,
 } from './passiveCaptureSettings'
 import { PassiveTabSessions } from './passiveTabSessions'
+import { VaultCapture } from './vaultCapture'
+import type { VaultCaptureOptions } from './vaultCapture'
 
 /** Dependencies of the background service. Tests pass an in-memory outbox and a fixed clock. */
 export interface BackgroundServiceOptions {
@@ -55,6 +57,7 @@ export interface BackgroundServiceOptions {
   random?: () => number
   createPairingId?: () => string
   createPassiveSessionId?: () => string
+  vault?: VaultCaptureOptions
 }
 
 /** Result of queueing a capture from background code. */
@@ -64,12 +67,15 @@ export type QueueCaptureResult = EnqueueResult | { ok: false; reason: 'not-conne
  * Background-side owner of the Device Token, pairing, the offline outbox and passive capture.
  *
  * Extension pages reach it through runtime messages; capture code running in the background
- * calls `queueCapture` directly, and passive observers in web pages go through `passiveTabs`.
+ * calls `queueCapture` directly, passive observers in web pages go through `passiveTabs`, and
+ * explicit saves go through `vault`.
  * Device traffic only ever goes to the stored server origin.
  */
 export class BackgroundService {
   /** Passive observer sessions in tabs. Every settings or pairing change re-checks them. */
   readonly passiveTabs: PassiveTabSessions
+  /** Explicit Vault saves from the popup and the context menu. */
+  readonly vault: VaultCapture
   private readonly outbox: CaptureOutbox
   private readonly courier: OutboxCourier
   private readonly now: () => number
@@ -82,6 +88,7 @@ export class BackgroundService {
     this.createPairingId = options.createPairingId ?? (() => crypto.randomUUID())
     this.courier = new OutboxCourier(this.outbox, this.now, options.random)
     this.passiveTabs = new PassiveTabSessions(this, options.createPassiveSessionId)
+    this.vault = new VaultCapture(this, options.vault)
   }
 
   /**

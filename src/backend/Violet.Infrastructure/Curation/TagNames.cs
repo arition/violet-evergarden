@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Violet.Infrastructure.Persistence;
+using Violet.Infrastructure.Persistence.Entities;
 
 namespace Violet.Infrastructure.Curation;
 
@@ -12,5 +13,15 @@ internal static class TagNames
         await db.Database.ExecuteSqlAsync($"INSERT INTO tags (id, name) VALUES ({Guid.NewGuid()}, {name}) ON CONFLICT (name) DO NOTHING",
             cancellationToken);
         return await db.Tags.Where(tag => tag.Name == name).Select(tag => tag.Id).SingleAsync(cancellationToken);
+    }
+
+    /// <summary>Adds a manual assignment of the tag to the item unless the owner already has one. The caller holds the item lock.</summary>
+    internal static async Task EnsureManualAssignmentAsync(VioletDbContext db, Guid itemId, Guid tagId, CancellationToken cancellationToken)
+    {
+        if (!await db.ItemTags.AnyAsync(row => row.ItemId == itemId && row.TagId == tagId && row.Source == TagSource.Manual,
+            cancellationToken))
+        {
+            db.ItemTags.Add(new ItemTag { ItemId = itemId, TagId = tagId, Source = TagSource.Manual });
+        }
     }
 }

@@ -226,6 +226,64 @@ public sealed class CaptureEndpointsTests
         Assert.Equal(updatedHtml, Encoding.UTF8.GetString(await test.ReadBlobAsync(Assert.IsType<string>(updatedItem.HtmlSnapshotBlob), BlobEncoding.ZstandardHtml)));
     }
 
+    /// <summary>Owner tags and notes ride only on Vault saves, commit with the capture, and never remove other tags.</summary>
+    [Fact]
+    public async Task VaultWebpageSaveAddsManualTagsAndNotes()
+    {
+        await using var test = new CaptureTestHost();
+        const string html = "<!doctype html><html><body>Tagged</body></html>";
+        var url = $"{test.BaseUrl}/tagged";
+        var reading = $"{test.BaseUrl}/reading";
+        var recipes = $"{test.BaseUrl}/recipes";
+        await test.ExpectAsync("webpage", new { tier = "Stream", url, tags = new[] { reading } }, HttpStatusCode.BadRequest);
+        await test.ExpectAsync("webpage", new { tier = "Stream", url, notes = "Read later" }, HttpStatusCode.BadRequest);
+        await test.ExpectAsync("webpage", new { tier = "Vault", url, htmlSnapshot = html, tags = new[] { reading, "  " } },
+            HttpStatusCode.BadRequest);
+        await test.ExpectAsync("webpage", new { tier = "Vault", url, htmlSnapshot = html, tags = new[] { new string('t', 257) } },
+            HttpStatusCode.BadRequest);
+        await test.ExpectAsync("webpage", new
+        {
+            tier = "Vault",
+            url,
+            htmlSnapshot = html,
+            tags = Enumerable.Range(0, 33).Select(index => $"{test.BaseUrl}/{index}").ToArray(),
+        }, HttpStatusCode.BadRequest);
+        await test.ExpectAsync("webpage", new { tier = "Vault", url, htmlSnapshot = html, notes = new string('n', 10_001) },
+            HttpStatusCode.BadRequest);
+        Assert.False(await test.Db.Tags.AnyAsync(tag => tag.Name.StartsWith(test.BaseUrl), test.Token));
+
+        var saved = await test.PostAsync<CaptureResponse>("webpage", new
+        {
+            tier = "Vault",
+            url,
+            htmlSnapshot = html,
+            tags = new[] { $" {reading} ", reading },
+            notes = "  First read  ",
+        });
+        var aiTag = new Tag { Id = Guid.NewGuid(), Name = $"{test.BaseUrl}/ai" };
+        test.Db.Tags.Add(aiTag);
+        test.Db.ItemTags.Add(new ItemTag { ItemId = saved.Id, TagId = aiTag.Id, Source = TagSource.Ai });
+        await test.Db.SaveChangesAsync(test.Token);
+
+        Assert.Equal(saved, await test.PostAsync<CaptureResponse>("webpage", new
+        {
+            tier = "Vault",
+            url,
+            tags = new[] { recipes, reading },
+            notes = " ",
+        }));
+        Assert.Equal("First read", (await test.ItemAsync(saved.Id)).Notes);
+        Assert.Equal(saved, await test.PostAsync<CaptureResponse>("webpage", new { tier = "Vault", url, notes = "Second read" }));
+        Assert.Equal("Second read", (await test.ItemAsync(saved.Id)).Notes);
+        var assignments = await (from assignment in test.Db.ItemTags.AsNoTracking()
+                                 join tag in test.Db.Tags on assignment.TagId equals tag.Id
+                                 where assignment.ItemId == saved.Id
+                                 orderby tag.Name, assignment.Source
+                                 select new { tag.Name, assignment.Source }).ToArrayAsync(test.Token);
+        Assert.Equal([(aiTag.Name, TagSource.Ai), (reading, TagSource.Manual), (recipes, TagSource.Manual)],
+            assignments.Select(row => (row.Name, row.Source)));
+    }
+
     /// <summary>Present is only a preflight hint. Invalid uploads and unusable files never gain new references.</summary>
     [Fact]
     public async Task RejectsUnvalidatedUploadsAndRechecksStoredBlobsAtCapture()

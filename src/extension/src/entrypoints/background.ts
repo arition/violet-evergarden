@@ -3,9 +3,12 @@ import { defineBackground } from 'wxt/utils/define-background'
 import { BackgroundService, isExtensionPageSender } from '@/background/backgroundService'
 import { CaptureOutbox } from '@/background/captureOutbox'
 import { restrictLocalStorageToExtensionContexts } from '@/background/deviceConnection'
+import { createSaveImageMenu, showImageSaveResult } from '@/background/vaultCapture'
 import { isBackgroundRequest } from '@/lib/backgroundMessages'
 import { isPassiveContentRequest } from '@/lib/passiveObservation'
 import type { PassiveSessionReply } from '@/lib/passiveObservation'
+import { isVaultPageSaveRequest, saveImageMenuId } from '@/lib/vaultCapture'
+import type { VaultSaveReply } from '@/lib/vaultCapture'
 
 /**
  * Background context: the only place that reads the Device Token, talks to the server and
@@ -28,6 +31,29 @@ export default defineBackground(() => {
     // Keeps the response channel open in both Chromium and Firefox.
     return true
   })
+
+  // The popup's Save to Vault, for the tab it shows. Only the extension's own pages may ask.
+  browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!isVaultPageSaveRequest(message) || !isExtensionPageSender(sender)) {
+      return false
+    }
+    const refused: VaultSaveReply = { ok: false, problem: 'page-unavailable' }
+    service
+      .then((background) => background.vault.savePage(message))
+      .then(sendResponse, () => sendResponse(refused))
+    return true
+  })
+
+  // Save Image to Vault, from the browser's own context menu click on an image.
+  browser.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId !== saveImageMenuId) {
+      return
+    }
+    void service
+      .then((background) => background.vault.saveImage(info, tab))
+      .then((reply) => showImageSaveResult(tab?.id, reply))
+  })
+  void createSaveImageMenu()
 
   // Passive observers in web pages. The sender is checked against the tab and session there.
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {

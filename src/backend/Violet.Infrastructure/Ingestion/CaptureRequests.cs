@@ -15,8 +15,11 @@ public sealed record PreflightImage(string Sha256, bool Present);
 public sealed record PreflightUrl(string CanonicalUrl, bool Present);
 
 /// <summary>Client-extracted webpage content, its media, and any client-generated archives.</summary>
+/// <param name="Tags">Manual tags the owner typed with a Vault save. They are added to the item's manual tags; none are removed.</param>
+/// <param name="Notes">Notes the owner typed with a Vault save. A non-blank value replaces the item's notes.</param>
 public sealed record WebpageCaptureRequest(string? Tier, string? Url, string? CanonicalUrl, string? ReferrerUrl,
-    string? Title, string? ReadableMarkdown, PageImageInput?[]? Images, string? HtmlSnapshot, byte[]? VisualSnapshot);
+    string? Title, string? ReadableMarkdown, PageImageInput?[]? Images, string? HtmlSnapshot, byte[]? VisualSnapshot,
+    string?[]? Tags = null, string? Notes = null);
 
 /// <summary>One image occurrence on a webpage, with bytes required only for a new asset.</summary>
 public sealed record PageImageInput(string? Sha256, byte[]? Bytes, string? Role, string? SourceUrl);

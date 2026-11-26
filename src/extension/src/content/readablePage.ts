@@ -70,7 +70,7 @@ export function extractReadablePage(doc: Document): ReadablePage {
     return { title, canonicalHref, readableMarkdown: null }
   }
   sanitizeContentUrls(content)
-  const markdown = createMarkdownConverter().turndown(content).trim()
+  const markdown = createMarkdownConverter().turndown(content).replaceAll('\0', '').trim()
   return {
     title,
     canonicalHref,
@@ -78,9 +78,9 @@ export function extractReadablePage(doc: Document): ReadablePage {
   }
 }
 
-/** Reads the page's title, trimmed and cut to the length the backend accepts. */
+/** Reads the page's title, trimmed, without NUL, and cut to the length the backend accepts. */
 export function readPageTitle(doc: Document): string | null {
-  return doc.title.trim().slice(0, maxPageTitleChars) || null
+  return doc.title.replaceAll('\0', '').trim().slice(0, maxPageTitleChars) || null
 }
 
 /** Reads the page's canonical link, resolved against the document's base URL. */

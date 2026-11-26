@@ -7,6 +7,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Violet.Infrastructure.BlobStorage;
+using Violet.Infrastructure.Curation;
 using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Persistence;
@@ -56,9 +57,15 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
         CaptureInput.ValidateText(request.Title, "title", MaxTitleChars);
         CaptureInput.ValidateText(request.ReadableMarkdown, "readableMarkdown", MaxMarkdownChars);
         var images = CaptureInput.ParsePageImages(request.Images);
+        var tags = CaptureInput.ParseManualTags(request.Tags);
+        var notes = CaptureInput.NormalizeNotes(request.Notes);
         if (tier == StorageTier.Stream && (request.HtmlSnapshot is not null || request.VisualSnapshot is not null))
         {
             throw new CaptureRejectedException("Stream captures do not accept snapshots.");
+        }
+        if (tier == StorageTier.Stream && (tags.Length != 0 || notes is not null))
+        {
+            throw new CaptureRejectedException("Stream captures do not accept tags or notes.");
         }
 
         CaptureResult result;
@@ -127,6 +134,13 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
                 item.ReferrerUrl = request.ReferrerUrl ?? item.ReferrerUrl;
                 item.Title = request.Title ?? item.Title;
                 item.ReadableMarkdown = request.ReadableMarkdown ?? item.ReadableMarkdown;
+            }
+            item.Notes = notes ?? item.Notes;
+            foreach (var name in tags)
+            {
+                // Under the capture's item lock and transaction, so the tags commit with the capture. Other tags stay.
+                await TagNames.EnsureManualAssignmentAsync(db, item.Id, await TagNames.GetOrAddAsync(db, name, cancellationToken),
+                    cancellationToken);
             }
 
             if (html is not null && item.HtmlSnapshotBlob != html.Sha256)

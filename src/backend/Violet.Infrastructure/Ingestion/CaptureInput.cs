@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Violet.Infrastructure.BlobStorage;
+using Violet.Infrastructure.Curation;
 using Violet.Infrastructure.Persistence.Entities;
 
 namespace Violet.Infrastructure.Ingestion;
@@ -14,6 +15,8 @@ internal static class CaptureInput
     private const int MaxUrlChars = 4096;
     private const int MaxPageImages = 32;
     private const int MaxPreflightEntries = 64;
+    private const int MaxCaptureTags = 32;
+    private const int MaxNotesChars = 10_000;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>Checks a preflight batch before querying storage.</summary>
@@ -50,6 +53,37 @@ internal static class CaptureInput
         {
             throw new CaptureRejectedException($"{field} must contain at most {maxChars} characters and no NUL.");
         }
+    }
+
+    /// <summary>
+    /// Normalizes the manual tags sent with a capture by the rule curation uses, dropping repeats. Every entry must be a valid
+    /// name, so a capture never saves only some of the tags the owner typed.
+    /// </summary>
+    internal static string[] ParseManualTags(string?[]? tags)
+    {
+        if (tags is null)
+        {
+            return [];
+        }
+        if (tags.Length > MaxCaptureTags)
+        {
+            throw new CaptureRejectedException($"A capture accepts up to {MaxCaptureTags} tags.");
+        }
+        var names = new List<string>(tags.Length);
+        foreach (var tag in tags)
+        {
+            names.Add(CurationNames.Normalize(tag) ?? throw new CaptureRejectedException(
+                $"Each tag must be a non-blank name of at most {CurationNames.MaxChars} characters without NUL."));
+        }
+        return [.. names.Distinct(StringComparer.Ordinal)];
+    }
+
+    /// <summary>Trims capture notes, returning null for blank notes so they leave any saved notes unchanged.</summary>
+    internal static string? NormalizeNotes(string? notes)
+    {
+        var trimmed = notes?.Trim();
+        ValidateText(trimmed, "notes", MaxNotesChars);
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 
     /// <summary>Requires an explicit retention tier.</summary>

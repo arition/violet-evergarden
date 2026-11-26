@@ -6,27 +6,43 @@ export interface ImageRead {
   imageUrl: string | null
 }
 
+/** A resource read with the page's own access, kept as a Blob until its size has been checked. */
+export interface PageResource {
+  blob: Blob
+  /** The response's `Content-Type`, lowercased without parameters, or '' when it sent none. */
+  contentType: string
+  /** The resolved address, or null for `data:` and `blob:` resources. */
+  url: string | null
+}
+
+/** Limits for one page resource read. */
+export interface PageResourceLimits {
+  maxBytes: number
+  timeoutMs: number
+  signal: AbortSignal
+}
+
 /**
- * Reads the bytes of the image an `<img>` shows, the way the page itself could:
+ * Reads a resource the way the document at `documentUrl` itself could:
  *
- * - Same-origin images are fetched as the page, with its cookies and referrer, and must not
+ * - Same-origin resources are fetched as the page, with its cookies and referrer, and must not
  *   redirect to another origin (`mode: 'same-origin'`).
- * - Cross-origin images are fetched without credentials in CORS mode, so only servers that
- *   allow other sites to read them succeed. Hotlink-protected CDN images that send no CORS
- *   header are skipped; the extension does not bypass CORS or change the referrer.
- * - `data:` and `blob:` images are read locally.
+ * - Cross-origin resources are fetched without credentials in CORS mode, so only servers that
+ *   allow other sites to read them succeed. Hotlink-protected CDNs that send no CORS header
+ *   are skipped; the extension does not bypass CORS or change the referrer.
+ * - `data:` and `blob:` resources are read locally.
  *
- * `cache: 'force-cache'` lets the browser answer from the copy it already shows. Anything
- * larger than `maxPassiveImageBytes`, slower than `imageReadTimeoutMs` or not `2xx` gives null.
+ * `cache: 'force-cache'` lets the browser answer from the copy it already has. Anything larger
+ * than `maxBytes`, slower than `timeoutMs` or not `2xx` gives null.
  */
-export async function readImageBytes(
+export async function readPageResource(
   src: string,
-  pageUrl: string,
-  signal: AbortSignal,
-): Promise<ImageRead | null> {
+  documentUrl: string,
+  limits: PageResourceLimits,
+): Promise<PageResource | null> {
   let url: URL
   try {
-    url = new URL(src, pageUrl)
+    url = new URL(src, documentUrl)
   } catch {
     return null
   }
@@ -34,7 +50,7 @@ export async function readImageBytes(
   if (!isLocal && url.protocol !== 'http:' && url.protocol !== 'https:') {
     return null
   }
-  const isSameOrigin = url.origin === new URL(pageUrl).origin
+  const isSameOrigin = url.origin === new URL(documentUrl).origin
   const init: RequestInit = isLocal
     ? {}
     : isSameOrigin
@@ -43,18 +59,46 @@ export async function readImageBytes(
   try {
     const response = await pageFetch()(url.href, {
       ...init,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(imageReadTimeoutMs)]),
+      signal: AbortSignal.any([limits.signal, AbortSignal.timeout(limits.timeoutMs)]),
     })
     const declaredLength = Number(response.headers.get('Content-Length') ?? '0')
-    if (!response.ok || declaredLength > maxPassiveImageBytes) {
+    if (!response.ok || declaredLength > limits.maxBytes) {
       return null
     }
     // A Blob keeps the body in the browser's own storage until its size has been checked.
     const blob = await response.blob()
-    if (blob.size === 0 || blob.size > maxPassiveImageBytes) {
+    if (blob.size === 0 || blob.size > limits.maxBytes) {
       return null
     }
-    return { bytes: new Uint8Array(await blob.arrayBuffer()), imageUrl: isLocal ? null : url.href }
+    const contentType = (response.headers.get('Content-Type') ?? blob.type)
+      .split(';')[0]!
+      .trim()
+      .toLowerCase()
+    return { blob, contentType, url: isLocal ? null : url.href }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Reads the bytes of the image an `<img>` shows, with the page's own access as described in
+ * `readPageResource`, up to `maxPassiveImageBytes` and `imageReadTimeoutMs`.
+ */
+export async function readImageBytes(
+  src: string,
+  pageUrl: string,
+  signal: AbortSignal,
+): Promise<ImageRead | null> {
+  const resource = await readPageResource(src, pageUrl, {
+    maxBytes: maxPassiveImageBytes,
+    timeoutMs: imageReadTimeoutMs,
+    signal,
+  })
+  if (resource === null) {
+    return null
+  }
+  try {
+    return { bytes: new Uint8Array(await resource.blob.arrayBuffer()), imageUrl: resource.url }
   } catch {
     return null
   }

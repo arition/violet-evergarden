@@ -163,13 +163,8 @@ public sealed class CurationService(VioletDbContext db, EnrichmentQueue queue, L
         db.ItemTags.AnyAsync(row => row.ItemId == itemId && row.TagId == tagId && row.Source == TagSource.Manual, cancellationToken);
 
     /// <summary>Adds the manual assignment under the caller's item lock if it does not exist.</summary>
-    private async Task EnsureManualTagAsync(Guid itemId, Guid tagId, CancellationToken cancellationToken)
-    {
-        if (!await HasManualTagAsync(itemId, tagId, cancellationToken))
-        {
-            db.ItemTags.Add(new ItemTag { ItemId = itemId, TagId = tagId, Source = TagSource.Manual });
-        }
-    }
+    private Task EnsureManualTagAsync(Guid itemId, Guid tagId, CancellationToken cancellationToken) =>
+        TagNames.EnsureManualAssignmentAsync(db, itemId, tagId, cancellationToken);
 }
 
 /// <summary>Current retention and owner curation of one item.</summary>

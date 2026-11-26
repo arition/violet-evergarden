@@ -31,6 +31,10 @@ export interface WebpageCaptureRequest {
   htmlSnapshot?: string | null
   /** Base64 PNG or WebP screenshot. Only Vault saves may carry one. */
   visualSnapshot?: string | null
+  /** Manual tags the owner typed. Only Vault saves may carry them; none are removed. */
+  tags?: string[] | null
+  /** Notes the owner typed. Only Vault saves may carry them; they replace earlier notes. */
+  notes?: string | null
 }
 
 /** Body of `POST /api/ingest/image`. Send `sha256`, `bytes` (Base64) or both. */

@@ -78,5 +78,5 @@ export function useExtensionStatus(refreshIntervalMs = 5_000) {
   })
   onBeforeUnmount(() => clearInterval(timer))
 
-  return { status, message, isBusy, act }
+  return { status, message, isBusy, act, refresh }
 }

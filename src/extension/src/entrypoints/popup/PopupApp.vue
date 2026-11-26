@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { browser } from 'wxt/browser'
 import ActionButton from '@/components/ActionButton.vue'
+import VaultSavePanel from '@/components/VaultSavePanel.vue'
 import { useExtensionStatus } from '@/composables/useExtensionStatus'
 import { formatCaptureCount } from '@/lib/statusText'
 
-// Popup for the extension's toolbar button: connection state, queue size and a way to settings.
-const { status, message } = useExtensionStatus()
+// Popup for the extension's toolbar button: connection state, queue size, Save to Vault for the
+// current tab once paired, and a way to settings.
+const { status, message, refresh } = useExtensionStatus()
 
 function openSettings() {
   void browser.runtime.openOptionsPage()
@@ -49,8 +51,15 @@ function openSettings() {
       </template>
       <p v-else-if="message">{{ message }}</p>
     </div>
+    <VaultSavePanel
+      v-if="status?.connection"
+      :server-origin="status.connection.serverOrigin"
+      @saved="refresh"
+    />
     <div class="flex flex-wrap gap-2">
-      <ActionButton variant="primary" @click="openSettings">Open settings</ActionButton>
+      <ActionButton :variant="status?.connection ? 'secondary' : 'primary'" @click="openSettings">
+        Open settings
+      </ActionButton>
     </div>
   </main>
 </template>

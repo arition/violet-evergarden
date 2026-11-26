@@ -6,8 +6,12 @@ import { defineConfig } from 'wxt'
 //
 // Permissions: `storage` keeps the Device Token, `alarms` wakes the background to retry the
 // outbox and poll a pending pairing, and `scripting` injects the passive observer into a tab
-// after the privacy policy allowed it. No host is granted at install, and the manifest lists no
-// content scripts (the observer uses WXT's `registration: 'runtime'`). Settings asks, from a
+// after the privacy policy allowed it. `activeTab` gives the background temporary access to
+// the one tab where the owner opened the popup or used the context menu, which explicit Vault
+// saves need to read the page and take a screenshot, and `contextMenus` adds **Save Image to
+// Vault** (Firefox accepts it as an alias of `menus`). Neither shows an install warning in
+// Chromium. No host is granted at install, and the manifest lists no content scripts (the
+// observer and the Vault script use WXT's `registration: 'runtime'`). Settings asks, from a
 // click, for the one HTTPS server origin the owner enters, and separately for passive capture's
 // access to websites, both through the optional `http://*/*` and `https://*/*` patterns.
 // MV3 lists them under `optional_host_permissions`; MV2 has only `optional_permissions`.
@@ -24,7 +28,7 @@ export default defineConfig({
   manifest: ({ manifestVersion }) => ({
     name: 'Violet Evergarden',
     description: 'Save the webpages and images you browse to your self-hosted memory.',
-    permissions: ['storage', 'alarms', 'scripting'],
+    permissions: ['storage', 'alarms', 'scripting', 'activeTab', 'contextMenus'],
     ...(manifestVersion === 3
       ? { optional_host_permissions: ['http://*/*', 'https://*/*'] }
       : { optional_permissions: ['http://*/*', 'https://*/*'] }),
