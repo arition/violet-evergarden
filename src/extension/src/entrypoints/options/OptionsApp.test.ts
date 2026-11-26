@@ -255,3 +255,97 @@ describe('OptionsApp outbox', () => {
     )
   })
 })
+
+describe('OptionsApp passive capture', () => {
+  const article = { url: 'https://news.example.com/story', incognito: false }
+
+  /** Waits until the page has finished its last request and enabled its controls again. */
+  async function waitUntilIdle(settings: VueWrapper) {
+    await vi.waitFor(() =>
+      expect(findButton(settings, 'Add rule').attributes('disabled')).toBeUndefined(),
+    )
+  }
+
+  function submitRule(settings: VueWrapper) {
+    return settings.get('form[aria-labelledby="domain-rules-heading"]').trigger('submit')
+  }
+
+  it('pauses and resumes passive capture from the switch', async () => {
+    await harness.pair(service)
+    const settings = await mountSettings()
+    const pause = settings.get('[role="switch"]')
+    expect(pause.element.closest('label')?.textContent).toContain(
+      'Pause passive capture everywhere',
+    )
+    expect((pause.element as HTMLInputElement).checked).toBe(false)
+
+    await pause.setValue(true)
+    await vi.waitFor(async () =>
+      expect(await service.passiveCaptureFor(article)).toEqual({
+        capture: 'none',
+        reason: 'paused',
+      }),
+    )
+
+    await waitUntilIdle(settings)
+    expect((pause.element as HTMLInputElement).checked).toBe(true)
+    await pause.setValue(false)
+    await vi.waitFor(async () =>
+      expect((await service.passiveCaptureFor(article)).capture).toBe('pages-and-images'),
+    )
+  })
+
+  it('lists the built-in exclusions and says they are not exhaustive', async () => {
+    const settings = await mountSettings()
+
+    expect(settings.text()).toContain('Private and incognito windows')
+    expect(settings.text()).toContain('Banks and payment services')
+    expect(settings.text()).toContain('can miss a site')
+    expect(settings.text()).toContain('Passive capture starts once this browser is paired.')
+  })
+
+  it('adds a Pages Only rule, changes it and removes it', async () => {
+    await harness.pair(service)
+    const settings = await mountSettings()
+    expect(settings.text()).toContain('No domain rules yet.')
+
+    await settings.get('#rule-domain').setValue('https://News.Example.com/today')
+    await settings.get('#rule-mode').setValue('pages-only')
+    await submitRule(settings)
+
+    await vi.waitFor(() =>
+      expect(settings.find('[aria-label="Rule for news.example.com"]').exists()).toBe(true),
+    )
+    await waitUntilIdle(settings)
+    const ruleSelect = settings.get('[aria-label="Rule for news.example.com"]')
+    expect((ruleSelect.element as HTMLSelectElement).value).toBe('pages-only')
+    expect((settings.get('#rule-domain').element as HTMLInputElement).value).toBe('')
+    expect((await service.passiveCaptureFor(article)).capture).toBe('pages')
+
+    await ruleSelect.setValue('block')
+    await vi.waitFor(async () =>
+      expect(await service.passiveCaptureFor(article)).toEqual({
+        capture: 'none',
+        reason: 'blocked-domain',
+      }),
+    )
+    await waitUntilIdle(settings)
+
+    await findButton(settings, 'Remove').trigger('click')
+    await vi.waitFor(() => expect(settings.text()).toContain('No domain rules yet.'))
+    expect(document.activeElement?.id).toBe('rule-domain')
+    expect((await service.passiveCaptureFor(article)).capture).toBe('pages-and-images')
+  })
+
+  it('explains a domain it cannot read without saving a rule', async () => {
+    const settings = await mountSettings()
+
+    await settings.get('#rule-domain').setValue('not a domain')
+    await submitRule(settings)
+
+    expect(settings.text()).toContain('Enter a domain such as example.com, or an IP address.')
+    expect(settings.get('#rule-domain').attributes('aria-invalid')).toBe('true')
+    expect(document.activeElement?.id).toBe('rule-domain')
+    expect((await service.status()).passiveCapture.rules).toEqual([])
+  })
+})

@@ -14,7 +14,7 @@ pnpm test           # Vitest unit and component tests
 
 The tests use WXT's in-memory browser APIs, `fake-indexeddb`, and a stubbed `fetch` that plays the backend's pairing and capture routes with synthetic fixtures. They never reach a network.
 
-This version pairs with the server, stores the Device Token and keeps an offline outbox. It does not capture pages or images yet; later capture code hands its payloads to the outbox.
+This version pairs with the server, stores the Device Token, keeps an offline outbox and stores the passive capture privacy settings. It does not capture pages or images yet; later capture code asks the privacy policy first and hands its payloads to the outbox.
 
 ## Permissions
 
@@ -33,6 +33,36 @@ A token created in Violet's settings can be pasted instead, with a **Show** / **
 The Device Token is saved in `browser.storage.local` (10 MB quota in Chromium, or Firefox's IndexedDB origin quota without `unlimitedStorage`). Only the background reads it; settings and the popup get redacted status through runtime messages, and the background answers only messages from the extension's own pages. By default, browsers expose `storage.local` to every extension context, including content scripts (`storage.session` is restricted to trusted extension contexts by default and holds up to 10 MB in memory). At startup the background calls `storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })` where supported (Chrome and Edge 140+); Firefox does not implement `setAccessLevel` (Bugzilla 1724754), so future content scripts in Firefox can still reach `storage.local` if compromised and must run minimal, isolated code without reading `storage.local`. This build registers no content scripts.
 
 Device requests omit cookies and the referrer, skip the HTTP cache and are not redirected: the background treats a redirect as a failure. The extension sends no telemetry.
+
+## Passive capture privacy
+
+Mode 1 passive capture is on by default once the browser is paired, and off before that. Settings has a **Pause passive capture everywhere** switch and a list of per-domain rules. The popup shows whether passive capture is on or paused.
+
+Before passive capture looks at a tab, the background runs these checks in order. The first one that applies decides:
+
+1. The browser is not paired: off.
+2. The tab is in a private or incognito window: off. The background reads `incognito` from the browser's own `tabs.Tab` record, never from a page, and a tab without an explicit `incognito: false` counts as private.
+3. The tab has no URL, or a URL other than `http:` or `https:`: off.
+4. The owner paused capture: off.
+5. A built-in exclusion matches: off. Owner rules cannot turn these off.
+6. A `Block Domain` rule matches the host or any parent domain: off.
+7. The most specific matching rule: `Pages Only` allows readable pages without viewport images, and `Always Stream` allows both. With no rule, pages and images are both allowed.
+
+| Built-in exclusion | What it matches                                                                                                                                                                                                                                                                                                                         |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local network      | `localhost`, single-label names such as `nas`, names under `.localhost`, `.local`, `.lan`, `.home.arpa`, `.internal` and `.localdomain`, IPv4 0/8, 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16 and 100.64/10 (Tailscale), IPv6 `::`, `::1`, fc00::/7, fe80::/10 and fec0::/10, and IPv6 forms that embed one of those IPv4 addresses |
+| Violet server      | The paired server's host, on any port                                                                                                                                                                                                                                                                                                   |
+| Sign-in            | A user name or password in the URL, hosts starting with labels such as `login.`, `accounts.` or `secure.`, identity providers such as Okta and Auth0, and path segments such as `/login`, `/sign_in`, `/oauth2` or `/wp-login.php`                                                                                                      |
+| Webmail            | Hosts starting with `mail.`, `webmail.` or `outlook.`, providers such as Fastmail, Proton and iCloud, and path segments `/mail`, `/webmail`, `/owa` and `/roundcube`                                                                                                                                                                    |
+| Banking            | Any host label containing `bank`, a short list of banks and payment services such as PayPal and Chase, and path segments containing `banking`                                                                                                                                                                                           |
+
+The sign-in, webmail and banking checks are heuristics that catch common addresses; the pause switch and `Block Domain` rules cover other sites. Path segments are compared after percent-decoding (up to three rounds), lowercasing, and dropping `;` parameters and file extensions; hash routes such as `#/login` count too. Query strings are not checked.
+
+Rules are matched on the host as the browser's URL parser writes it: lowercase, international names in punycode (`xn--`), IPv4 shorthand such as `0x7f.1` rewritten as `127.0.0.1`, and trailing dots removed. A rule for `example.com` covers `example.com` and its subdomains, but not `badexample.com` or `example.com.attacker.test`. A rule for an IP address matches only that address. When a domain is added, a leading `*.`, any scheme, port and path are dropped, `www.` is kept as typed, and single-label names such as `com` are refused. There is one rule per domain and at most 500 rules.
+
+The settings live in `browser.storage.local` under `violet:passiveCapture`, and only the background reads or writes them. They hold the pause switch and the rules, with no record of visited pages, and checking a tab makes no network request. If the stored record is malformed, passive capture is paused and only the valid rules are kept; if storage cannot be read, the tab is skipped. These settings apply to passive `Stream` capture only. Explicit `Vault` saves follow their own rules.
+
+This build has no content scripts and asks for no extra permissions, so nothing calls the policy yet.
 
 ## Offline outbox
 

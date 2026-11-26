@@ -7,6 +7,14 @@ import type {
 } from '@/lib/backgroundMessages'
 import type { QueuedCapture } from '@/lib/captureContract'
 import type { ExtensionStatus } from '@/lib/extensionStatus'
+import {
+  evaluatePassiveCapture,
+  maxDomainRules,
+  parseRuleDomain,
+  withDomainRule,
+  withoutDomainRule,
+} from '@/lib/passiveCapturePolicy'
+import type { PassiveCaptureDecision, PassiveCaptureSettings } from '@/lib/passiveCapturePolicy'
 import { parseServerOrigin } from '@/lib/serverOrigin'
 import type { ServerOrigin } from '@/lib/serverOrigin'
 import type { CaptureOutbox, EnqueueResult, OutboxBinding } from './captureOutbox'
@@ -32,6 +40,11 @@ import {
   loadDeliveryStatus,
   outboxRetryAlarm,
 } from './outboxCourier'
+import {
+  buildPassiveTabContext,
+  loadPassiveCaptureSettings,
+  savePassiveCaptureSettings,
+} from './passiveCaptureSettings'
 
 /** Dependencies of the background service. Tests pass an in-memory outbox and a fixed clock. */
 export interface BackgroundServiceOptions {
@@ -55,6 +68,7 @@ export class BackgroundService {
   private readonly courier: OutboxCourier
   private readonly now: () => number
   private readonly createPairingId: () => string
+  private passiveSettingsQueue: Promise<void> = Promise.resolve()
 
   constructor(options: BackgroundServiceOptions) {
     this.outbox = options.outbox
@@ -92,6 +106,27 @@ export class BackgroundService {
     return this.courier.deliver({ force: true })
   }
 
+  /**
+   * Decides what Mode 1 passive capture may do in a tab, from the browser's own tab record,
+   * the current pairing and the owner's settings. Any failure to read them turns capture off.
+   */
+  async passiveCaptureFor(
+    tab: Pick<Browser.tabs.Tab, 'url' | 'incognito'>,
+  ): Promise<PassiveCaptureDecision> {
+    try {
+      const [connection, settings] = await Promise.all([
+        loadConnection(),
+        loadPassiveCaptureSettings(),
+      ])
+      return evaluatePassiveCapture(buildPassiveTabContext(tab), {
+        pairedServerOrigin: connection?.serverOrigin ?? null,
+        settings,
+      })
+    } catch {
+      return { capture: 'none', reason: 'settings-unavailable' }
+    }
+  }
+
   /** Handles the outbox retry and pairing poll alarms. */
   async handleAlarm(name: string) {
     if (name === outboxRetryAlarm) {
@@ -104,12 +139,20 @@ export class BackgroundService {
   /** Builds the redacted status shown by settings and the popup. */
   async status(): Promise<ExtensionStatus> {
     const connection = await loadConnection()
+    const [issue, pairing, outbox, delivery, passiveCapture] = await Promise.all([
+      loadConnectionIssue(),
+      loadPairingView(),
+      this.outbox.summarize(connection === null ? null : bindingOf(connection)),
+      loadDeliveryStatus(),
+      loadPassiveCaptureSettings(),
+    ])
     return {
       connection: connection === null ? null : viewConnection(connection),
-      issue: await loadConnectionIssue(),
-      pairing: await loadPairingView(),
-      outbox: await this.outbox.summarize(connection === null ? null : bindingOf(connection)),
-      delivery: await loadDeliveryStatus(),
+      issue,
+      pairing,
+      outbox,
+      delivery,
+      passiveCapture,
     }
   }
 
@@ -209,7 +252,51 @@ export class BackgroundService {
         await this.outbox.discardQuarantined(bindingOf(connection))
         return succeeded
       }
+      case 'passive/set-paused':
+        return this.updatePassiveSettings((settings) => ({
+          ok: true,
+          settings: { ...settings, paused: request.paused },
+        }))
+      case 'passive/set-rule': {
+        const domain = parseRuleDomain(request.domain)
+        if (domain === null) {
+          return { problem: 'invalid-domain', retryAfterSeconds: null }
+        }
+        return this.updatePassiveSettings((settings) => {
+          const isNewRule = !settings.rules.some((rule) => rule.domain === domain)
+          if (isNewRule && settings.rules.length >= maxDomainRules) {
+            return { ok: false, problem: 'too-many-rules' }
+          }
+          return { ok: true, settings: withDomainRule(settings, { domain, mode: request.mode }) }
+        })
+      }
+      case 'passive/remove-rule':
+        return this.updatePassiveSettings((settings) => ({
+          ok: true,
+          settings: withoutDomainRule(settings, request.domain),
+        }))
     }
+  }
+
+  /** Serializes passive capture setting writes so concurrent requests cannot overwrite each other. */
+  private updatePassiveSettings(
+    change: (
+      settings: PassiveCaptureSettings,
+    ) => { ok: true; settings: PassiveCaptureSettings } | { ok: false; problem: BackgroundProblem },
+  ): Promise<RequestOutcome> {
+    const run = this.passiveSettingsQueue.then(async (): Promise<RequestOutcome> => {
+      const next = change(await loadPassiveCaptureSettings())
+      if (!next.ok) {
+        return { problem: next.problem, retryAfterSeconds: null }
+      }
+      await savePassiveCaptureSettings(next.settings)
+      return succeeded
+    })
+    this.passiveSettingsQueue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 
   /** Checks a pending pairing once and finishes the connection when it was approved. */

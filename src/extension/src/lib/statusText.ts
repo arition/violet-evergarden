@@ -1,5 +1,6 @@
 import type { BackgroundProblem } from './backgroundMessages'
 import type { DeliveryStatus, QuarantineReason } from './extensionStatus'
+import { maxDomainRules } from './passiveCapturePolicy'
 
 /** Explains why a settings action failed, in words the owner can act on. */
 export function describeProblem(
@@ -33,6 +34,10 @@ export function describeProblem(
       return 'The pairing request expired or was already used. Start pairing again.'
     case 'not-connected':
       return 'Connect to a server first.'
+    case 'invalid-domain':
+      return 'Enter a domain such as example.com, or an IP address.'
+    case 'too-many-rules':
+      return `You can keep up to ${maxDomainRules} domain rules. Remove one to add another.`
   }
 }
 

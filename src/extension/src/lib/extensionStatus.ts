@@ -1,6 +1,9 @@
+import type { PassiveCaptureSettings } from './passiveCapturePolicy'
+
 /**
- * What the background shares with extension pages about the connection and the outbox.
- * Nothing here carries a Device Token, a pairing proof, a captured payload or server error text.
+ * What the background shares with extension pages about the connection, the outbox and
+ * passive capture settings. Nothing here carries a Device Token, a pairing proof, a captured
+ * payload or server error text.
  */
 
 /** Size limits for the IndexedDB outbox. */
@@ -83,4 +86,6 @@ export interface ExtensionStatus {
   pairing: PairingView | null
   outbox: OutboxSummary
   delivery: DeliveryStatus | null
+  /** The owner's pause switch and domain rules for passive capture. */
+  passiveCapture: PassiveCaptureSettings
 }

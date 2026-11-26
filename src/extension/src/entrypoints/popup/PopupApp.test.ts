@@ -51,3 +51,17 @@ describe('PopupApp', () => {
     wrapper.unmount()
   })
 })
+
+describe('PopupApp passive capture', () => {
+  it('says whether passive capture is on or paused', async () => {
+    await harness.pair(service)
+    const wrapper = mount(PopupApp)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Passive capture on'))
+    wrapper.unmount()
+
+    await service.handleRequest({ type: 'passive/set-paused', paused: true })
+    const paused = mount(PopupApp)
+    await vi.waitFor(() => expect(paused.text()).toContain('Passive capture paused'))
+    paused.unmount()
+  })
+})

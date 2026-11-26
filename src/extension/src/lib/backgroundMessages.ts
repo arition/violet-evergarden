@@ -1,5 +1,7 @@
 import { browser } from 'wxt/browser'
 import type { ExtensionStatus } from './extensionStatus'
+import { domainRuleModes } from './passiveCapturePolicy'
+import type { DomainRuleMode } from './passiveCapturePolicy'
 
 /**
  * Requests that extension pages send to the background. The background owns the Device Token,
@@ -17,11 +19,15 @@ export type BackgroundRequest =
   | { type: 'outbox/adopt-held'; serverOrigin: string }
   | { type: 'outbox/discard-held'; serverOrigin: string }
   | { type: 'outbox/discard-quarantined' }
+  | { type: 'passive/set-paused'; paused: boolean }
+  | { type: 'passive/set-rule'; domain: string; mode: DomainRuleMode }
+  | { type: 'passive/remove-rule'; domain: string }
 
 /**
  * Why a request did not do what was asked. Pairing problems come from the server's answer;
- * `invalid-server`, `invalid-name` and `invalid-token` come from checking the owner's input, and
- * `permission-missing` means the browser has not granted access to the server origin.
+ * `invalid-server`, `invalid-name`, `invalid-token` and `invalid-domain` come from checking the
+ * owner's input, `too-many-rules` means the domain rule list is full, and `permission-missing`
+ * means the browser has not granted access to the server origin.
  */
 export type BackgroundProblem =
   | 'invalid-server'
@@ -36,6 +42,8 @@ export type BackgroundProblem =
   | 'token-rejected'
   | 'expired'
   | 'not-connected'
+  | 'invalid-domain'
+  | 'too-many-rules'
 
 /** The background's answer: fresh status plus the problem, if the request failed. */
 export interface BackgroundReply {
@@ -57,6 +65,9 @@ const requestTypes = new Set<BackgroundRequest['type']>([
   'outbox/adopt-held',
   'outbox/discard-held',
   'outbox/discard-quarantined',
+  'passive/set-paused',
+  'passive/set-rule',
+  'passive/remove-rule',
 ])
 
 /** Checks the shape of a runtime message before the background acts on it. */
@@ -80,6 +91,14 @@ export function isBackgroundRequest(message: unknown): message is BackgroundRequ
     case 'outbox/adopt-held':
     case 'outbox/discard-held':
       return typeof record.serverOrigin === 'string'
+    case 'passive/set-paused':
+      return typeof record.paused === 'boolean'
+    case 'passive/set-rule':
+      return (
+        typeof record.domain === 'string' && domainRuleModes.includes(record.mode as DomainRuleMode)
+      )
+    case 'passive/remove-rule':
+      return typeof record.domain === 'string'
     default:
       return true
   }

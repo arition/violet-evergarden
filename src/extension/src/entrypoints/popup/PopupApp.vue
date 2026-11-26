@@ -34,6 +34,9 @@ function openSettings() {
           The server no longer accepts this browser. Pair again in settings.
         </p>
         <p v-else>Not connected to a server</p>
+        <p v-if="status.connection">
+          {{ status.passiveCapture.paused ? 'Passive capture paused' : 'Passive capture on' }}
+        </p>
         <p v-if="status.outbox.pending > 0" class="tabular-nums">
           {{ formatCaptureCount(status.outbox.pending) }} waiting to send
         </p>
