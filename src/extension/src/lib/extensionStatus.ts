@@ -88,4 +88,9 @@ export interface ExtensionStatus {
   delivery: DeliveryStatus | null
   /** The owner's pause switch and domain rules for passive capture. */
   passiveCapture: PassiveCaptureSettings
+  /**
+   * Whether the browser grants the optional access to websites that passive capture needs. It
+   * is the browser's grant, separate from the owner's pause switch.
+   */
+  websiteAccess: boolean
 }

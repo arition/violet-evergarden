@@ -21,21 +21,37 @@ export class BackgroundHarness {
   readonly otherServer = new FakeVioletServer(otherServerOrigin)
   /** Host permission patterns the browser currently grants. */
   readonly grantedOrigins = new Set<string>()
+  /**
+   * Synthetic web resources that pages fetch, by URL. Each answer receives the fetch options,
+   * so tests can check how an image was requested. A missing URL fails like a network error.
+   */
+  readonly webResources = new Map<string, (init: RequestInit) => Response>()
+  /** Fetch options of every request made to `webResources`, in order. */
+  readonly webRequests: Array<{ url: string; init: RequestInit }> = []
   /** Milliseconds since the epoch, as seen by the background. */
   now = Date.UTC(2026, 0, 1)
   private readonly factory = new IDBFactory()
   private pairingCount = 0
+  private sessionCount = 0
 
   constructor() {
-    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init = {}) => {
       const target = new URL(input instanceof Request ? input.url : input.toString())
+      if (target.origin !== serverOrigin && target.origin !== otherServerOrigin) {
+        this.webRequests.push({ url: target.href, init })
+        const answer = this.webResources.get(target.href)
+        if (answer === undefined) {
+          throw new TypeError('Failed to fetch')
+        }
+        return answer(init)
+      }
       return (target.origin === otherServerOrigin ? this.otherServer : this.server).fetch(
         input,
         init,
       )
     })
     vi.spyOn(fakeBrowser.permissions, 'contains').mockImplementation((async ({ origins = [] }) =>
-      origins.every((pattern) => this.grantedOrigins.has(pattern))) as never)
+      origins.every((pattern) => this.isGranted(pattern))) as never)
     vi.spyOn(fakeBrowser.permissions, 'request').mockImplementation((async ({ origins = [] }) => {
       origins.forEach((pattern) => this.grantedOrigins.add(pattern))
       return true
@@ -46,6 +62,18 @@ export class BackgroundHarness {
     }) as never)
   }
 
+  /** Grants the optional access to every `http:` and `https:` site that passive capture needs. */
+  grantWebsiteAccess() {
+    this.grantedOrigins.add('http://*/*')
+    this.grantedOrigins.add('https://*/*')
+  }
+
+  /** Whether a pattern is granted directly or covered by a granted all-sites pattern for its scheme. */
+  private isGranted(pattern: string): boolean {
+    const scheme = pattern.split('://')[0]
+    return this.grantedOrigins.has(pattern) || this.grantedOrigins.has(`${scheme}://*/*`)
+  }
+
   /** Starts the background as a browser would, over whatever the outbox database already holds. */
   async start() {
     const outbox = await CaptureOutbox.open(this.factory)
@@ -54,6 +82,7 @@ export class BackgroundHarness {
       now: () => this.now,
       random: () => 1,
       createPairingId: () => `pairing-${++this.pairingCount}`,
+      createPassiveSessionId: () => `session-${++this.sessionCount}`,
     })
     return { service, outbox }
   }

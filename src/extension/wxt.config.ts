@@ -5,10 +5,12 @@ import { defineConfig } from 'wxt'
 // outputs WXT's Firefox default (MV2).
 //
 // Permissions: `storage` keeps the Device Token, `alarms` wakes the background to retry the
-// outbox and poll a pending pairing. No host is granted at install. Settings asks for the one
-// HTTPS server origin the owner enters, from a click, through the optional `https://*/*` grant.
-// MV3 lists it under `optional_host_permissions`; MV2 has only `optional_permissions`. Capture
-// permissions and content scripts stay omitted until the capture tasks need them.
+// outbox and poll a pending pairing, and `scripting` injects the passive observer into a tab
+// after the privacy policy allowed it. No host is granted at install, and the manifest lists no
+// content scripts (the observer uses WXT's `registration: 'runtime'`). Settings asks, from a
+// click, for the one HTTPS server origin the owner enters, and separately for passive capture's
+// access to websites, both through the optional `http://*/*` and `https://*/*` patterns.
+// MV3 lists them under `optional_host_permissions`; MV2 has only `optional_permissions`.
 //
 // `wxt build -b firefox` prints two warnings when `browser_specific_settings.gecko` omits `id`
 // and `data_collection_permissions`:
@@ -22,10 +24,10 @@ export default defineConfig({
   manifest: ({ manifestVersion }) => ({
     name: 'Violet Evergarden',
     description: 'Save the webpages and images you browse to your self-hosted memory.',
-    permissions: ['storage', 'alarms'],
+    permissions: ['storage', 'alarms', 'scripting'],
     ...(manifestVersion === 3
-      ? { optional_host_permissions: ['https://*/*'] }
-      : { optional_permissions: ['https://*/*'] }),
+      ? { optional_host_permissions: ['http://*/*', 'https://*/*'] }
+      : { optional_permissions: ['http://*/*', 'https://*/*'] }),
   }),
   vite: () => ({
     plugins: [tailwindcss()],

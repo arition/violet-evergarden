@@ -295,6 +295,40 @@ describe('OptionsApp passive capture', () => {
     )
   })
 
+  it('asks the browser for website access from a click and gives it back', async () => {
+    await harness.pair(service)
+    const settings = await mountSettings()
+    expect(settings.text()).toContain('Passive capture needs your browser’s permission')
+
+    await findButton(settings, 'Allow access to websites').trigger('click')
+    await vi.waitFor(() => expect(settings.text()).toContain('Remove website access'))
+    expect(fakeBrowser.permissions.request).toHaveBeenCalledWith({
+      origins: ['http://*/*', 'https://*/*'],
+    })
+    expect((await service.status()).websiteAccess).toBe(true)
+    // The pause switch is separate from the browser grant.
+    expect((settings.get('[role="switch"]').element as HTMLInputElement).checked).toBe(false)
+
+    await findButton(settings, 'Remove website access').trigger('click')
+    await vi.waitFor(() => expect(settings.text()).toContain('Allow access to websites'))
+    expect((await service.status()).websiteAccess).toBe(false)
+    // The single server origin stays granted, so queued captures can still be sent.
+    expect(harness.grantedOrigins.has(`${serverOrigin}/*`)).toBe(true)
+  })
+
+  it('explains when the browser refuses website access', async () => {
+    vi.mocked(fakeBrowser.permissions.request).mockResolvedValue(false as never)
+    const settings = await mountSettings()
+
+    await findButton(settings, 'Allow access to websites').trigger('click')
+
+    await vi.waitFor(() =>
+      expect(settings.get('[role="alert"]').text()).toContain(
+        'The browser didn’t allow access to websites',
+      ),
+    )
+  })
+
   it('lists the built-in exclusions and says they are not exhaustive', async () => {
     const settings = await mountSettings()
 

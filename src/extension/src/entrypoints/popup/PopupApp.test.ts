@@ -53,8 +53,15 @@ describe('PopupApp', () => {
 })
 
 describe('PopupApp passive capture', () => {
-  it('says whether passive capture is on or paused', async () => {
+  it('says whether passive capture is on, waiting for website access or paused', async () => {
     await harness.pair(service)
+    const withoutAccess = mount(PopupApp)
+    await vi.waitFor(() =>
+      expect(withoutAccess.text()).toContain('Passive capture needs website access in settings'),
+    )
+    withoutAccess.unmount()
+
+    harness.grantWebsiteAccess()
     const wrapper = mount(PopupApp)
     await vi.waitFor(() => expect(wrapper.text()).toContain('Passive capture on'))
     wrapper.unmount()

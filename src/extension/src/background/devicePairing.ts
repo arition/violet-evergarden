@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser'
+import { preflightRoute } from '@/lib/captureContract'
 import type { PairingView } from '@/lib/extensionStatus'
 import type { ServerOrigin } from '@/lib/serverOrigin'
 import { isDeviceToken, readDeviceName } from '@/lib/pairingInput'
@@ -154,7 +155,7 @@ export async function saveManualToken(
   if (!isDeviceToken(trimmedToken)) {
     return { ok: false, problem: 'invalid-token', retryAfterSeconds: null }
   }
-  const result = await postToServer(server.origin, '/api/ingest/preflight', {
+  const result = await postToServer(server.origin, preflightRoute, {
     body: '{}',
     token: trimmedToken,
     timeoutMs: pairingTimeoutMs,

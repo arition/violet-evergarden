@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
+import { browser } from 'wxt/browser'
 import ActionButton from '@/components/ActionButton.vue'
 import type { BackgroundAction } from '@/composables/useExtensionStatus'
 import type { ExtensionStatus } from '@/lib/extensionStatus'
 import { domainRuleModes, parseRuleDomain } from '@/lib/passiveCapturePolicy'
 import type { DomainRuleMode } from '@/lib/passiveCapturePolicy'
 import { describeProblem } from '@/lib/statusText'
+import { websiteAccessOrigins } from '@/lib/websiteAccess'
 
 /**
- * Settings for Mode 1 passive capture: the global pause, the built-in exclusions and the
- * owner's per-domain rules. Changes go to the background, which stores them.
+ * Settings for Mode 1 passive capture: the browser's website access grant, the global pause,
+ * the built-in exclusions and the owner's per-domain rules. Rule and pause changes go to the
+ * background, which stores them; the website grant is asked for and removed here, from a click.
  */
 const props = defineProps<{
   status: ExtensionStatus
@@ -28,6 +31,36 @@ const newDomain = shallowRef('')
 const newMode = shallowRef<DomainRuleMode>('block')
 const domainError = shallowRef('')
 const domainInput = useTemplateRef<HTMLInputElement>('domainInput')
+const accessError = shallowRef('')
+
+/**
+ * Asks the browser for access to websites. The request comes before any other `await`, because
+ * Firefox only shows the prompt while the click is still being handled.
+ */
+async function allowWebsiteAccess() {
+  accessError.value = ''
+  let granted = false
+  try {
+    granted = await browser.permissions.request({ origins: websiteAccessOrigins })
+  } catch {
+    granted = false
+  }
+  if (!granted) {
+    accessError.value = 'The browser didn’t allow access to websites, so passive capture stays off.'
+  }
+  await props.act({ type: 'status' })
+}
+
+/** Gives the website grant back to the browser. Passive capture stops in every tab. */
+async function removeWebsiteAccess() {
+  accessError.value = ''
+  try {
+    await browser.permissions.remove({ origins: websiteAccessOrigins })
+  } catch {
+    accessError.value = 'The browser didn’t remove access to websites. Try again.'
+  }
+  await props.act({ type: 'status' })
+}
 
 /** Pauses or resumes capture, putting the switch back if the background did not answer. */
 async function setPaused(event: Event) {
@@ -71,12 +104,42 @@ async function removeRule(domain: string) {
   <section aria-labelledby="passive-heading" class="flex flex-col gap-4">
     <h2 id="passive-heading" class="text-base font-semibold">Passive capture</h2>
     <p class="text-sm text-pretty text-neutral-600 dark:text-neutral-400">
-      While this browser is paired, Violet saves pages you read and large images you look at to
-      Stream, where they expire unless you keep them.
+      While this browser is paired, Violet saves pages you read for 10 seconds and large images you
+      look at to Stream, where they expire unless you keep them.
     </p>
     <p v-if="!status.connection" class="text-sm text-pretty">
       Passive capture starts once this browser is paired.
     </p>
+
+    <div class="flex flex-col gap-2">
+      <h3 id="website-access-heading" class="text-sm font-semibold">Website access</h3>
+      <p class="text-sm text-pretty text-neutral-600 dark:text-neutral-400">
+        <template v-if="status.websiteAccess">
+          Your browser lets Violet read the websites you visit. Violet opens a page only after the
+          checks on this page allow it, and sends what it saves only to your Violet server.
+        </template>
+        <template v-else>
+          Passive capture needs your browser’s permission to read the websites you visit. Until you
+          allow it, nothing is captured passively, whatever the switch below says.
+        </template>
+      </p>
+      <div class="flex flex-wrap gap-2">
+        <ActionButton
+          v-if="!status.websiteAccess"
+          variant="primary"
+          :disabled="isBusy"
+          @click="allowWebsiteAccess"
+        >
+          Allow access to websites
+        </ActionButton>
+        <ActionButton v-else :disabled="isBusy" @click="removeWebsiteAccess">
+          Remove website access
+        </ActionButton>
+      </div>
+      <p v-if="accessError" role="alert" class="text-sm text-red-700 dark:text-red-400">
+        {{ accessError }}
+      </p>
+    </div>
 
     <label for="passive-paused" class="flex min-h-9 items-center gap-3 text-sm font-medium">
       <input

@@ -35,7 +35,13 @@ function openSettings() {
         </p>
         <p v-else>Not connected to a server</p>
         <p v-if="status.connection">
-          {{ status.passiveCapture.paused ? 'Passive capture paused' : 'Passive capture on' }}
+          {{
+            status.passiveCapture.paused
+              ? 'Passive capture paused'
+              : status.websiteAccess
+                ? 'Passive capture on'
+                : 'Passive capture needs website access in settings'
+          }}
         </p>
         <p v-if="status.outbox.pending > 0" class="tabular-nums">
           {{ formatCaptureCount(status.outbox.pending) }} waiting to send

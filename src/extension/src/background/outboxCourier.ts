@@ -1,10 +1,12 @@
 import { browser } from 'wxt/browser'
-import { captureRoutes } from '@/lib/captureContract'
+import { captureRoutes, preflightRoute } from '@/lib/captureContract'
+import type { ImageCaptureRequest, PreflightRequest, PreflightResult } from '@/lib/captureContract'
 import { deliveryProblems } from '@/lib/extensionStatus'
 import type { DeliveryProblem, DeliveryStatus, QuarantineReason } from '@/lib/extensionStatus'
 import { parseServerOrigin } from '@/lib/serverOrigin'
-import type { CaptureOutbox } from './captureOutbox'
+import type { CaptureOutbox, OutboxDelivery } from './captureOutbox'
 import { loadConnection, rejectConnection } from './deviceConnection'
+import type { DeviceConnection } from './deviceConnection'
 import { postToServer } from './serverApi'
 import type { ServerResult } from './serverApi'
 
@@ -13,6 +15,7 @@ export const outboxRetryAlarm = 'violet-outbox-retry'
 
 const deliveryStatusKey = 'violet:outboxDelivery'
 const captureTimeoutMs = 30_000
+const preflightTimeoutMs = 10_000
 /** Chrome does not fire alarms sooner than 30 seconds after they are set. */
 const minRetryDelayMs = 30_000
 const maxRetryDelayMs = 30 * 60_000
@@ -141,11 +144,7 @@ export class OutboxCourier {
         await clearDeliveryStatus()
         return
       }
-      const result = await postToServer(connection.serverOrigin, captureRoutes[delivery.kind], {
-        body: delivery.body,
-        token: connection.token,
-        timeoutMs: captureTimeoutMs,
-      })
+      const result = await sendCapture(connection, delivery)
       const outcome = classifyAttempt(result)
       switch (outcome.kind) {
         case 'delivered':
@@ -186,6 +185,67 @@ export class OutboxCourier {
       await browser.alarms.create(outboxRetryAlarm, { when: nextAttemptAt })
     }
   }
+}
+
+/**
+ * Uploads one capture. An image capture that carries bytes is first checked with
+ * `/api/ingest/preflight`: when the server already stores that SHA-256, only the reference is
+ * sent. The bytes stay in the outbox until the server accepts the capture, so if preflight fails
+ * or the stored image disappears before the upload (`409`), the full capture is sent instead.
+ */
+async function sendCapture(
+  connection: DeviceConnection,
+  delivery: OutboxDelivery,
+): Promise<ServerResult<unknown>> {
+  const post = (body: string) =>
+    postToServer(connection.serverOrigin, captureRoutes[delivery.kind], {
+      body,
+      token: connection.token,
+      timeoutMs: captureTimeoutMs,
+    })
+  const referenceBody =
+    delivery.kind === 'image' ? await buildStoredImageReference(connection, delivery.body) : null
+  if (referenceBody !== null) {
+    const result = await post(referenceBody)
+    if (result.kind !== 'response' || result.status !== 409) {
+      return result
+    }
+  }
+  return post(delivery.body)
+}
+
+/**
+ * Returns the image capture body without its bytes when preflight reports that the server
+ * already stores an image with the same SHA-256, or null when the bytes should be sent.
+ * Preflight is advisory: any failure or unexpected answer means the bytes are sent.
+ */
+async function buildStoredImageReference(
+  connection: DeviceConnection,
+  body: string,
+): Promise<string | null> {
+  let request: ImageCaptureRequest
+  try {
+    request = JSON.parse(body) as ImageCaptureRequest
+  } catch {
+    return null
+  }
+  const sha256 = request.sha256
+  if (typeof sha256 !== 'string' || typeof request.bytes !== 'string') {
+    return null
+  }
+  const preflight: PreflightRequest = { sha256Hashes: [sha256], canonicalUrls: [] }
+  const result = await postToServer<PreflightResult>(connection.serverOrigin, preflightRoute, {
+    body: JSON.stringify(preflight),
+    token: connection.token,
+    readBody: true,
+    timeoutMs: preflightTimeoutMs,
+  })
+  const isStored =
+    result.kind === 'response' &&
+    result.status === 200 &&
+    Array.isArray(result.body?.images) &&
+    result.body.images.some((image) => image?.sha256 === sha256 && image.present === true)
+  return isStored ? JSON.stringify({ ...request, bytes: null }) : null
 }
 
 /** Maps a server answer to what the outbox should do with the capture. */

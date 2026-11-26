@@ -38,6 +38,12 @@ export class FakeVioletServer {
   retryAfterSeconds: number | null = null
   /** Runs while a capture upload is in flight, before the server answers it. */
   duringCapture: (() => Promise<void>) | null = null
+  /** SHA-256 digests of images the server stores; preflight reports these as present. */
+  readonly storedImageHashes = new Set<string>()
+  /** How preflight answers: like the capture routes, `offline` fails and a number is a status. */
+  preflightMode: 'online' | 'offline' | number = 'online'
+  /** Runs after preflight answered, for example to remove a stored image before the upload. */
+  afterPreflight: (() => void) | null = null
   isApproved = false
   private isExchanged = false
   private readonly validTokens = new Set<string>([fixtureManualToken])
@@ -103,9 +109,7 @@ export class FakeVioletServer {
         })
       }
       case '/api/ingest/preflight':
-        return this.isAuthorized(request)
-          ? json(200, { images: [], urls: [], visualSnapshotsEnabled: false })
-          : new Response(null, { status: 401 })
+        return this.answerPreflight(request)
       case '/api/ingest/webpage':
       case '/api/ingest/image':
         await this.duringCapture?.()
@@ -113,6 +117,27 @@ export class FakeVioletServer {
       default:
         return new Response(null, { status: 404 })
     }
+  }
+
+  /** Reports which of the requested image hashes the server stores. */
+  private answerPreflight(request: ReceivedRequest): Response {
+    if (this.preflightMode === 'offline') {
+      throw new TypeError('Failed to fetch')
+    }
+    if (!this.isAuthorized(request)) {
+      return new Response(null, { status: 401 })
+    }
+    if (typeof this.preflightMode === 'number') {
+      return new Response(null, { status: this.preflightMode })
+    }
+    const hashes = (request.body as { sha256Hashes?: string[] } | null)?.sha256Hashes ?? []
+    const response = json(200, {
+      images: hashes.map((sha256) => ({ sha256, present: this.storedImageHashes.has(sha256) })),
+      urls: [],
+      visualSnapshotsEnabled: false,
+    })
+    this.afterPreflight?.()
+    return response
   }
 
   /** Answers a capture upload according to the configured mode and token. */
@@ -128,12 +153,26 @@ export class FakeVioletServer {
       return new Response(null, { status: 401 })
     }
     const answer = status ?? (typeof this.captureMode === 'number' ? this.captureMode : 200)
+    const image = request.body as { sha256?: string | null; bytes?: string | null } | null
+    // Like the backend, a reference to an image the server no longer stores is a conflict.
+    if (
+      answer === 200 &&
+      request.path === '/api/ingest/image' &&
+      typeof image?.sha256 === 'string' &&
+      typeof image.bytes !== 'string' &&
+      !this.storedImageHashes.has(image.sha256)
+    ) {
+      return new Response('{"detail":"private server detail"}', { status: 409 })
+    }
     if (answer !== 200) {
       const headers =
         this.retryAfterSeconds === null ? undefined : { 'Retry-After': `${this.retryAfterSeconds}` }
       return new Response('{"detail":"private server detail"}', { status: answer, headers })
     }
     this.acceptedCaptures.push(request.body)
+    if (typeof image?.sha256 === 'string') {
+      this.storedImageHashes.add(image.sha256)
+    }
     return json(200, {
       id: '00000000-0000-4000-8000-000000000002',
       tier: 'Stream',

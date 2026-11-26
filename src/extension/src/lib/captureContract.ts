@@ -58,3 +58,19 @@ export const captureRoutes = {
   webpage: '/api/ingest/webpage',
   image: '/api/ingest/image',
 } as const satisfies Record<CaptureKind, `/api/${string}`>
+
+/** Route that reports which image hashes and canonical URLs the server already stores. */
+export const preflightRoute = '/api/ingest/preflight'
+
+/** Body of `POST /api/ingest/preflight`. The backend accepts up to 64 hashes and 64 URLs. */
+export interface PreflightRequest {
+  sha256Hashes?: string[] | null
+  canonicalUrls?: string[] | null
+}
+
+/** Answer of `POST /api/ingest/preflight`, following `PreflightResult` in `CaptureRequests.cs`. */
+export interface PreflightResult {
+  images: Array<{ sha256: string; present: boolean }>
+  urls: Array<{ canonicalUrl: string; present: boolean }>
+  visualSnapshotsEnabled: boolean
+}

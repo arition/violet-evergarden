@@ -12,13 +12,20 @@ pnpm format:check   # oxfmt
 pnpm test           # Vitest unit and component tests
 ```
 
-The tests use WXT's in-memory browser APIs, `fake-indexeddb`, and a stubbed `fetch` that plays the backend's pairing and capture routes with synthetic fixtures. They never reach a network.
+The tests use WXT's in-memory browser APIs, `fake-indexeddb`, and a stubbed `fetch` that plays the backend's pairing, preflight and capture routes and serves synthetic page images. The passive observer tests run the real observer in a jsdom page against the real background service, with fake timers and a stand-in `IntersectionObserver`. They never reach a network.
 
-This version pairs with the server, stores the Device Token, keeps an offline outbox and stores the passive capture privacy settings. It does not capture pages or images yet; later capture code asks the privacy policy first and hands its payloads to the outbox.
+This version pairs with the server, stores the Device Token, keeps an offline outbox, and runs Mode 1 passive capture: readable pages after 10 seconds of active reading and large images that stay in view, both filtered by the privacy settings below. Explicit `Vault` saves come later.
 
 ## Permissions
 
-The manifest asks for `storage` and `alarms` only. Settings asks for access to the single HTTPS origin the owner enters, from the click on **Pair with server** or **Verify and save token**, through the optional `https://*/*` grant (`optional_host_permissions` in MV3, `optional_permissions` in Firefox MV2). Chromium grants that host and port. Firefox match patterns cannot include a port, so Firefox grants every port on that host; the background still sends requests only to the exact stored origin. Disconnecting, or connecting to a different server, gives the old origin's access back.
+The manifest asks for `storage`, `alarms` and `scripting`. `scripting` lets the background inject the passive observer into a tab; Chromium shows no install warning for it. The manifest lists no content scripts and no host permissions, so nothing runs in web pages after install.
+
+Host access is optional, through the `http://*/*` and `https://*/*` patterns (`optional_host_permissions` in MV3, `optional_permissions` in Firefox MV2). Settings asks for it from a click, in two separate ways:
+
+- **Server access.** From the click on **Pair with server** or **Verify and save token**, settings asks for the single HTTPS origin the owner enters. Chromium grants that host and port. Firefox match patterns cannot include a port, so Firefox grants every port on that host. Disconnecting, or connecting to a different server, gives the old origin's access back.
+- **Website access.** **Allow access to websites** under Passive capture asks for every `http:` and `https:` site, which passive capture needs to read pages and images. **Remove website access** gives it back, and the browser's own extension settings can take it away too. Without it nothing is captured passively, whatever the pause switch says, and the popup says so.
+
+Whatever is granted, the Device Token and captures go only to the exact stored server origin.
 
 Settings opens in a tab, because Firefox closes a popup when a permission prompt appears.
 
@@ -30,13 +37,13 @@ The background calls `POST /api/auth/devices/pair-request` and opens `/pair#code
 
 A token created in Violet's settings can be pasted instead, with a **Show** / **Hide** button to verify it before submitting. The background checks it with an empty `POST /api/ingest/preflight` before saving it.
 
-The Device Token is saved in `browser.storage.local` (10 MB quota in Chromium, or Firefox's IndexedDB origin quota without `unlimitedStorage`). Only the background reads it; settings and the popup get redacted status through runtime messages, and the background answers only messages from the extension's own pages. By default, browsers expose `storage.local` to every extension context, including content scripts (`storage.session` is restricted to trusted extension contexts by default and holds up to 10 MB in memory). At startup the background calls `storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })` where supported (Chrome and Edge 140+); Firefox does not implement `setAccessLevel` (Bugzilla 1724754), so future content scripts in Firefox can still reach `storage.local` if compromised and must run minimal, isolated code without reading `storage.local`. This build registers no content scripts.
+The Device Token is saved in `browser.storage.local` (10 MB quota in Chromium, or Firefox's IndexedDB origin quota without `unlimitedStorage`). Only the background reads it; settings and the popup get redacted status through runtime messages, and the background answers only messages from the extension's own pages. By default, browsers expose `storage.local` to every extension context, including content scripts (`storage.session` is restricted to trusted extension contexts by default and holds up to 10 MB in memory). At startup the background calls `storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })` where supported (Chrome and Edge 140+); Firefox does not implement `setAccessLevel` (Bugzilla 1724754), so a compromised content script in Firefox could still reach `storage.local`. The passive observer therefore never reads extension storage, holds no token, and talks to the background only through runtime messages.
 
 Device requests omit cookies and the referrer, skip the HTTP cache and are not redirected: the background treats a redirect as a failure. The extension sends no telemetry.
 
 ## Passive capture privacy
 
-Mode 1 passive capture is on by default once the browser is paired, and off before that. Settings has a **Pause passive capture everywhere** switch and a list of per-domain rules. The popup shows whether passive capture is on or paused.
+Mode 1 passive capture is on by default once the browser is paired, and off before that. Settings has a **Pause passive capture everywhere** switch and a list of per-domain rules. The popup shows whether passive capture is on, paused, or waiting for website access.
 
 Before passive capture looks at a tab, the background runs these checks in order. The first one that applies decides:
 
@@ -62,7 +69,30 @@ Rules are matched on the host as the browser's URL parser writes it: lowercase, 
 
 The settings live in `browser.storage.local` under `violet:passiveCapture`, and only the background reads or writes them. They hold the pause switch and the rules, with no record of visited pages, and checking a tab makes no network request. If the stored record is malformed, passive capture is paused and only the valid rules are kept; if storage cannot be read, the tab is skipped. These settings apply to passive `Stream` capture only. Explicit `Vault` saves follow their own rules.
 
-This build has no content scripts and asks for no extra permissions, so nothing calls the policy yet.
+The background runs these checks before it injects the passive observer, again on every observer request (route changes, returning to the page, and each capture), and once more right before a capture enters the outbox. Changing the pause switch or a rule, disconnecting, or removing website access also re-checks every observed tab straight away.
+
+## Passive observation
+
+The background injects the observer (`content-scripts/passive.js`) into a tab's top frame only when all of these hold: the tab has finished loading, it is the active tab of the focused window, the browser grants website access, and the privacy checks above allow the tab's own `tabs.Tab` record. Private, sensitive and blocked pages never run the observer. Browser pages that refuse scripts, such as extension stores, are not observed. If anything cannot be read, the tab is skipped.
+
+The observer then asks the background for a session. The background accepts a request only from this extension's content script in the tab's top frame, with a URL equal to the tab's current URL and on the origin of the sending document. In Chromium the session is also bound to the sending document's `documentId`. A session is replaced when the observer starts again, and requests from an older one are refused.
+
+| What                | Rule                                                                                                                                                                                            |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Page dwell          | 10 seconds of active time on one route. Time counts while the page is visible and its window has focus; switching away pauses the count.                                                        |
+| Route changes       | `popstate`, `hashchange`, the Navigation API's `currententrychange` where supported, and a URL comparison once a second. A new route starts the count over and asks the background again.       |
+| Leaving early       | Closing the tab, loading another page or reaching a blocked route before 10 seconds drops the pending capture.                                                                                  |
+| Readable content    | Mozilla Readability on a copy of the page, converted to Markdown with Turndown, at most 1,048,576 characters. Pages with more than 30,000 elements are saved with their title only.             |
+| Excluded from pages | Form controls (`input`, `textarea`, `select`, `button` and similar), editable regions, scripts and embedded frames. Link and image addresses are cleaned as described below.                    |
+| Viewport images     | `<img>` elements in the top frame whose file and on-screen box are both at least 300×300 pixels, at least half in view for 1.5 seconds without a break while the page is active.                |
+| Image limits        | 32 images per route, 1,000 watched elements per page, one read at a time, 16 MiB and 15 seconds per image. JPEG, PNG, WebP and GIF only; the background checks the bytes and computes the hash. |
+| Pages Only domains  | Pages are captured; images are not watched.                                                                                                                                                     |
+
+Images are read the way the page itself could read them. Same-origin images are fetched as the page, with its cookies and referrer, from the browser cache when possible, and may not redirect to another origin. Cross-origin images are fetched in CORS mode without credentials, so only servers that allow other sites to read them succeed. Images on hotlink-protected CDNs that send no CORS header, and images inside iframes, are not captured: the extension does not bypass CORS, change the referrer or forward cookies. CSS backgrounds, `srcset` candidates other than the one shown, and anything outside the viewport are never fetched.
+
+Before an address is queued, the user name, password and fragment are removed, along with query parameters and `;jsessionid=` style path parameters that look like secrets: names containing `token`, `secret`, `password`, `session`, `signature`, `api_key` or `credential`, `X-Amz-*` and `X-Goog-*`, and `code`, `state`, `key`, `sig`, `sid`, `auth`, `otp`, `nonce`, `ticket`, `expires`, `policy` and `Key-Pair-Id`. A page's `<link rel="canonical">` is used only when it is on the page's own origin.
+
+Pages become `Stream` webpage captures. Images become `Stream` image captures with the image's address, and with the page's canonical URL as `sourcePageUrl`, which the backend uses to link the image to the page. The observer keeps no history; the background remembers up to 512 image hashes per run so one image is queued once per page.
 
 ## Offline outbox
 
@@ -88,5 +118,7 @@ A full outbox refuses new captures and keeps the ones already queued. The 64 MiB
 `Retry-After` lengthens the wait when the server asks for more time. Settings shows reasons and counts but never captured content or server error text.
 
 Each capture is bound to the server origin and pairing that were current when it was queued. After a revocation, a disconnect or a switch to another server, those captures are held: they are never sent automatically. Settings lists them by origin. Captures for the server the extension is connected to now can be sent with the current connection; captures for any other origin can only be discarded.
+
+Image captures keep their bytes in the outbox until the server accepts them. Right before sending one, the background asks `POST /api/ingest/preflight` whether the server already stores that SHA-256. If it does, only the hash is sent. If the server answers `409` because the stored image disappeared in the meantime, the capture is sent again at once with its bytes. If preflight fails or gives any other answer, the bytes are sent.
 
 If the browser stops the background during an upload that the server completed, the capture is sent again on the next attempt. The backend deduplicates webpages by canonical URL and images by content and source.

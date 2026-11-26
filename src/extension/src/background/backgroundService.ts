@@ -17,6 +17,7 @@ import {
 import type { PassiveCaptureDecision, PassiveCaptureSettings } from '@/lib/passiveCapturePolicy'
 import { parseServerOrigin } from '@/lib/serverOrigin'
 import type { ServerOrigin } from '@/lib/serverOrigin'
+import { hasWebsiteAccess } from '@/lib/websiteAccess'
 import type { CaptureOutbox, EnqueueResult, OutboxBinding } from './captureOutbox'
 import {
   clearConnection,
@@ -45,6 +46,7 @@ import {
   loadPassiveCaptureSettings,
   savePassiveCaptureSettings,
 } from './passiveCaptureSettings'
+import { PassiveTabSessions } from './passiveTabSessions'
 
 /** Dependencies of the background service. Tests pass an in-memory outbox and a fixed clock. */
 export interface BackgroundServiceOptions {
@@ -52,18 +54,22 @@ export interface BackgroundServiceOptions {
   now?: () => number
   random?: () => number
   createPairingId?: () => string
+  createPassiveSessionId?: () => string
 }
 
 /** Result of queueing a capture from background code. */
 export type QueueCaptureResult = EnqueueResult | { ok: false; reason: 'not-connected' }
 
 /**
- * Background-side owner of the Device Token, pairing and the offline outbox.
+ * Background-side owner of the Device Token, pairing, the offline outbox and passive capture.
  *
  * Extension pages reach it through runtime messages; capture code running in the background
- * calls `queueCapture` directly. Device traffic only ever goes to the stored server origin.
+ * calls `queueCapture` directly, and passive observers in web pages go through `passiveTabs`.
+ * Device traffic only ever goes to the stored server origin.
  */
 export class BackgroundService {
+  /** Passive observer sessions in tabs. Every settings or pairing change re-checks them. */
+  readonly passiveTabs: PassiveTabSessions
   private readonly outbox: CaptureOutbox
   private readonly courier: OutboxCourier
   private readonly now: () => number
@@ -75,6 +81,7 @@ export class BackgroundService {
     this.now = options.now ?? Date.now
     this.createPairingId = options.createPairingId ?? (() => crypto.randomUUID())
     this.courier = new OutboxCourier(this.outbox, this.now, options.random)
+    this.passiveTabs = new PassiveTabSessions(this, options.createPassiveSessionId)
   }
 
   /**
@@ -139,12 +146,13 @@ export class BackgroundService {
   /** Builds the redacted status shown by settings and the popup. */
   async status(): Promise<ExtensionStatus> {
     const connection = await loadConnection()
-    const [issue, pairing, outbox, delivery, passiveCapture] = await Promise.all([
+    const [issue, pairing, outbox, delivery, passiveCapture, websiteAccess] = await Promise.all([
       loadConnectionIssue(),
       loadPairingView(),
       this.outbox.summarize(connection === null ? null : bindingOf(connection)),
       loadDeliveryStatus(),
       loadPassiveCaptureSettings(),
+      hasWebsiteAccess(),
     ])
     return {
       connection: connection === null ? null : viewConnection(connection),
@@ -153,6 +161,7 @@ export class BackgroundService {
       outbox,
       delivery,
       passiveCapture,
+      websiteAccess,
     }
   }
 
@@ -220,6 +229,7 @@ export class BackgroundService {
         if (previous !== null) {
           await removeHostPermission(previous.serverOrigin)
         }
+        await this.passiveTabs.refreshAll()
         return succeeded
       }
       case 'outbox/deliver':
@@ -290,6 +300,8 @@ export class BackgroundService {
         return { problem: next.problem, retryAfterSeconds: null }
       }
       await savePassiveCaptureSettings(next.settings)
+      // Observers stop or narrow at once instead of waiting for their next request.
+      await this.passiveTabs.refreshAll()
       return succeeded
     })
     this.passiveSettingsQueue = run.then(
@@ -325,6 +337,7 @@ export class BackgroundService {
     if (previous !== null && connection !== undefined) {
       await removeHostPermission(previous.serverOrigin, connection.serverOrigin)
     }
+    await this.passiveTabs.refreshAll()
     void this.courier.deliver()
   }
 
@@ -371,7 +384,7 @@ async function removeHostPermission(serverOrigin: string, keptOrigin?: string) {
 
 /**
  * Accepts messages only from this extension's own pages, such as settings and the popup.
- * Content scripts, added by later capture tasks, run in web pages and cannot manage pairing.
+ * Content scripts run in web pages and cannot manage pairing or settings.
  */
 export function isExtensionPageSender(sender: Browser.runtime.MessageSender): boolean {
   return (
