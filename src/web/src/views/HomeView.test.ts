@@ -1,17 +1,26 @@
-import { mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
-import App from '@/App.vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mountAppAt, sessionActive, stubAuthApi, stubSecureContext } from '@/test/authApp'
 
-describe('App', () => {
-  it('shows the app name', () => {
-    const wrapper = mount(App)
+describe('HomeView', () => {
+  beforeEach(() => {
+    stubSecureContext()
+    stubAuthApi({ 'GET /api/auth/session': sessionActive })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    document.body.innerHTML = ''
+  })
+
+  it('shows the app name and a link to sign-in security', async () => {
+    const { wrapper } = await mountAppAt('/')
 
     expect(wrapper.get('h1').text()).toBe('Violet Evergarden')
+    expect(wrapper.get('a[href="/security"]').text()).toBe('Sign-in security')
   })
 
   it('toggles the capture tier summary from the button', async () => {
-    const wrapper = mount(App)
-    const toggle = wrapper.get('button')
+    const { wrapper } = await mountAppAt('/')
+    const toggle = wrapper.get('button[aria-controls]')
     const controlledId = toggle.attributes('aria-controls')
 
     expect(controlledId).toBeTruthy()
@@ -45,21 +54,16 @@ describe('App', () => {
       dispatchEvent: () => false,
     })
     vi.stubGlobal('matchMedia', matchMediaMock)
+    const { wrapper } = await mountAppAt('/')
+    const toggle = wrapper.get('button[aria-controls]')
 
-    try {
-      const wrapper = mount(App)
-      const toggle = wrapper.get('button')
+    await toggle.trigger('click')
+    const controlledId = toggle.attributes('aria-controls')
+    expect(wrapper.get(`#${controlledId}`).text()).toContain('Vault')
 
-      await toggle.trigger('click')
-      const controlledId = toggle.attributes('aria-controls')
-      expect(wrapper.get(`#${controlledId}`).text()).toContain('Vault')
-
-      await toggle.trigger('click')
-      await vi.waitFor(() => {
-        expect(wrapper.find(`#${controlledId}`).exists()).toBe(false)
-      })
-    } finally {
-      vi.unstubAllGlobals()
-    }
+    await toggle.trigger('click')
+    await vi.waitFor(() => {
+      expect(wrapper.find(`#${controlledId}`).exists()).toBe(false)
+    })
   })
 })

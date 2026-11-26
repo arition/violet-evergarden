@@ -1,0 +1,13 @@
+/**
+ * Timing for swapping one step of a form for the next: 200ms on a fast-settling ease-out
+ * curve. `MotionConfig reduced-motion="user"` drops the vertical shift and keeps the fade
+ * when the OS asks for reduced motion.
+ */
+export const stepTransition = { duration: 0.2, ease: [0.22, 1, 0.36, 1] } as const
+
+/** Enter and exit states for a step that replaces another in place. */
+export const stepMotion = {
+  initial: { opacity: 0, y: 6 },
+  animate: { opacity: 1, y: 0 },
+  exit: { opacity: 0, y: -6 },
+} as const

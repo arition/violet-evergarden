@@ -33,7 +33,7 @@
 
 ## 5. Vue 3 Web Workspace
 
-- [ ] 5.1 Build authentication, first-run bootstrap, Passkey/TOTP management, and extension device-pairing approval screens in `src/web` using `shadcn-vue` and `motion-v`, and verify component/E2E tests cover owner login and pairing approval flows
+- [x] 5.1 Build authentication, first-run bootstrap, Passkey/TOTP management, and extension device-pairing approval screens in `src/web` using `shadcn-vue` and `motion-v`, and verify component/E2E tests cover owner login and pairing approval flows
 - [ ] 5.2 Build the main workspace shell with tier filters (`All`, `Vault`, `Stream`, `Favorites`), media filters (`Everything`, `Webpages`, `Images`), Collections/tags sidebar, responsive Masonry Gallery and Editorial layout toggle, and live SSE item updates, and verify UI tests and `oxlint`/`oxfmt` checks pass
 - [ ] 5.3 Build the unified multimodal search bar supporting natural-language queries, clipboard image paste / drag-and-drop reverse Image-to-Image search, "Find Similar" actions, and source-webpage jump links on image hits, and verify component tests cover text and image query flows
 - [ ] 5.4 Build the item detail drawer/view featuring formatted Markdown Reader View, isolated `<iframe sandbox="">` single-file HTML Snapshot viewer backed by HMAC-signed URLs, optional visual screenshot viewer, one-click `Stream` -> `Vault` promotion, and distinct manual vs. AI tag controls, and verify tests confirm the snapshot iframe omits `allow-same-origin` and renders via signed URLs

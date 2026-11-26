@@ -13,5 +13,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // Playwright owns the browser tests under e2e/.
+    include: ['src/**/*.test.ts'],
   },
 })
