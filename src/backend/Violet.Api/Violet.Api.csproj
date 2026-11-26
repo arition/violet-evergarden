@@ -13,5 +13,10 @@
     <PackageReference Include="Fido2" Version="4.3.3" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15" PrivateAssets="all" />
     <PackageReference Include="Otp.NET" Version="1.4.1" />
+    <PackageReference Include="Telegram.Bot" Version="22.10.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Violet.Tests" />
   </ItemGroup>
 </Project>

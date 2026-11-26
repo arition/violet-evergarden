@@ -53,6 +53,7 @@ builder.Services.AddScoped<EnrichmentQueue>();
 builder.Services.AddHostedService<EnrichmentWorker>();
 builder.Services.AddScoped<StreamRetentionReaper>();
 builder.Services.AddHostedService<StreamRetentionWorker>();
+builder.Services.AddTelegramBot();
 
 var app = builder.Build();
 _ = app.Services.GetRequiredService<DeepEnrichmentSettings>();

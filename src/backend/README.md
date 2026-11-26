@@ -88,6 +88,18 @@ Device names are trimmed and limited to 128 characters. Share only the `approval
 
 The bearer is long-lived and has the `capture` scope. Send `Authorization: Bearer ve_pat_...` to `POST /api/ingest/preflight`, `/api/ingest/image`, or `/api/ingest/webpage`. These routes do not accept an owner session cookie in place of the header. A device token cannot manage devices or use other owner APIs. PostgreSQL stores only the bearer digest; each capture request checks the digest, scope and revocation. After revocation, the next request with that token returns `401` without affecting other devices or owner sessions. Requests already authorized before revocation can finish.
 
+## Set up the Telegram bot
+
+1. Create a dedicated bot with [@BotFather](https://t.me/BotFather) using `/newbot`. Use `/setjoingroups` to disallow group invites and leave inline mode off.
+2. Send the bot a private message from your owner account. Before starting Violet's poller, call the Telegram Bot API's [`getUpdates`](https://core.telegram.org/bots/api#getupdates) from a trusted HTTPS client and read `message.from.id` on that message. Copy that numeric user ID; usernames, phone numbers, bot IDs, and forwarded sender IDs are rejected. Telegram puts the token in the Bot API URL, so pick a client that omits request URLs and command history.
+3. Inject `TelegramBot__Token` from your deployment's secret manager and set `TelegramBot__OwnerUserId` to the owner's positive decimal user ID in the backend process environment. Restart the backend. Both settings are required; missing or malformed settings leave polling off.
+
+Only one backend instance should poll with a given bot token. If switching an existing bot from webhooks, remove its webhook with [`deleteWebhook`](https://core.telegram.org/bots/api#deletewebhook) first. The worker connects over outbound HTTPS to `api.telegram.org` on port `443` and exposes no inbound port or webhook route. For a container, pass the settings to the app container's environment; setting them in the host shell alone leaves Compose unchanged.
+
+The worker ignores messages and callbacks unless the configured owner sends them in their private chat with the bot. Edited messages, group and channel updates, and inline-only callbacks are skipped. Capture, search, and button actions are unimplemented, so the bot stays silent.
+
+Polls wait up to 25 seconds for at most 20 updates, with a 35-second HTTP deadline. Transient failures back off from 1 to 30 seconds; a Telegram rate-limit hint can extend the wait to 60 seconds. If Telegram rejects the token, fix the setting and restart. Unset the token and restart to turn polling off. If a token is exposed, revoke it in BotFather and replace it before restarting. Keep it out of source control, command-line arguments, and logs. Leave wire-level logging off for Bot API traffic because request paths carry the token and responses contain messages.
+
 ## Signed snapshot and media links
 
 Configure `OwnerAuth__Origin`, the trusted HTTPS proxy if needed, and `Ingestion__BlobRoot` as described in this README. Generate a dedicated 32-byte random signing key (for example, `openssl rand -hex 32`) and inject its 64 lowercase hexadecimal characters as `SignedLinks__SigningKey` from your deployment's secret manager. Use the same key on every API instance. Keep it out of source control and logs. If the key is absent or invalid, authenticated issuance returns `503` and signed reads return `401`. Replacing the key and restarting all instances invalidates links issued with the old key.
