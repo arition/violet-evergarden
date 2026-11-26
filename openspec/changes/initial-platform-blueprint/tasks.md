@@ -41,7 +41,7 @@
 
 ## 6. Cross-Browser Extension (Chrome, Edge, Firefox)
 
-- [ ] 6.1 Implement extension pairing & settings UI, `browser.storage.local` Device Token persistence, and the bounded IndexedDB offline outbox with background flush + MV3 `alarms` retry, and verify unit tests confirm offline captures persist and flush cleanly when the server reconnects
+- [x] 6.1 Implement extension pairing & settings UI, `browser.storage.local` Device Token persistence, and the bounded IndexedDB offline outbox with background flush + MV3 `alarms` retry, and verify unit tests confirm offline captures persist and flush cleanly when the server reconnects
 - [ ] 6.2 Implement Mode 1 passive privacy filtering (incognito exclusion, localhost/RFC1918/auth/mail/bank defaults, global pause toggle, and per-domain `Always Stream` / `Pages Only` / `Block Domain` rules), and verify unit tests cover every filter rule and edge case
 - [ ] 6.3 Implement passive content observation: SPA-aware active tab dwell tracking (default 10s) with Readability extraction and `IntersectionObserver` viewport image sweeping (>=300x300px, >=1.5s visible) with browser-context binary capture and `/api/ingest/preflight` SHA-256 deduplication, and verify automated tests cover dwell cancellation, SPA route changes, and preflight skip behavior
 - [ ] 6.4 Implement explicit `Vault` capture actions: extension popup save (with live-DOM single-file HTML serializer, optional visual screenshot when enabled, and tag/note inputs) and context-menu "Save Image to Vault", and verify Chrome/Edge MV3 and Firefox builds package cleanly and pass extension test suites

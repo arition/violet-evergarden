@@ -1,0 +1,295 @@
+import { browser } from 'wxt/browser'
+import type { Browser } from 'wxt/browser'
+import type {
+  BackgroundProblem,
+  BackgroundReply,
+  BackgroundRequest,
+} from '@/lib/backgroundMessages'
+import type { QueuedCapture } from '@/lib/captureContract'
+import type { ExtensionStatus } from '@/lib/extensionStatus'
+import { parseServerOrigin } from '@/lib/serverOrigin'
+import type { ServerOrigin } from '@/lib/serverOrigin'
+import type { CaptureOutbox, EnqueueResult, OutboxBinding } from './captureOutbox'
+import {
+  clearConnection,
+  loadConnection,
+  loadConnectionIssue,
+  viewConnection,
+} from './deviceConnection'
+import type { DeviceConnection } from './deviceConnection'
+import {
+  approvalPageUrl,
+  cancelPairing,
+  loadPairingView,
+  pairingPollAlarm,
+  pollPairing,
+  saveManualToken,
+  startPairing,
+} from './devicePairing'
+import {
+  OutboxCourier,
+  clearDeliveryStatus,
+  loadDeliveryStatus,
+  outboxRetryAlarm,
+} from './outboxCourier'
+
+/** Dependencies of the background service. Tests pass an in-memory outbox and a fixed clock. */
+export interface BackgroundServiceOptions {
+  outbox: CaptureOutbox
+  now?: () => number
+  random?: () => number
+  createPairingId?: () => string
+}
+
+/** Result of queueing a capture from background code. */
+export type QueueCaptureResult = EnqueueResult | { ok: false; reason: 'not-connected' }
+
+/**
+ * Background-side owner of the Device Token, pairing and the offline outbox.
+ *
+ * Extension pages reach it through runtime messages; capture code running in the background
+ * calls `queueCapture` directly. Device traffic only ever goes to the stored server origin.
+ */
+export class BackgroundService {
+  private readonly outbox: CaptureOutbox
+  private readonly courier: OutboxCourier
+  private readonly now: () => number
+  private readonly createPairingId: () => string
+
+  constructor(options: BackgroundServiceOptions) {
+    this.outbox = options.outbox
+    this.now = options.now ?? Date.now
+    this.createPairingId = options.createPairingId ?? (() => crypto.randomUUID())
+    this.courier = new OutboxCourier(this.outbox, this.now, options.random)
+  }
+
+  /**
+   * Stores a capture in the outbox under the current pairing, then starts delivery. Without a
+   * connection the capture is refused, since there is no server it could be bound to.
+   */
+  async queueCapture(capture: QueuedCapture): Promise<QueueCaptureResult> {
+    const connection = await loadConnection()
+    if (connection === null) {
+      return { ok: false, reason: 'not-connected' }
+    }
+    const result = await this.outbox.enqueue(bindingOf(connection), capture)
+    if (result.ok) {
+      void this.courier.deliver()
+    }
+    return result
+  }
+
+  /**
+   * Picks up delivery when the background starts or wakes. Pending backoff is respected and
+   * its alarm recreated if the browser dropped it.
+   */
+  resume(): Promise<void> {
+    return this.courier.deliver()
+  }
+
+  /** Delivers queued captures now, ignoring any backoff. */
+  deliverNow(): Promise<void> {
+    return this.courier.deliver({ force: true })
+  }
+
+  /** Handles the outbox retry and pairing poll alarms. */
+  async handleAlarm(name: string) {
+    if (name === outboxRetryAlarm) {
+      await this.deliverNow()
+    } else if (name === pairingPollAlarm) {
+      await this.pollPairing()
+    }
+  }
+
+  /** Builds the redacted status shown by settings and the popup. */
+  async status(): Promise<ExtensionStatus> {
+    const connection = await loadConnection()
+    return {
+      connection: connection === null ? null : viewConnection(connection),
+      issue: await loadConnectionIssue(),
+      pairing: await loadPairingView(),
+      outbox: await this.outbox.summarize(connection === null ? null : bindingOf(connection)),
+      delivery: await loadDeliveryStatus(),
+    }
+  }
+
+  /** Carries out one request from an extension page and replies with fresh status. */
+  async handleRequest(request: BackgroundRequest): Promise<BackgroundReply> {
+    const outcome = await this.carryOut(request)
+    return {
+      status: await this.status(),
+      problem: outcome.problem,
+      retryAfterSeconds: outcome.retryAfterSeconds,
+    }
+  }
+
+  /** Performs the request and reports its problem, if any. */
+  private async carryOut(request: BackgroundRequest): Promise<RequestOutcome> {
+    switch (request.type) {
+      case 'status':
+        return succeeded
+      case 'pairing/start': {
+        const server = await this.permittedServer(request.serverUrl)
+        if ('problem' in server) {
+          return server
+        }
+        const result = await startPairing(server, request.deviceName, this.now())
+        return result.ok
+          ? succeeded
+          : { problem: result.problem, retryAfterSeconds: result.retryAfterSeconds }
+      }
+      case 'pairing/poll':
+        return this.pollPairing()
+      case 'pairing/open-approval': {
+        const pairing = await loadPairingView()
+        if (pairing === null) {
+          return { problem: 'expired', retryAfterSeconds: null }
+        }
+        await browser.tabs.create({ url: approvalPageUrl(pairing) })
+        return succeeded
+      }
+      case 'pairing/cancel':
+        await cancelPairing()
+        return succeeded
+      case 'token/save': {
+        const server = await this.permittedServer(request.serverUrl)
+        if ('problem' in server) {
+          return server
+        }
+        const previous = await loadConnection()
+        const result = await saveManualToken(
+          server,
+          request.deviceName,
+          request.token,
+          this.now(),
+          this.createPairingId(),
+        )
+        if (!result.ok) {
+          return { problem: result.problem, retryAfterSeconds: result.retryAfterSeconds }
+        }
+        await this.connected(previous, result.connection)
+        return succeeded
+      }
+      case 'disconnect': {
+        const previous = await loadConnection()
+        await clearConnection()
+        await clearDeliveryStatus()
+        if (previous !== null) {
+          await removeHostPermission(previous.serverOrigin)
+        }
+        return succeeded
+      }
+      case 'outbox/deliver':
+        await this.deliverNow()
+        return succeeded
+      case 'outbox/adopt-held': {
+        const connection = await loadConnection()
+        // Only captures queued for this exact origin can move to the current pairing.
+        if (connection === null || connection.serverOrigin !== request.serverOrigin) {
+          return { problem: 'not-connected', retryAfterSeconds: null }
+        }
+        if ((await this.outbox.adoptHeld(bindingOf(connection))) > 0) {
+          await this.deliverNow()
+        }
+        return succeeded
+      }
+      case 'outbox/discard-held': {
+        const connection = await loadConnection()
+        await this.outbox.discardHeld(
+          request.serverOrigin,
+          connection === null ? null : bindingOf(connection),
+        )
+        return succeeded
+      }
+      case 'outbox/discard-quarantined': {
+        const connection = await loadConnection()
+        if (connection === null) {
+          return { problem: 'not-connected', retryAfterSeconds: null }
+        }
+        await this.outbox.discardQuarantined(bindingOf(connection))
+        return succeeded
+      }
+    }
+  }
+
+  /** Checks a pending pairing once and finishes the connection when it was approved. */
+  private async pollPairing(): Promise<RequestOutcome> {
+    const previous = await loadConnection()
+    const result = await pollPairing(this.now(), this.createPairingId)
+    switch (result.state) {
+      case 'paired':
+        await this.connected(previous, result.connection)
+        return succeeded
+      case 'expired':
+        return { problem: 'expired', retryAfterSeconds: null }
+      case 'redirected':
+        return { problem: 'redirected', retryAfterSeconds: null }
+      default:
+        return succeeded
+    }
+  }
+
+  /** Resets delivery for the new pairing and drops access to a server the extension left. */
+  private async connected(
+    previous: DeviceConnection | null,
+    connection: DeviceConnection | undefined,
+  ) {
+    await clearDeliveryStatus()
+    if (previous !== null && connection !== undefined) {
+      await removeHostPermission(previous.serverOrigin, connection.serverOrigin)
+    }
+    void this.courier.deliver()
+  }
+
+  /** Checks the typed address and that the owner granted access to it from settings. */
+  private async permittedServer(serverUrl: string): Promise<ServerOrigin | RequestOutcome> {
+    const parsed = parseServerOrigin(serverUrl)
+    if (!parsed.ok) {
+      return { problem: 'invalid-server', retryAfterSeconds: null }
+    }
+    if (!(await browser.permissions.contains({ origins: [parsed.server.permissionPattern] }))) {
+      return { problem: 'permission-missing', retryAfterSeconds: null }
+    }
+    return parsed.server
+  }
+}
+
+/** What a request produced, before fresh status is attached. */
+interface RequestOutcome {
+  problem: BackgroundProblem | null
+  retryAfterSeconds: number | null
+}
+
+const succeeded: RequestOutcome = { problem: null, retryAfterSeconds: null }
+
+/** The outbox binding for a connection: its server origin and local pairing ID. */
+function bindingOf(connection: DeviceConnection): OutboxBinding {
+  return { serverOrigin: connection.serverOrigin, pairingId: connection.pairingId }
+}
+
+/**
+ * Gives back the optional host permission for a server the extension no longer uses, unless
+ * the new server needs the same pattern (Firefox patterns cover every port on a host).
+ */
+async function removeHostPermission(serverOrigin: string, keptOrigin?: string) {
+  const parsed = parseServerOrigin(serverOrigin)
+  const kept = keptOrigin === undefined ? null : parseServerOrigin(keptOrigin)
+  if (
+    parsed.ok &&
+    !(kept?.ok && kept.server.permissionPattern === parsed.server.permissionPattern)
+  ) {
+    await browser.permissions.remove({ origins: [parsed.server.permissionPattern] })
+  }
+}
+
+/**
+ * Accepts messages only from this extension's own pages, such as settings and the popup.
+ * Content scripts, added by later capture tasks, run in web pages and cannot manage pairing.
+ */
+export function isExtensionPageSender(sender: Browser.runtime.MessageSender): boolean {
+  return (
+    sender.id === browser.runtime.id &&
+    typeof sender.url === 'string' &&
+    sender.url.startsWith(browser.runtime.getURL('/'))
+  )
+}

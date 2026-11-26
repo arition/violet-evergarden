@@ -1,6 +1,6 @@
 # Violet Evergarden
 
-Violet Evergarden is a self-hosted web and image archive for a single owner. See the [backend README](src/backend/README.md) for local .NET build, migration, and test commands. The [web README](src/web/README.md) covers the owner web app's commands, its sign-in, setup, and pairing screens, and the library workspace.
+Violet Evergarden is a self-hosted web and image archive for a single owner. See the [backend README](src/backend/README.md) for local .NET build, migration, and test commands. The [web README](src/web/README.md) covers the owner web app's commands, its sign-in, setup, and pairing screens, and the library workspace. The [extension README](src/extension/README.md) covers the browser extension's builds, pairing, permissions, and offline outbox.
 
 ## NAS setup
 
