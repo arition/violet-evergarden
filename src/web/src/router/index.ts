@@ -44,6 +44,18 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
         meta: { access: 'owner', title: 'Item' },
       },
       {
+        path: '/save',
+        name: 'save',
+        component: () => import('@/views/DirectSaveView.vue'),
+        meta: { access: 'owner', title: 'Save to Vault' },
+      },
+      {
+        path: '/settings',
+        name: 'settings',
+        component: () => import('@/views/SettingsView.vue'),
+        meta: { access: 'owner', title: 'Settings' },
+      },
+      {
         path: '/login',
         name: 'login',
         component: LoginView,

@@ -30,6 +30,7 @@ builder.Services.AddSingleton<ImageDerivativePipeline>();
 builder.Services.AddScoped<BlobReferenceStore>();
 builder.Services.AddScoped<CaptureMediaStore>();
 builder.Services.AddScoped<CaptureService>();
+builder.Services.AddScoped<CaptureSettingsStore>();
 builder.Services.AddBareUrlCapture(builder.Configuration["Renderer:BaseUrl"]);
 builder.Services.AddScoped<CurationService>();
 builder.Services.AddScoped<LexicalSearch>();
@@ -54,7 +55,7 @@ builder.Services.AddScoped<StreamRetentionReaper>();
 builder.Services.AddHostedService<StreamRetentionWorker>();
 
 var app = builder.Build();
-_ = app.Services.GetRequiredService<DeepEnrichmentOptions>();
+_ = app.Services.GetRequiredService<DeepEnrichmentSettings>();
 _ = app.Services.GetRequiredService<HybridSearchOptions>();
 app.MapOwnerBootstrap();
 app.MapOwnerAuth();

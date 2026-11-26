@@ -25,13 +25,17 @@ public sealed class DeepEnrichmentPass(VioletDbContext db, ContentAddressedBlobS
     private DeepOutput? output;
 
     /// <inheritdoc />
-    public bool IsReady() => options.Revision != 0 && (options.Vision is null || blobs is not null);
+    public bool IsReady() => options.IsOwnerManaged || options.Revision != 0 && (options.Vision is null || blobs is not null);
 
     /// <inheritdoc />
-    public Task ReconcileAsync(CancellationToken cancellationToken) => index.ReconcileAsync(cancellationToken);
+    /// <remarks>Owner-managed settings activate their revision when the owner saves them, so only deployment settings reconcile here.</remarks>
+    public Task ReconcileAsync(CancellationToken cancellationToken) =>
+        options.IsOwnerManaged ? Task.CompletedTask : index.ReconcileAsync(cancellationToken);
 
     /// <inheritdoc />
-    public Task<long?> GetClaimGenerationAsync(CancellationToken cancellationToken) => index.GetCurrentGenerationAsync(cancellationToken);
+    /// <remarks>An owner can turn vision on in a deployment without a blob root; those jobs then wait instead of failing.</remarks>
+    public Task<long?> GetClaimGenerationAsync(CancellationToken cancellationToken) => options.Vision is not null && blobs is null
+        ? Task.FromResult<long?>(null) : index.GetCurrentGenerationAsync(cancellationToken);
 
     /// <inheritdoc />
     public bool CanClaim(long? generation) => generation is not null;
@@ -65,7 +69,7 @@ public sealed class DeepEnrichmentPass(VioletDbContext db, ContentAddressedBlobS
             {
                 return;
             }
-            generated = await client.DescribeAsync(jpeg, cancellationToken);
+            generated = await client.DescribeAsync(options, jpeg, cancellationToken);
         }
 
         Vector[] vectors = [];
@@ -80,7 +84,7 @@ public sealed class DeepEnrichmentPass(VioletDbContext db, ContentAddressedBlobS
                 {
                     return;
                 }
-                vectors = await client.EmbedAsync([.. chunks], cancellationToken);
+                vectors = await client.EmbedAsync(options, [.. chunks], cancellationToken);
             }
         }
         output = new DeepOutput(input, asset, generated, vectors);

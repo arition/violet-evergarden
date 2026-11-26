@@ -4,7 +4,10 @@ using System.Text.Json;
 
 namespace Violet.Infrastructure.Enrichment;
 
-/// <summary>Operator-only provider settings, read once for the lifetime of an API process.</summary>
+/// <summary>
+/// One immutable snapshot of the Deep Enrichment provider settings. Deployment settings are read once per process; owner-managed
+/// settings produce a new snapshot for each stored revision.
+/// </summary>
 public sealed class DeepEnrichmentOptions
 {
     internal const int MaxDimensions = 4096;
@@ -73,6 +76,12 @@ public sealed class DeepEnrichmentOptions
     /// <summary>Indicates whether at least one Deep Enrichment provider is enabled.</summary>
     internal bool IsEnabled => Vision is not null || Embeddings is not null;
 
+    /// <summary>
+    /// Set when these settings come from the owner's stored provider settings rather than deployment configuration, so the
+    /// Deep worker keeps polling while the owner has no provider turned on.
+    /// </summary>
+    internal bool IsOwnerManaged { get; init; }
+
     /// <summary>Builds the one fixed HTTP route allowed for this configured provider.</summary>
     private static DeepProvider? ReadProvider(Func<string, string?> read, string name, string route)
     {
@@ -84,22 +93,39 @@ public sealed class DeepEnrichmentOptions
         {
             return null;
         }
+        var canonicalBase = CanonicalizeBaseUrl(baseUrl, allowPrivateHttp && key is null) ??
+            throw new InvalidOperationException($"DeepEnrichment:{name}:BaseUrl must be an HTTPS API base URL without credentials, query or fragment. Private HTTP requires explicit opt-in and no key.");
+        if (!IsValidModel(model) || key is not null && !IsValidApiKey(key))
+        {
+            throw new InvalidOperationException($"DeepEnrichment:{name} has a missing or invalid model or API key.");
+        }
+        return new DeepProvider(new Uri(canonicalBase, route), model!, key);
+    }
+
+    /// <summary>
+    /// Returns the canonical API base (IDN host without a trailing dot, path ending in a slash), or null if the URL has
+    /// credentials, a query, a fragment, unsafe characters, or uses HTTP when <paramref name="allowHttp" /> is false.
+    /// </summary>
+    internal static Uri? CanonicalizeBaseUrl(string? baseUrl, bool allowHttp)
+    {
         if (baseUrl is not { Length: <= 2048 } || !Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) ||
             uri.Scheme is not ("http" or "https") || uri.HostNameType is UriHostNameType.Unknown or UriHostNameType.Basic ||
             uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
             baseUrl.Any(character => char.IsControl(character) || char.IsWhiteSpace(character) || character == '\\') ||
-            (uri.Scheme == "http" && (!allowPrivateHttp || key is not null)))
+            (uri.Scheme == "http" && !allowHttp))
         {
-            throw new InvalidOperationException($"DeepEnrichment:{name}:BaseUrl must be an HTTPS API base URL without credentials, query or fragment. Private HTTP requires explicit opt-in and no key.");
+            return null;
         }
-        if (string.IsNullOrWhiteSpace(model) || model.Length > 256 || model != model.Trim() || model.Any(char.IsControl) ||
-            key is not null && (key.Length is < 1 or > 1024 || key.Any(character => character <= ' ' || character >= '\u007f')))
-        {
-            throw new InvalidOperationException($"DeepEnrichment:{name} has a missing or invalid model or API key.");
-        }
-        var canonicalBase = new UriBuilder(uri) { Host = uri.IdnHost.TrimEnd('.'), Path = uri.AbsolutePath.TrimEnd('/') + "/" }.Uri;
-        return new DeepProvider(new Uri(canonicalBase, route), model, key);
+        return new UriBuilder(uri) { Host = uri.IdnHost.TrimEnd('.'), Path = uri.AbsolutePath.TrimEnd('/') + "/" }.Uri;
     }
+
+    /// <summary>Accepts a trimmed wire model name of at most 256 characters without control characters.</summary>
+    internal static bool IsValidModel(string? model) =>
+        !string.IsNullOrWhiteSpace(model) && model.Length <= 256 && model == model.Trim() && !model.Any(char.IsControl);
+
+    /// <summary>Accepts a bearer credential of 1 to 1,024 printable ASCII characters without spaces.</summary>
+    internal static bool IsValidApiKey(string key) =>
+        key.Length is >= 1 and <= 1024 && !key.Any(character => character <= ' ' || character >= '\u007f');
 
     /// <summary>Rejects misspelled opt-in flags instead of treating them as defaults.</summary>
     private static bool ReadFlag(string? value) => bool.TryParse(value ?? "false", out var enabled) ? enabled :

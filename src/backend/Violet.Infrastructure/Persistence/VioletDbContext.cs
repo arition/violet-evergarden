@@ -66,6 +66,9 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
     /// <summary>Persistent local and deep background work queue (<c>enrichment_jobs</c>).</summary>
     public DbSet<EnrichmentJob> EnrichmentJobs => Set<EnrichmentJob>();
 
+    /// <summary>The owner's Deep Enrichment provider choice (<c>deep_provider_settings</c>).</summary>
+    internal DbSet<DeepProviderSettings> DeepProviderSettings => Set<DeepProviderSettings>();
+
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -303,6 +306,33 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         state.Property(x => x.Generation).HasColumnName("generation");
         state.Property(x => x.LastRebuildAt).HasColumnName("last_rebuild_at");
         state.HasData(new DeepIndexState { Id = DeepIndexState.SingletonId, Signature = "" });
+
+        var providers = modelBuilder.Entity<DeepProviderSettings>();
+        providers.ToTable("deep_provider_settings", table =>
+        {
+            table.HasCheckConstraint("ck_deep_provider_settings_singleton", $"id = {Entities.DeepProviderSettings.SingletonId}");
+            table.HasCheckConstraint("ck_deep_provider_settings_revision", "revision > 0");
+            table.HasCheckConstraint("ck_deep_provider_settings_vision",
+                "(vision_base_url IS NULL) = (vision_model IS NULL) AND (vision_api_key IS NULL OR vision_base_url IS NOT NULL)");
+            table.HasCheckConstraint("ck_deep_provider_settings_embeddings", """
+                (embeddings_base_url IS NULL) = (embeddings_model IS NULL) AND
+                (embeddings_base_url IS NULL) = (embeddings_dimensions IS NULL) AND
+                (embeddings_api_key IS NULL OR embeddings_base_url IS NOT NULL) AND
+                (embeddings_dimensions IS NULL OR embeddings_dimensions BETWEEN 1 AND 4096) AND
+                (embeddings_base_url IS NOT NULL OR NOT embeddings_send_dimensions)
+                """);
+        });
+        providers.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        providers.Property(x => x.Revision).HasColumnName("revision");
+        providers.Property(x => x.VisionBaseUrl).HasColumnName("vision_base_url");
+        providers.Property(x => x.VisionModel).HasColumnName("vision_model");
+        providers.Property(x => x.VisionApiKey).HasColumnName("vision_api_key");
+        providers.Property(x => x.EmbeddingsBaseUrl).HasColumnName("embeddings_base_url");
+        providers.Property(x => x.EmbeddingsModel).HasColumnName("embeddings_model");
+        providers.Property(x => x.EmbeddingsApiKey).HasColumnName("embeddings_api_key");
+        providers.Property(x => x.EmbeddingsDimensions).HasColumnName("embeddings_dimensions");
+        providers.Property(x => x.EmbeddingsSendDimensions).HasColumnName("embeddings_send_dimensions");
+        providers.Property(x => x.UpdatedAt).HasColumnName("updated_at");
 
         var embedding = modelBuilder.Entity<TextEmbedding>();
         embedding.ToTable("text_embeddings", table =>

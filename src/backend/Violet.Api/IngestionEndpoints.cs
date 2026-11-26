@@ -63,7 +63,7 @@ internal static class IngestionEndpoints
     private sealed class DeviceCaptureRoute;
 
     /// <summary>Converts expected input and reference failures into HTTP problems.</summary>
-    private static async Task<IResult> ExecuteCaptureAsync<T>(Func<Task<T>> action)
+    internal static async Task<IResult> ExecuteCaptureAsync<T>(Func<Task<T>> action)
     {
         try
         {
@@ -86,5 +86,5 @@ internal static class IngestionEndpoints
     }
 
     /// <summary>The only caller-supplied input to a server-side Vault save.</summary>
-    private sealed record BareUrlRequest(string? Url);
+    internal sealed record BareUrlRequest(string? Url);
 }

@@ -205,6 +205,66 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.DeepProviderSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<byte[]>("EmbeddingsApiKey")
+                        .HasColumnType("bytea")
+                        .HasColumnName("embeddings_api_key");
+
+                    b.Property<string>("EmbeddingsBaseUrl")
+                        .HasColumnType("text")
+                        .HasColumnName("embeddings_base_url");
+
+                    b.Property<int?>("EmbeddingsDimensions")
+                        .HasColumnType("integer")
+                        .HasColumnName("embeddings_dimensions");
+
+                    b.Property<string>("EmbeddingsModel")
+                        .HasColumnType("text")
+                        .HasColumnName("embeddings_model");
+
+                    b.Property<bool>("EmbeddingsSendDimensions")
+                        .HasColumnType("boolean")
+                        .HasColumnName("embeddings_send_dimensions");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("revision");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<byte[]>("VisionApiKey")
+                        .HasColumnType("bytea")
+                        .HasColumnName("vision_api_key");
+
+                    b.Property<string>("VisionBaseUrl")
+                        .HasColumnType("text")
+                        .HasColumnName("vision_base_url");
+
+                    b.Property<string>("VisionModel")
+                        .HasColumnType("text")
+                        .HasColumnName("vision_model");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("deep_provider_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_deep_provider_settings_embeddings", "(embeddings_base_url IS NULL) = (embeddings_model IS NULL) AND\n(embeddings_base_url IS NULL) = (embeddings_dimensions IS NULL) AND\n(embeddings_api_key IS NULL OR embeddings_base_url IS NOT NULL) AND\n(embeddings_dimensions IS NULL OR embeddings_dimensions BETWEEN 1 AND 4096) AND\n(embeddings_base_url IS NOT NULL OR NOT embeddings_send_dimensions)");
+
+                            t.HasCheckConstraint("ck_deep_provider_settings_revision", "revision > 0");
+
+                            t.HasCheckConstraint("ck_deep_provider_settings_singleton", "id = 1");
+
+                            t.HasCheckConstraint("ck_deep_provider_settings_vision", "(vision_base_url IS NULL) = (vision_model IS NULL) AND (vision_api_key IS NULL OR vision_base_url IS NOT NULL)");
+                        });
+                });
+
             modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.DeviceToken", b =>
                 {
                     b.Property<Guid>("Id")

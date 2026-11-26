@@ -20,7 +20,7 @@ public sealed class DeepTextSearch(VioletDbContext db, DeepEnrichmentOptions opt
         Vector embedding;
         try
         {
-            embedding = (await client.EmbedAsync([query], cancellationToken))[0];
+            embedding = (await client.EmbedAsync(options, [query], cancellationToken))[0];
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException or KeyNotFoundException or
             InvalidDataException or InvalidOperationException or FormatException)

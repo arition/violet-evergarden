@@ -18,6 +18,9 @@ internal static class WorkspaceReadEndpoints
     private const int MaxScreenshotBytes = 16 * 1024 * 1024;
     private static readonly TimeSpan RequestDeadline = TimeSpan.FromSeconds(5);
 
+    /// <summary>Returned inside the auth permit when the handler should run after the permit is released.</summary>
+    private static readonly object AdmittedOutsidePermit = new();
+
     /// <summary>Maps protected workspace queries and applies trusted forwarding only to those endpoints.</summary>
     internal static void MapWorkspaceReads(this WebApplication app)
     {
@@ -39,13 +42,18 @@ internal static class WorkspaceReadEndpoints
         routes.MapImageSearch();
         routes.MapLibraryReads();
         routes.MapOwnerCuration();
+        routes.MapOwnerSettings();
+        routes.MapDirectSave();
         routes.MapGet("/media/{id:guid}/thumbnail", ThumbnailAsync);
         routes.MapGet("/library/items/{id:guid}/screenshot", ScreenshotAsync);
         routes.MapGet("/events/stream", (HttpContext context, LibraryEvents events, OwnerAuthStore owner, TimeProvider clock,
             IHostApplicationLifetime lifetime) => new OwnerEventStream(events, owner, clock, lifetime, (Session)context.Items[typeof(Session)]!));
     }
 
-    /// <summary>Checks canonical HTTPS, the request origin, and a live cookie without holding the auth permit during SSE.</summary>
+    /// <summary>
+    /// Checks canonical HTTPS, the request origin, and a live cookie. SSE and direct saves run after the auth permit is released;
+    /// direct saves get the longer capture deadline once the session is confirmed.
+    /// </summary>
     private static async ValueTask<object?> AuthorizeAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next,
         OwnerAuthAccess access)
     {
@@ -60,13 +68,14 @@ internal static class WorkspaceReadEndpoints
         {
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
+        var isDirectSave = DirectSaveEndpoints.IsDirectSave(context);
         var requestAborted = context.RequestAborted;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
         deadline.CancelAfter(RequestDeadline);
         context.RequestAborted = deadline.Token;
         try
         {
-            return await access.LimitAsync(invocation, async _ =>
+            var admission = await access.LimitAsync(invocation, async _ =>
             {
                 var owner = services.GetRequiredService<OwnerAuthStore>();
                 if (await owner.FindSessionAsync(context, deadline.Token) is not { } session)
@@ -74,8 +83,14 @@ internal static class WorkspaceReadEndpoints
                     return Results.Unauthorized();
                 }
                 context.Items[typeof(Session)] = session;
-                return await next(invocation);
+                return isDirectSave ? AdmittedOutsidePermit : await next(invocation);
             }, isCredentialAttempt: false, isPairingAttempt: false);
+            if (!ReferenceEquals(admission, AdmittedOutsidePermit))
+            {
+                return admission;
+            }
+            deadline.CancelAfter(DirectSaveEndpoints.CaptureDeadline);
+            return await next(invocation);
         }
         catch (OperationCanceledException) when (!requestAborted.IsCancellationRequested)
         {

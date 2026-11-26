@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Persistence.Entities;
@@ -8,12 +7,10 @@ namespace Violet.Infrastructure.Ingestion;
 /// <summary>Applies a Vault transition and records missing snapshots with the caller's item write.</summary>
 internal static class VaultPromotion
 {
-    private const string VisualSnapshotsKey = "visual_snapshots_enabled";
-
     /// <summary>Reads the visual snapshot opt-in; missing or non-boolean values leave it off.</summary>
     internal static async Task<bool> AreVisualSnapshotsEnabledAsync(VioletDbContext db, CancellationToken cancellationToken) =>
-        (await db.SystemSettings.Where(setting => setting.Key == VisualSnapshotsKey).Select(setting => setting.Value)
-            .FirstOrDefaultAsync(cancellationToken)).ValueKind == JsonValueKind.True;
+        CaptureSettings.ParseVisualSnapshotsEnabled(await db.SystemSettings.Where(setting => setting.Key == CaptureSettings.VisualSnapshotsKey)
+            .Select(setting => setting.Value).FirstOrDefaultAsync(cancellationToken));
 
     /// <summary>Requests missing snapshots only on promotion of an existing Stream webpage.</summary>
     internal static void Apply(VioletDbContext db, Item item, bool isExisting, bool areVisualSnapshotsEnabled)

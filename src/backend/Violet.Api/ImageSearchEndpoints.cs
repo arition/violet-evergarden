@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Net.Http.Headers;
 using Violet.Infrastructure.Search;
 
 namespace Violet.Api;
@@ -46,10 +45,7 @@ internal static class ImageSearchEndpoints
         {
             return WorkspaceFilterQuery.Invalid();
         }
-        if (!MediaTypeHeaderValue.TryParse(request.ContentType, out var contentType) ||
-            contentType.MediaType.Value is not { } mimeType ||
-            mimeType.ToLowerInvariant() is not ("image/jpeg" or "image/png" or "image/webp" or "image/gif") ||
-            request.Headers.ContentEncoding.Count != 0)
+        if (RawImageBody.ReadMimeType(request) is not { } mimeType)
         {
             return Results.Problem(statusCode: StatusCodes.Status415UnsupportedMediaType,
                 detail: "Send raw JPEG, PNG, WebP, or GIF bytes with the matching Content-Type and no Content-Encoding.");
@@ -65,26 +61,13 @@ internal static class ImageSearchEndpoints
         }
         try
         {
-            // Reserve one extra byte for a body with no declared length so an exact-limit upload can pass.
-            var uploadBytes = new byte[request.ContentLength is { } declaredLength ? (int)declaredLength : MaxUploadBytes + 1];
-            var byteCount = await request.Body.ReadAtLeastAsync(uploadBytes, uploadBytes.Length, throwOnEndOfStream: false, cancellationToken);
-            if (byteCount > MaxUploadBytes)
+            var upload = await RawImageBody.ReadAsync(request, MaxUploadBytes, cancellationToken);
+            return upload.Status switch
             {
-                return UploadTooLarge();
-            }
-            if (byteCount == 0 || request.ContentLength is { } expectedLength && byteCount != expectedLength)
-            {
-                return IncompleteImage();
-            }
-            return Results.Ok(await search.FindUploadedAsync(uploadBytes, byteCount, mimeType, filter, cancellationToken));
-        }
-        catch (BadHttpRequestException exception) when (exception.StatusCode == StatusCodes.Status413PayloadTooLarge)
-        {
-            return UploadTooLarge();
-        }
-        catch (BadHttpRequestException exception) when (exception.StatusCode == StatusCodes.Status400BadRequest)
-        {
-            return IncompleteImage();
+                RawImageReadStatus.TooLarge => UploadTooLarge(),
+                RawImageReadStatus.Incomplete => IncompleteImage(),
+                _ => Results.Ok(await search.FindUploadedAsync(upload.Bytes!, upload.Length, mimeType, filter, cancellationToken)),
+            };
         }
         catch (InvalidDataException)
         {

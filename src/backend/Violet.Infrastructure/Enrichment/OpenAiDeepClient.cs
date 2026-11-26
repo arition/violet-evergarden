@@ -9,8 +9,11 @@ using Pgvector;
 
 namespace Violet.Infrastructure.Enrichment;
 
-/// <summary>Calls the two fixed OpenAI-compatible operations without forwarding capture URLs or ambient credentials.</summary>
-public sealed class OpenAiDeepClient(DeepEnrichmentOptions options) : IDisposable
+/// <summary>
+/// Calls the two fixed OpenAI-compatible operations without forwarding capture URLs or ambient credentials. One transport serves
+/// every settings snapshot; each call names the snapshot whose provider it uses.
+/// </summary>
+public sealed class OpenAiDeepClient : IDisposable
 {
     private const int MaxCaptionChars = 4000;
     private const int MaxTagChars = 64;
@@ -36,7 +39,7 @@ public sealed class OpenAiDeepClient(DeepEnrichmentOptions options) : IDisposabl
     { Timeout = Timeout.InfiniteTimeSpan };
 
     /// <summary>Describes an inlined JPEG; no URL, filename, or capture metadata goes to the provider.</summary>
-    internal async Task<VisionDescription> DescribeAsync(byte[] jpeg, CancellationToken cancellationToken)
+    internal async Task<VisionDescription> DescribeAsync(DeepEnrichmentOptions options, byte[] jpeg, CancellationToken cancellationToken)
     {
         var provider = options.Vision!;
         using var response = await PostAsync(provider, new
@@ -77,7 +80,7 @@ public sealed class OpenAiDeepClient(DeepEnrichmentOptions options) : IDisposabl
     }
 
     /// <summary>Validates all batch indices and vector dimensions before returning any vectors.</summary>
-    internal async Task<Vector[]> EmbedAsync(string[] chunks, CancellationToken cancellationToken)
+    internal async Task<Vector[]> EmbedAsync(DeepEnrichmentOptions options, string[] chunks, CancellationToken cancellationToken)
     {
         var provider = options.Embeddings!;
         var payload = new Dictionary<string, object> { ["model"] = provider.Model, ["input"] = chunks, ["encoding_format"] = "float" };

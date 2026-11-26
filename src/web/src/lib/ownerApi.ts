@@ -93,3 +93,17 @@ export function isAbortError(error: unknown): boolean {
     typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
   )
 }
+
+/**
+ * Reads the `detail` of a problem response. The backend writes these itself and never repeats
+ * submitted values in them, so screens can show one when it explains a refusal better than a
+ * generic message. Returns `null` when there is none.
+ */
+export function readProblemDetail(response: OwnerApiResponse): string | null {
+  const body = response.body
+  if (typeof body !== 'object' || body === null || !('detail' in body)) {
+    return null
+  }
+  const detail = body.detail
+  return typeof detail === 'string' && detail.trim() !== '' && detail.length <= 400 ? detail : null
+}

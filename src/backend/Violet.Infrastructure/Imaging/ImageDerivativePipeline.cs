@@ -22,6 +22,11 @@ public sealed class ImageDerivativePipeline
     private const int HashSize = 32;
     private const int LowFrequencySize = 8;
     private static readonly double[,] DctBasis = CreateDctBasis();
+    private static readonly DecoderOptions RasterFormats = new()
+    {
+        Configuration = new Configuration(new JpegConfigurationModule(), new PngConfigurationModule(),
+            new WebpConfigurationModule(), new GifConfigurationModule()),
+    };
     private static readonly WebpEncoder ThumbnailEncoder = new()
     {
         FileFormat = WebpFileFormatType.Lossy,
@@ -67,6 +72,19 @@ public sealed class ImageDerivativePipeline
         image.Mutate(operation => operation.AutoOrient());
         cancellationToken.ThrowIfCancellationRequested();
         return CalculatePerceptualHash(image);
+    }
+
+    /// <summary>Recognizes JPEG, PNG, WebP, and GIF signatures without decoding pixels; returns null for anything else.</summary>
+    internal static string? DetectRasterMimeType(ReadOnlySpan<byte> bytes)
+    {
+        try
+        {
+            return Image.DetectFormat(RasterFormats, bytes).DefaultMimeType;
+        }
+        catch (Exception exception) when (exception is UnknownImageFormatException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Decodes only the first frame and leaves the caller's stream open.</summary>

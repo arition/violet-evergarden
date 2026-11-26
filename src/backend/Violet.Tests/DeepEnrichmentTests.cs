@@ -316,7 +316,7 @@ public sealed class DeepEnrichmentTests
         })));
 
     /// <summary>Waits for committed output from the designated provider instead of assuming the worker finished.</summary>
-    private static async Task<TextEmbedding[]> WaitForVectorsAsync(VioletDbContext db, Guid[] ids, int dimensions, float firstValue,
+    internal static async Task<TextEmbedding[]> WaitForVectorsAsync(VioletDbContext db, Guid[] ids, int dimensions, float firstValue,
         CancellationToken token)
     {
         while (true)
@@ -337,7 +337,7 @@ public sealed class DeepEnrichmentTests
         db.TextEmbeddings.AsNoTracking().Where(row => ids.Contains(row.ItemId)).OrderBy(row => row.ItemId).ThenBy(row => row.ChunkIndex).ToArrayAsync(token);
 
     /// <summary>Bounds waits for queue polling and mock HTTP in each scenario.</summary>
-    private static CancellationTokenSource BeginTestDeadline()
+    internal static CancellationTokenSource BeginTestDeadline()
     {
         var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestCancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(35));
@@ -351,7 +351,7 @@ public sealed class DeepEnrichmentTests
     }, context.RequestAborted);
 
     /// <summary>Returns distinguishable vectors in reverse order to check that the client honors response indices.</summary>
-    private static Task ReplyEmbeddingsAsync(HttpContext context, JsonElement payload, int dimensions, float firstValue) =>
+    internal static Task ReplyEmbeddingsAsync(HttpContext context, JsonElement payload, int dimensions, float firstValue) =>
         context.Response.WriteAsJsonAsync(new
         {
             data = ReadInputs(payload).Select((_, index) => new { index, embedding = Enumerable.Repeat(firstValue + index, dimensions) }).Reverse(),

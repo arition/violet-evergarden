@@ -133,7 +133,7 @@ public sealed class OwnerCurationEndpointsTests
     }
 
     /// <summary>Sends a request with the session cookie and, by default, the configured Origin header.</summary>
-    private static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpMethod method, string path, string? session,
+    internal static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpMethod method, string path, string? session,
         string? origin = Origin, HttpContent? content = null, string? bearer = null)
     {
         using var request = new HttpRequestMessage(method, path) { Content = content };
@@ -153,7 +153,7 @@ public sealed class OwnerCurationEndpointsTests
     }
 
     /// <summary>Serializes an optional request body.</summary>
-    private static JsonContent? Json(object? body) => body is null ? null : JsonContent.Create(body);
+    internal static JsonContent? Json(object? body) => body is null ? null : JsonContent.Create(body);
 
     /// <summary>Reads the item through the owner detail route.</summary>
     private static async Task<JsonElement> ReadItemAsync(HttpClient client, string session, Guid itemId)

@@ -37,7 +37,7 @@
 - [x] 5.2 Build the main workspace shell with tier filters (`All`, `Vault`, `Stream`, `Favorites`), media filters (`Everything`, `Webpages`, `Images`), Collections/tags sidebar, responsive Masonry Gallery and Editorial layout toggle, and live SSE item updates, and verify UI tests and `oxlint`/`oxfmt` checks pass
 - [x] 5.3 Build the unified multimodal search bar supporting natural-language queries, clipboard image paste / drag-and-drop reverse Image-to-Image search, "Find Similar" actions, and source-webpage jump links on image hits, and verify component tests cover text and image query flows
 - [x] 5.4 Build the item detail drawer/view featuring formatted Markdown Reader View, isolated `<iframe sandbox="">` single-file HTML Snapshot viewer backed by HMAC-signed URLs, optional visual screenshot viewer, one-click `Stream` -> `Vault` promotion, and distinct manual vs. AI tag controls, and verify tests confirm the snapshot iframe omits `allow-same-origin` and renders via signed URLs
-- [ ] 5.5 Build the Settings & Direct Save views (manual URL/image upload to `Vault`, `Stream` TTL config, optional `Vault` visual screenshot toggle, OpenAI-compatible VLM/embedding configuration + re-index trigger, and paired Device Token revocation), and verify tests cover settings persistence and device revocation
+- [x] 5.5 Build the Settings & Direct Save views (manual URL/image upload to `Vault`, `Stream` TTL config, optional `Vault` visual screenshot toggle, OpenAI-compatible VLM/embedding configuration + re-index trigger, and paired Device Token revocation), and verify tests cover settings persistence and device revocation
 
 ## 6. Cross-Browser Extension (Chrome, Edge, Firefox)
 

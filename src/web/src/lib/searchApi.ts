@@ -1,4 +1,5 @@
 import { callOwnerApi } from '@/lib/ownerApi'
+import { checkRasterImage, rasterImageTypes } from '@/lib/rasterImage'
 import type { OwnerApiResponse } from '@/lib/ownerApi'
 import type { LibraryItemSummary, LibraryPreview } from '@/lib/libraryApi'
 import { toLibrarySearchParams } from '@/lib/libraryView'
@@ -11,7 +12,7 @@ export const maxSearchQueryLength = 512
 export const maxQueryImageBytes = 8 * 1024 * 1024
 
 /** Image types the reverse image search route decodes. */
-export const queryImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const
+export const queryImageTypes = rasterImageTypes
 
 /**
  * One ranked capture from text or image search. `sourcePageId` and `sourcePageUrl` name the
@@ -87,19 +88,10 @@ function toImageSearchParams(filters: LibraryFilters): URLSearchParams {
 }
 
 /**
- * Checks a pasted, dropped or chosen file against the upload limits before it leaves the
+ * Checks a pasted, dropped or chosen file against the search upload limits before it leaves the
  * browser. Returns a message for the owner, or `null` when the file can be sent. The server
  * still checks the pixel limits.
  */
 export function checkQueryImage(file: Blob): string | null {
-  if (!(queryImageTypes as readonly string[]).includes(file.type)) {
-    return 'Use a JPEG, PNG, WebP or GIF image.'
-  }
-  if (file.size === 0) {
-    return 'This image is empty. Choose another one.'
-  }
-  if (file.size > maxQueryImageBytes) {
-    return 'This image is larger than 8 MB. Use a smaller copy or a screenshot.'
-  }
-  return null
+  return checkRasterImage(file, maxQueryImageBytes)
 }

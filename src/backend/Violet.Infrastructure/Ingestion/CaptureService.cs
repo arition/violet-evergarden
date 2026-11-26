@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Violet.Infrastructure.BlobStorage;
 using Violet.Infrastructure.Enrichment;
+using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Persistence.Entities;
 using Violet.Infrastructure.UrlCapture;
@@ -18,10 +19,8 @@ namespace Violet.Infrastructure.Ingestion;
 public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, BlobReferenceStore references,
     EnrichmentQueue queue, LibraryEvents events, ILogger<CaptureService> logger)
 {
-    private const string StreamTtlKey = "stream_ttl_days";
-    private const int DefaultStreamTtlDays = 30;
-    private const int MinStreamTtlDays = 1;
-    private const int MaxStreamTtlDays = 3650;
+    /// <summary>Largest encoded image a capture accepts.</summary>
+    public const int MaxImageBytes = CaptureInput.MaxImageBytes;
     private const int MaxTitleChars = 4096;
     private const int MaxMarkdownChars = 1_048_576;
 
@@ -189,7 +188,18 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
     }
 
     /// <summary>Saves a standalone image in its source context and links it to an already captured source page.</summary>
-    public async Task<CaptureResult> SaveImageAsync(ImageCaptureRequest request, CancellationToken cancellationToken)
+    public Task<CaptureResult> SaveImageAsync(ImageCaptureRequest request, CancellationToken cancellationToken) =>
+        SaveImageAsync(request, expectedMimeType: null, cancellationToken);
+
+    /// <summary>
+    /// Saves an image the owner uploaded directly to Vault. It has no page or URL context, and its bytes must be a JPEG, PNG,
+    /// WebP, or GIF matching the declared type.
+    /// </summary>
+    public Task<CaptureResult> SaveUploadedImageAsync(byte[] bytes, string mimeType, CancellationToken cancellationToken) =>
+        SaveImageAsync(new ImageCaptureRequest(nameof(StorageTier.Vault), null, bytes, null, null, null, null, null), mimeType, cancellationToken);
+
+    /// <summary>Checks an optional declared type against the detected format before any lock or write.</summary>
+    private async Task<CaptureResult> SaveImageAsync(ImageCaptureRequest request, string? expectedMimeType, CancellationToken cancellationToken)
     {
         var tier = CaptureInput.ParseTier(request.Tier);
         var url = CaptureInput.CanonicalizeUrl(request.Url, "url");
@@ -198,6 +208,11 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
         CaptureInput.CanonicalizeUrl(request.ReferrerUrl, "referrerUrl");
         CaptureInput.ValidateText(request.Title, "title", MaxTitleChars);
         var image = CaptureInput.ParseImage(request.Sha256, request.Bytes, AssetRole.Primary, request.Url ?? request.CanonicalUrl);
+        if (expectedMimeType is not null && (image.Bytes is not { } uploaded ||
+            !string.Equals(ImageDerivativePipeline.DetectRasterMimeType(uploaded), expectedMimeType, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new CaptureRejectedException("The image must be a JPEG, PNG, WebP, or GIF matching its Content-Type.");
+        }
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         // A page and all its observations take the same capture lock, so whichever arrives second can link both.
@@ -327,9 +342,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             VaultPromotion.Apply(db, item, isExisting, areVisualSnapshotsEnabled);
             return;
         }
-        var setting = await ReadSettingAsync(StreamTtlKey, cancellationToken);
-        var days = setting.ValueKind == JsonValueKind.Number && setting.TryGetInt32(out var configuredDays) && configuredDays is >= MinStreamTtlDays and <= MaxStreamTtlDays
-            ? configuredDays : DefaultStreamTtlDays;
+        var days = CaptureSettings.ParseStreamTtlDays(await ReadSettingAsync(CaptureSettings.StreamTtlKey, cancellationToken));
         item.ExpiresAt = (item.CapturedAt > now ? item.CapturedAt : now).AddDays(days);
     }
 

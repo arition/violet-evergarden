@@ -1,4 +1,5 @@
-import { callAuthApi } from '@/lib/authApi'
+import { callAuthApi, describeAuthFailure } from '@/lib/authApi'
+import type { OwnerApiResponse } from '@/lib/ownerApi'
 
 /** What this tab knows about the owner's browser session. */
 type OwnerSessionState = 'unknown' | 'active' | 'signed-out'
@@ -58,6 +59,22 @@ export async function confirmOwnerSessionOrEnd(onSessionEnded: () => void): Prom
   }
   onSessionEnded()
   return false
+}
+
+/**
+ * Checks whether a `401` ended the browser session, calling `onSessionEnded` and returning
+ * `null` when it did. For a live session or any other status, returns a message for the owner.
+ */
+export async function describeOwnerFailure(
+  response: OwnerApiResponse,
+  onSessionEnded: () => void,
+): Promise<string | null> {
+  if (response.status === 401) {
+    return (await confirmOwnerSessionOrEnd(onSessionEnded))
+      ? 'Violet couldn’t confirm your session. Try again.'
+      : null
+  }
+  return describeAuthFailure(response)
 }
 
 /**

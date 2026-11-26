@@ -11,7 +11,7 @@ pnpm test           # Vitest component tests
 pnpm test:e2e       # Playwright tests in Chromium
 ```
 
-The first `pnpm test:e2e` run needs a Chromium build for Playwright 1.65.1 (`pnpm exec playwright install chromium`). The browser tests build the app, serve it with `vite preview` on `http://localhost:4173`, and answer every `/api/auth`, library, curation, search, thumbnail, screenshot, snapshot and live event request with synthetic fixtures inside the browser. They do not start the backend or use a database. Tests against the running stack are part of the end-to-end verification task.
+The first `pnpm test:e2e` run needs a Chromium build for Playwright 1.65.1 (`pnpm exec playwright install chromium`). The browser tests build the app, serve it with `vite preview` on `http://localhost:4173`, and answer every `/api/auth`, library, curation, search, settings, direct save, thumbnail, screenshot, snapshot and live event request with synthetic fixtures inside the browser. They do not start the backend or use a database. Tests against the running stack are part of the end-to-end verification task.
 
 ## Sign-in and pairing screens
 
@@ -25,6 +25,8 @@ The app calls the owner auth routes described in the [backend README](../backend
 | `/setup`      | First-run owner setup with the operator's setup token. Linked from `/login`.           |
 | `/security`   | Turn on authenticator codes, register passkeys, and sign out.                          |
 | `/pair`       | Approve a browser extension's pairing request.                                         |
+| `/save`       | Save a page address or an image to Vault.                                              |
+| `/settings`   | Capture settings, AI providers, and paired devices.                                    |
 
 The backend has no route that reports whether setup has happened, so `/login` always shows the setup link. Setup sends the token only in the `X-Violet-Setup-Token` header; the backend refuses it once the owner exists.
 
@@ -75,3 +77,22 @@ The search stays out of the address bar and browser storage. The tab keeps the l
 - **Screenshot** shows `GET /api/library/items/{id}/screenshot` with the session cookie, scrolling inside its own frame.
 
 A Stream capture has a **Promote to Vault** button. It calls `PUT /api/library/items/{id}/promote`, reads the item again, and moves focus to the confirmation. Tags appear in two groups. **Your tags** have a solid badge and a remove button. **Suggested by AI** tags have a dashed outline, a sparkle icon, and **Accept** and remove buttons; accepting turns one into your tag. **Add a tag** sends a trimmed name of up to 256 characters. The tag and promotion routes are the backend's [owner curation routes](../backend/README.md#owner-curation); every change rereads the item from the server. A `401` checks the session and returns to sign-in if it has ended.
+
+## Settings
+
+`/settings` has three parts. Each reads its data when the page opens; a `401` checks the session and returns to sign-in if it has ended.
+
+- **Capture** reads and replaces the Stream retention (1 to 3,650 days) and the Vault screenshot switch through `GET` and `PUT /api/settings`. The page checks the retention before sending it and moves focus to the field when it is out of range. A new retention applies to captures from then on; items already in Stream keep their expiry.
+- **AI enrichment** reads `GET /api/auth/deep-enrichment/settings`. When the deployment manages the providers, the page lists their origins, models, and flags read-only and names the setting that lets the owner choose instead. When the operator has listed allowed endpoints, the page shows a form for image descriptions and text embeddings: an endpoint from that list, the model name, the embedding dimensions, and what to do with the API key (keep, enter a new one, or remove it). Keys go only to `PUT /api/auth/deep-enrichment/settings`, are never shown again, and leave the page when it closes. A saved key stays with its endpoint: choosing another endpoint switches the choice to no key, and a private HTTP endpoint takes none. **Re-index Text Embeddings** sends `POST /api/auth/deep-enrichment/rebuild`. The section also says whether search words go to the embedding provider.
+- **Paired devices** lists `GET /api/auth/devices`. **Revoke** asks for confirmation in a dialog, then sends `POST /api/auth/devices/{id}/revoke`, rereads the list, and moves focus to the result. Other devices stay active. New extensions are paired on `/pair`.
+
+The backend routes are described in the [backend README](../backend/README.md#owner-settings-and-direct-save) and its [owner-managed providers](../backend/README.md#owner-managed-providers) section.
+
+## Save to Vault
+
+`/save` saves a page address or an image straight to Vault.
+
+- **Save a webpage** checks that the address is a full `http` or `https` URL without a user name or password, then sends it to `POST /api/library/save/url`. The backend fetches the page with its public-address policy; the browser never requests it. The request can take up to 30 seconds.
+- **Save an image** takes one JPEG, PNG, WebP or GIF of up to 16 MB, chosen with **Choose Image** (the keyboard path), pasted, or dropped. A dropped link is refused rather than downloaded. The page shows a local preview, then sends the raw bytes with their type to `POST /api/library/save/image`.
+
+After a save, a link opens the saved item at `/items/{id}`.
