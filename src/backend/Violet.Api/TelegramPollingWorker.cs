@@ -37,10 +37,10 @@ internal sealed class TelegramPollingWorker(IConfiguration configuration, IHttpC
         using var http = clients.CreateClient(TelegramBotServices.HttpClientName);
         var options = new TelegramBotClientOptions(token) { RetryThreshold = 0 };
         var bot = new TelegramBotClient(options, http);
-        var captureTransport = new TelegramCaptureTransport(http, bot, options);
+        var transport = new TelegramBotTransport(http, bot, options);
         try
         {
-            await PollAsync(bot, captureTransport, ownerUserId, stoppingToken);
+            await PollAsync(bot, transport, ownerUserId, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -48,7 +48,7 @@ internal sealed class TelegramPollingWorker(IConfiguration configuration, IHttpC
     }
 
     /// <summary>Processes one batch at a time and backs off after a failed poll.</summary>
-    private async Task PollAsync(TelegramBotClient bot, TelegramCaptureTransport captureTransport, long ownerUserId,
+    private async Task PollAsync(TelegramBotClient bot, TelegramBotTransport transport, long ownerUserId,
         CancellationToken stoppingToken)
     {
         int? offset = null;
@@ -100,7 +100,7 @@ internal sealed class TelegramPollingWorker(IConfiguration configuration, IHttpC
                 {
                     try
                     {
-                        await allowlist.DispatchAsync(update, ownerUserId, captureTransport, stoppingToken);
+                        await allowlist.DispatchAsync(update, ownerUserId, transport, stoppingToken);
                     }
                     catch (Exception)
                     {

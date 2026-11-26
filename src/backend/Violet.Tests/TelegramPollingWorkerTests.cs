@@ -222,14 +222,14 @@ public sealed class TelegramPollingWorkerTests
         public ConcurrentQueue<string?> Received { get; } = new();
 
         /// <inheritdoc />
-        public Task HandleMessageAsync(Message message, TelegramCaptureTransport transport, CancellationToken cancellationToken)
+        public Task HandleMessageAsync(Message message, TelegramBotTransport transport, CancellationToken cancellationToken)
         {
             Received.Enqueue(message.Text);
             throw new InvalidOperationException(message.Text);
         }
 
         /// <inheritdoc />
-        public Task HandleCallbackAsync(CallbackQuery callback, CancellationToken cancellationToken)
+        public Task HandleCallbackAsync(CallbackQuery callback, TelegramBotTransport transport, CancellationToken cancellationToken)
         {
             Received.Enqueue(callback.Data);
             return Task.CompletedTask;

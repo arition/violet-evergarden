@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
@@ -24,10 +25,10 @@ namespace Violet.Tests;
 /// <summary>Feeds private messages through the polling worker, capture pipeline, and real signed reads.</summary>
 public sealed class TelegramCaptureTests
 {
-    private const long OwnerId = 4_294_967_301;
-    private const long OtherId = OwnerId + 1;
+    internal const long OwnerId = 4_294_967_301;
+    internal const long OtherId = OwnerId + 1;
     private const string Token = "123456789:synthetic-capture-token";
-    private const string SigningKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    internal const string SigningKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
     private const string Story = "Volunteers counted three kinds of moss along the river and recorded the location of each patch before the water rose.";
 
     /// <summary>Every supported payload creates a permanent item and returns buttons that open the saved resource.</summary>
@@ -76,14 +77,19 @@ public sealed class TelegramCaptureTests
         Assert.Equal(["photos/file_2.jpg", "documents/file_3.png"], telegram.DownloadPaths);
         var replies = telegram.Replies.ToArray();
         Assert.Equal([1, 2, 3, 4, 5, 6], replies.Select(ReplyTo));
-        Assert.All(replies, reply => Assert.Equal("Saved to Vault.", reply.GetProperty("text").GetString()));
+        Assert.All(replies, reply =>
+        {
+            Assert.Equal("Saved to Vault.", reply.GetProperty("text").GetString());
+            Assert.Contains("Add Tag", Buttons(reply, "callback_data").Keys);
+            Assert.Contains("Delete", Buttons(reply, "callback_data").Keys);
+        });
 
         foreach (var (url, messageId) in new[] { (bare, 1), (embedded, 2), (forwarded, 3), (captioned, 6) })
         {
             var page = Assert.Single(items, item => item.CanonicalUrl == url);
             Assert.Equal(ItemKind.Webpage, page.Kind);
             Assert.Contains(Story, page.ReadableMarkdown);
-            var buttons = Buttons(replies[messageId - 1]);
+            var buttons = Buttons(replies[messageId - 1], "url");
             Assert.Equal(url, buttons["Open Original"]);
             Assert.Equal(2, buttons.Count);
             using var snapshot = await ReadSignedAsync(client, buttons["View Snapshot"], $"/api/snapshots/{page.Id:D}/raw", "text/html");
@@ -96,14 +102,14 @@ public sealed class TelegramCaptureTests
             var image = Assert.Single(items, item => item.PrimaryAssetId == asset.Id);
             Assert.Equal(ItemKind.Image, image.Kind);
             Assert.Null(image.CanonicalUrl);
-            var button = Assert.Single(Buttons(replies[messageId - 1]));
+            var button = Assert.Single(Buttons(replies[messageId - 1], "url"));
             Assert.Equal("View Image", button.Key);
             using var original = await ReadSignedAsync(client, button.Value, $"/api/media/{asset.Id:D}/raw", mimeType);
             Assert.Equal(bytes, await original.Content.ReadAsByteArrayAsync(TestCancellation));
         }
     }
 
-    /// <summary>Without a key, captures still succeed and only the original webpage link is offered.</summary>
+    /// <summary>Without a key, captures still succeed, with actions and without signed links.</summary>
     [Fact]
     public async Task MissingSigningKeyOmitsSignedButtonsWithoutBlockingCapture()
     {
@@ -124,8 +130,8 @@ public sealed class TelegramCaptureTests
         await using var db = database.CreateContext();
         Assert.Equal(2, await db.Items.CountAsync(item => item.Tier == StorageTier.Vault, TestCancellation));
         Assert.Collection(telegram.Replies,
-            reply => Assert.Equal(new KeyValuePair<string, string>("Open Original", page), Assert.Single(Buttons(reply))),
-            reply => Assert.False(reply.TryGetProperty("reply_markup", out _)));
+            reply => Assert.Equal(new KeyValuePair<string, string>("Open Original", page), Assert.Single(Buttons(reply, "url"))),
+            reply => Assert.Empty(Buttons(reply, "url")));
         Assert.All(telegram.Replies, reply => Assert.Equal("Saved to Vault.", reply.GetProperty("text").GetString()));
     }
 
@@ -137,8 +143,8 @@ public sealed class TelegramCaptureTests
         var png = await RasterAsync(jpeg: false);
         using var telegram = new TelegramFixture([
             Message(1, new { document = Document("unauthorized", "image/png"), forward_origin = ForwardedFrom(OwnerId) }, OtherId),
-            Message(2, new { text = "/search https://publication.test/ignored" }),
-            Message(3, new { caption = "/similar", photo = new[] { Photo("command-photo", 24, 12) } }),
+            Message(2, new { text = "/unknown https://publication.test/ignored" }),
+            Message(3, new { caption = "/unknown", photo = new[] { Photo("command-photo", 24, 12) } }),
             Message(4, new { text = "http://127.0.0.1/rejected" }),
             Message(5, new { document = Document("oversize", "image/png", CaptureService.MaxImageBytes + 1) }),
             Message(6, new { document = Document("metadata-too-large", "image/png") }),
@@ -204,15 +210,16 @@ public sealed class TelegramCaptureTests
     }
 
     /// <summary>Replaces only outbound transports; the hosted worker and signed endpoints are unchanged.</summary>
-    private static WebApplicationFactory<Program> CreateApp(OwnerBootstrapTestDatabase database, TestBlobDirectory storage,
-        TelegramFixture telegram, UrlCaptureFixture origin, string? signingKey, TestLogs? logs = null) =>
-        Create(database, blobRoot: storage.Path, isSeeded: false).WithWebHostBuilder(builder => builder
+    internal static WebApplicationFactory<Program> CreateApp(OwnerBootstrapTestDatabase database, TestBlobDirectory storage,
+        TelegramFixture telegram, UrlCaptureFixture origin, string? signingKey, TestLogs? logs = null, AuthClock? clock = null) =>
+        Create(database, clock: clock, blobRoot: storage.Path, isSeeded: false).WithWebHostBuilder(builder => builder
             .ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["TelegramBot:Token"] = Token,
                 ["TelegramBot:OwnerUserId"] = FormattableString.Invariant($"{OwnerId}"),
                 ["SignedLinks:SigningKey"] = signingKey,
                 ["Renderer:BaseUrl"] = null,
+                ["HybridSearch:AllowExternalQueryEmbeddings"] = "false",
             }))
             .ConfigureServices(services =>
             {
@@ -228,7 +235,7 @@ public sealed class TelegramCaptureTests
             }));
 
     /// <summary>Opens signed resources without owner-session cookies.</summary>
-    private static HttpClient CreateReadClient(WebApplicationFactory<Program> app) => app.CreateClient(new WebApplicationFactoryClientOptions
+    internal static HttpClient CreateReadClient(WebApplicationFactory<Program> app) => app.CreateClient(new WebApplicationFactoryClientOptions
     {
         BaseAddress = new Uri(Origin),
         HandleCookies = false,
@@ -236,7 +243,7 @@ public sealed class TelegramCaptureTests
     });
 
     /// <summary>Verifies the button is scoped to the expected resource and can be opened without signing in.</summary>
-    private static async Task<HttpResponseMessage> ReadSignedAsync(HttpClient client, string url, string path, string mimeType)
+    internal static async Task<HttpResponseMessage> ReadSignedAsync(HttpClient client, string url, string path, string mimeType)
     {
         var uri = new Uri(url);
         Assert.Equal(Origin, uri.GetLeftPart(UriPartial.Authority));
@@ -247,26 +254,23 @@ public sealed class TelegramCaptureTests
         return response;
     }
 
-    /// <summary>Reads URL actions and rejects callback payloads on any confirmation button.</summary>
-    private static Dictionary<string, string> Buttons(JsonElement reply) => reply.GetProperty("reply_markup").GetProperty("inline_keyboard")
-        .EnumerateArray().SelectMany(row => row.EnumerateArray()).ToDictionary(button => button.GetProperty("text").GetString()!, button =>
-        {
-            Assert.False(button.TryGetProperty("callback_data", out _));
-            return button.GetProperty("url").GetString()!;
-        });
+    /// <summary>Reads the URL or callback payloads sent in an inline keyboard.</summary>
+    internal static Dictionary<string, string> Buttons(JsonElement reply, string property) => reply.GetProperty("reply_markup")
+        .GetProperty("inline_keyboard").EnumerateArray().SelectMany(row => row.EnumerateArray()).Where(button => button.TryGetProperty(property, out _))
+        .ToDictionary(button => button.GetProperty("text").GetString()!, button => button.GetProperty(property).GetString()!);
 
     /// <summary>Reads the incoming message ID to which the confirmation is attached.</summary>
-    private static int ReplyTo(JsonElement reply) => reply.GetProperty("reply_parameters").GetProperty("message_id").GetInt32();
+    internal static int ReplyTo(JsonElement reply) => reply.GetProperty("reply_parameters").GetProperty("message_id").GetInt32();
 
     /// <summary>Builds an update with a private chat and an independent top-level sender.</summary>
-    private static object Message(int id, object payload, long sender = OwnerId)
+    internal static object Message(int id, object payload, long sender = OwnerId, long chatId = OwnerId, string chatType = "private")
     {
         var message = JsonSerializer.SerializeToElement(payload).EnumerateObject()
             .ToDictionary(field => field.Name, field => (object)field.Value);
         message.Add("message_id", id);
         message.Add("date", 1);
         message.Add("from", new { id = sender, is_bot = false, first_name = "Sender" });
-        message.Add("chat", new { id = OwnerId, type = "private" });
+        message.Add("chat", new { id = chatId, type = chatType });
         return new { update_id = id, message };
     }
 
@@ -279,10 +283,10 @@ public sealed class TelegramCaptureTests
     };
 
     /// <summary>Describes one variant of a Telegram-compressed photo.</summary>
-    private static object Photo(string id, int width, int height) => new { file_id = id, file_unique_id = $"unique-{id}", width, height };
+    internal static object Photo(string id, int width, int height) => new { file_id = id, file_unique_id = $"unique-{id}", width, height };
 
     /// <summary>Describes the original document file, including optional Telegram metadata.</summary>
-    private static object Document(string id, string? mimeType, long? size = null) => new
+    internal static object Document(string id, string? mimeType, long? size = null) => new
     {
         file_id = id,
         file_unique_id = $"unique-{id}",
@@ -291,7 +295,7 @@ public sealed class TelegramCaptureTests
     };
 
     /// <summary>Returns fixture metadata from Telegram's getFile method.</summary>
-    private static HttpResponseMessage FileReply(string path, long? size = null) => JsonReply(new
+    internal static HttpResponseMessage FileReply(string path, long? size = null) => JsonReply(new
     {
         file_id = "file",
         file_unique_id = "file-unique",
@@ -300,7 +304,7 @@ public sealed class TelegramCaptureTests
     });
 
     /// <summary>Returns the original bytes without a media type header.</summary>
-    private static HttpResponseMessage Download(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+    internal static HttpResponseMessage Download(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
 
     /// <summary>Streams original bytes without advertising a Content-Length header.</summary>
     private static HttpResponseMessage StreamWithoutLength(byte[] bytes) => new(HttpStatusCode.OK)
@@ -329,7 +333,7 @@ public sealed class TelegramCaptureTests
     private static HttpResponseMessage JsonReply(object result) => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { ok = true, result }) };
 
     /// <summary>Creates a small synthetic raster in the format sent by the test.</summary>
-    private static async Task<byte[]> RasterAsync(bool jpeg)
+    internal static async Task<byte[]> RasterAsync(bool jpeg)
     {
         using var image = new Image<Rgba32>(24, 12, new Rgba32(40, 70, 110));
         using var stream = new MemoryStream();
@@ -344,18 +348,43 @@ public sealed class TelegramCaptureTests
         return stream.ToArray();
     }
 
-    /// <summary>Serves a single poll batch, records replies, and holds the next poll until host shutdown.</summary>
-    private sealed class TelegramFixture(object[] updates, Func<string, HttpResponseMessage> getFile, Func<string, HttpResponseMessage> download)
-        : HttpMessageHandler
+    /// <summary>Serves scripted Bot API batches and records outgoing messages and callback acknowledgements.</summary>
+    internal sealed class TelegramFixture : HttpMessageHandler
     {
-        private readonly TaskCompletionSource batchFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int polls;
+        private readonly Channel<object[]> pending = Channel.CreateUnbounded<object[]>();
+        private readonly Channel<int> acknowledgedOffsets = Channel.CreateUnbounded<int>();
+        private readonly Func<string, HttpResponseMessage>? getFile;
+        private readonly Func<string, HttpResponseMessage>? download;
+        private int nextMessageId = 100;
         internal ConcurrentQueue<string> FileIds { get; } = new();
         internal ConcurrentQueue<string> DownloadPaths { get; } = new();
-        internal ConcurrentQueue<JsonElement> Replies { get; } = new();
+        internal ConcurrentQueue<SentMessage> Sent { get; } = new();
+        internal ConcurrentQueue<JsonElement> Answers { get; } = new();
+        internal IEnumerable<JsonElement> Replies => Sent.Select(message => message.Body);
 
-        /// <summary>Waits for an offset acknowledging all updates in the batch.</summary>
-        internal Task WaitForBatchAsync() => batchFinished.Task.WaitAsync(TimeSpan.FromSeconds(25), TestCancellation);
+        /// <summary>Optionally queues one batch before starting the host.</summary>
+        internal TelegramFixture(object[]? initial = null, Func<string, HttpResponseMessage>? getFile = null,
+            Func<string, HttpResponseMessage>? download = null)
+        {
+            this.getFile = getFile;
+            this.download = download;
+            if (initial is not null)
+            {
+                pending.Writer.TryWrite(initial);
+            }
+        }
+
+        /// <summary>Waits for the next offset, which acknowledges the updates and their side effects.</summary>
+        internal Task<int> WaitForBatchAsync() => acknowledgedOffsets.Reader.ReadAsync(TestCancellation).AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(25), TestCancellation);
+
+        /// <summary>Supplies another batch and waits until the worker has handled it.</summary>
+        internal async Task SendAsync(params object[] updates)
+        {
+            await pending.Writer.WriteAsync(updates, TestCancellation);
+            var lastId = updates.Max(update => JsonSerializer.SerializeToElement(update).GetProperty("update_id").GetInt32());
+            Assert.Equal(lastId + 1, await WaitForBatchAsync());
+        }
 
         /// <inheritdoc />
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -369,7 +398,7 @@ public sealed class TelegramCaptureTests
                 Assert.Equal(HttpMethod.Get, request.Method);
                 var relativePath = path[filePrefix.Length..];
                 DownloadPaths.Enqueue(relativePath);
-                return download(relativePath);
+                return download?.Invoke(relativePath) ?? throw new InvalidOperationException("Unexpected file download.");
             }
 
             Assert.Equal(HttpMethod.Post, request.Method);
@@ -377,30 +406,47 @@ public sealed class TelegramCaptureTests
             switch (path)
             {
                 case $"/bot{Token}/getUpdates":
-                    if (Interlocked.Increment(ref polls) == 1)
+                    if (body.TryGetProperty("offset", out var offset))
                     {
-                        return JsonReply(updates);
+                        await acknowledgedOffsets.Writer.WriteAsync(offset.GetInt32(), cancellationToken);
                     }
-                    Assert.Equal(updates.Length + 1, body.GetProperty("offset").GetInt32());
-                    batchFinished.TrySetResult();
-                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-                    throw new InvalidOperationException("Expected the held poll to be canceled.");
+                    return JsonReply(await pending.Reader.ReadAsync(cancellationToken));
                 case $"/bot{Token}/getFile":
                     var id = body.GetProperty("file_id").GetString()!;
                     FileIds.Enqueue(id);
-                    return getFile(id);
+                    return getFile?.Invoke(id) ?? throw new InvalidOperationException("Unexpected file request.");
                 case $"/bot{Token}/sendMessage":
                     Assert.Equal(OwnerId, body.GetProperty("chat_id").GetInt64());
-                    Replies.Enqueue(body);
-                    return JsonReply(new { message_id = 100, date = 1, chat = new { id = OwnerId, type = "private" } });
+                    var sent = new SentMessage(Interlocked.Increment(ref nextMessageId), body);
+                    Sent.Enqueue(sent);
+                    return JsonReply(sent.AsIncoming());
+                case $"/bot{Token}/answerCallbackQuery":
+                    Answers.Enqueue(body);
+                    return JsonReply(true);
                 default:
                     throw new InvalidOperationException("Unexpected Bot API request.");
             }
         }
     }
 
+    /// <summary>A sent message that the test can use as the origin of a callback or reply.</summary>
+    internal sealed record SentMessage(int Id, JsonElement Body)
+    {
+        internal string Text => Body.GetProperty("text").GetString()!;
+
+        /// <summary>Returns the Telegram message shape, with optional changes for negative scope tests.</summary>
+        internal object AsIncoming(int? messageId = null, long chatId = OwnerId, string chatType = "private", int date = 1) => new
+        {
+            message_id = messageId ?? Id,
+            date,
+            chat = new { id = chatId, type = chatType },
+            from = new { id = 123456789, is_bot = true, first_name = "Violet" },
+            text = Text,
+        };
+    }
+
     /// <summary>Captures formatted log entries and exceptions so tests can check for accidental disclosure.</summary>
-    private sealed class TestLogs : ILoggerProvider, ILogger
+    internal sealed class TestLogs : ILoggerProvider, ILogger
     {
         internal ConcurrentQueue<string> Entries { get; } = new();
 

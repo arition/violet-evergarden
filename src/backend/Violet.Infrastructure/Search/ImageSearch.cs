@@ -16,6 +16,8 @@ namespace Violet.Infrastructure.Search;
 /// <summary>Finds indexed images using byte identity, perceptual hash, and local SigLIP similarity.</summary>
 public sealed class ImageSearch(VioletDbContext db, LocalEnrichmentModels models)
 {
+    /// <summary>Maximum encoded size of a reverse image query.</summary>
+    public const int MaxUploadBytes = 8 * 1024 * 1024;
     private const int MaxQueryPixels = 8_000_000;
     private const int MaxQueryEdge = 8192;
     private const int MaxHammingDistance = 8;
@@ -40,9 +42,16 @@ public sealed class ImageSearch(VioletDbContext db, LocalEnrichmentModels models
     }
 
     /// <summary>Reads an ephemeral query from bounded bytes and performs a read-only search.</summary>
-    public async Task<ImageSearchHit[]> FindUploadedAsync(byte[] bytes, int length, string mimeType, WorkspaceFilter filter,
+    public async Task<ImageSearchHit[]> FindUploadedAsync(byte[] bytes, int length, string? mimeType, WorkspaceFilter filter,
         CancellationToken cancellationToken)
     {
+        if (length <= 0 || length > MaxUploadBytes || length > bytes.Length)
+        {
+            throw new InvalidDataException("The query image must be nonempty and at most 8 MiB.");
+        }
+        // Telegram photos may arrive without a declared raster type. Web uploads still validate their Content-Type.
+        mimeType ??= ImageDerivativePipeline.DetectRasterMimeType(bytes.AsSpan(0, length)) ??
+            throw new InvalidDataException("The query image must be JPEG, PNG, WebP, or GIF.");
         var querySignals = await ExtractUploadSignalsAsync(bytes, length, mimeType, cancellationToken);
         return await FindAsync(querySignals, filter, excludedItemId: null, cancellationToken);
     }

@@ -2,27 +2,30 @@ using System.Net;
 using Telegram.Bot;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.ReplyMarkups;
-using Violet.Infrastructure.Ingestion;
 
 namespace Violet.Api;
 
-/// <summary>Uses the poller's configured connection to fetch originals and reply to the authorized chat.</summary>
-internal sealed class TelegramCaptureTransport(HttpClient http, TelegramBotClient bot, TelegramBotClientOptions options)
+/// <summary>Uses the poller's configured connection to download files, send replies, and answer callbacks in the owner chat.</summary>
+internal sealed class TelegramBotTransport(HttpClient http, TelegramBotClient bot, TelegramBotClientOptions options)
 {
-    private const int MaxFileBytes = CaptureService.MaxImageBytes;
+    private const int MaxFileIdChars = 1024;
     private const int MaxFilePathChars = 1024;
     private const int ReadChunkBytes = 64 * 1024;
 
+    /// <summary>Checks that the reply or callback references a message from this bot.</summary>
+    internal bool IsBotMessage(Message message) => message is { Id: > 0, SenderChat: null, SenderBusinessBot: null, From: { IsBot: true } from } &&
+        from.Id == options.BotId && message.Date > DateTime.UnixEpoch;
+
     /// <summary>Downloads one file without trusting Telegram's advertised byte count or following redirects.</summary>
-    internal async Task<byte[]> DownloadAsync(string fileId, long? declaredByteSize, CancellationToken cancellationToken)
+    internal async Task<byte[]> DownloadAsync(string fileId, long? declaredByteSize, int maxFileBytes, CancellationToken cancellationToken)
     {
-        if (declaredByteSize is <= 0 or > MaxFileBytes)
+        if (fileId.Length is 0 or > MaxFileIdChars || declaredByteSize is <= 0 || declaredByteSize > maxFileBytes)
         {
             throw InvalidDownload();
         }
 
         var file = await bot.GetFile(fileId, cancellationToken);
-        if (file.FileSize is <= 0 or > MaxFileBytes || !IsSafeFilePath(file.FilePath))
+        if (file.FileSize is <= 0 || file.FileSize > maxFileBytes || !IsSafeFilePath(file.FilePath))
         {
             throw InvalidDownload();
         }
@@ -31,7 +34,7 @@ internal sealed class TelegramCaptureTransport(HttpClient http, TelegramBotClien
         using var response = await http.GetAsync($"{options.BaseFileUrl}/{file.FilePath}", HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var headers = response.Content.Headers;
         var expectedBytes = headers.ContentLength ?? file.FileSize ?? declaredByteSize;
-        if (response.StatusCode != HttpStatusCode.OK || expectedBytes is <= 0 or > MaxFileBytes ||
+        if (response.StatusCode != HttpStatusCode.OK || expectedBytes is <= 0 || expectedBytes > maxFileBytes ||
             (file.FileSize is not null && file.FileSize != expectedBytes) || (declaredByteSize is not null && declaredByteSize != expectedBytes) ||
             headers.ContentEncoding.Any(encoding => !encoding.Equals("identity", StringComparison.OrdinalIgnoreCase)))
         {
@@ -39,15 +42,18 @@ internal sealed class TelegramCaptureTransport(HttpClient http, TelegramBotClien
         }
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        return await ReadBoundedFileAsync(stream, expectedBytes, cancellationToken);
+        return await ReadBoundedFileAsync(stream, expectedBytes, maxFileBytes, cancellationToken);
     }
 
-    /// <summary>Replies to the incoming message without generating previews of shared links.</summary>
-    internal Task ReplyAsync(Message message, string text, List<InlineKeyboardButton> buttons, CancellationToken cancellationToken) =>
+    /// <summary>Sends plain text with link previews disabled, so stored text cannot inject markup or remote previews.</summary>
+    internal Task<Message> ReplyAsync(Message message, string text, ReplyMarkup? markup, CancellationToken cancellationToken) =>
         bot.SendMessage(message.Chat.Id, text,
             replyParameters: new ReplyParameters { MessageId = message.Id, AllowSendingWithoutReply = true },
-            replyMarkup: buttons.Count == 0 ? null : new InlineKeyboardMarkup([buttons]),
-            linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true }, cancellationToken: cancellationToken);
+            replyMarkup: markup, linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true }, cancellationToken: cancellationToken);
+
+    /// <summary>Dismisses the progress indicator in the client that sent the callback.</summary>
+    internal Task AnswerAsync(CallbackQuery callback, string? notice, CancellationToken cancellationToken) =>
+        bot.AnswerCallbackQuery(callback.Id, notice, cancellationToken: cancellationToken);
 
     /// <summary>Accepts relative Bot API file paths whose segments contain only safe filename characters.</summary>
     private static bool IsSafeFilePath(string? path)
@@ -74,8 +80,8 @@ internal sealed class TelegramCaptureTransport(HttpClient http, TelegramBotClien
         return true;
     }
 
-    /// <summary>Reads at most the capture limit plus one byte without preallocating 16 MiB when no length is advertised.</summary>
-    private static async Task<byte[]> ReadBoundedFileAsync(Stream stream, long? expectedBytes, CancellationToken cancellationToken)
+    /// <summary>Reads at most the caller's limit plus one byte, without preallocating the maximum for unknown lengths.</summary>
+    private static async Task<byte[]> ReadBoundedFileAsync(Stream stream, long? expectedBytes, int maxFileBytes, CancellationToken cancellationToken)
     {
         if (expectedBytes is { } exactBytes)
         {
@@ -91,9 +97,9 @@ internal sealed class TelegramCaptureTransport(HttpClient http, TelegramBotClien
         using var bytes = new MemoryStream();
         var chunk = new byte[ReadChunkBytes];
         int bytesRead;
-        while ((bytesRead = await stream.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, MaxFileBytes - bytes.Length + 1)), cancellationToken)) != 0)
+        while ((bytesRead = await stream.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, maxFileBytes - bytes.Length + 1)), cancellationToken)) != 0)
         {
-            if (bytes.Length + bytesRead > MaxFileBytes)
+            if (bytes.Length + bytesRead > maxFileBytes)
             {
                 throw InvalidDownload();
             }
@@ -107,5 +113,5 @@ internal sealed class TelegramCaptureTransport(HttpClient http, TelegramBotClien
     }
 
     /// <summary>Rejects incomplete or unsupported downloads without including the token or the file path.</summary>
-    private static InvalidDataException InvalidDownload() => new("Telegram did not return a complete file within the capture limit.");
+    private static InvalidDataException InvalidDownload() => new("Telegram did not return a complete file within the size limit.");
 }

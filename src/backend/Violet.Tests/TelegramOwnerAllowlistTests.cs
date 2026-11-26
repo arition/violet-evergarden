@@ -98,10 +98,10 @@ public sealed class TelegramOwnerAllowlistTests
     private static HttpClient CreateUnusedHttpClient() => new(new UrlCaptureFixture(_ => throw new InvalidOperationException("Unexpected request.")));
 
     /// <summary>Supplies a synthetic connection for private-chat dispatch.</summary>
-    private static TelegramCaptureTransport CreateTransport(HttpClient http)
+    private static TelegramBotTransport CreateTransport(HttpClient http)
     {
         var options = new TelegramBotClientOptions("123456789:synthetic-telegram-token");
-        return new TelegramCaptureTransport(http, new TelegramBotClient(options, http), options);
+        return new TelegramBotTransport(http, new TelegramBotClient(options, http), options);
     }
 
     /// <summary>Records every invocation of the downstream handler seam.</summary>
@@ -110,14 +110,14 @@ public sealed class TelegramOwnerAllowlistTests
         public List<object> Received { get; } = [];
 
         /// <inheritdoc />
-        public Task HandleMessageAsync(Message message, TelegramCaptureTransport transport, CancellationToken cancellationToken)
+        public Task HandleMessageAsync(Message message, TelegramBotTransport transport, CancellationToken cancellationToken)
         {
             Received.Add(message);
             return Task.CompletedTask;
         }
 
         /// <inheritdoc />
-        public Task HandleCallbackAsync(CallbackQuery callback, CancellationToken cancellationToken)
+        public Task HandleCallbackAsync(CallbackQuery callback, TelegramBotTransport transport, CancellationToken cancellationToken)
         {
             Received.Add(callback);
             return Task.CompletedTask;

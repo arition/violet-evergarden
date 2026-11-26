@@ -13,7 +13,7 @@ namespace Violet.Api;
 /// <summary>Maps search, library reads, owner curation, thumbnails, screenshots, and live events using the owner browser transport and session policy.</summary>
 internal static class WorkspaceReadEndpoints
 {
-    private const int MaxQueryChars = 512;
+    internal const int MaxQueryChars = 512;
     private const int MaxThumbnailBytes = 1024 * 1024;
     private const int MaxScreenshotBytes = 16 * 1024 * 1024;
     private static readonly TimeSpan RequestDeadline = TimeSpan.FromSeconds(5);
@@ -106,12 +106,15 @@ internal static class WorkspaceReadEndpoints
         }
     }
 
+    /// <summary>Shares the text query limit with the Telegram search command.</summary>
+    internal static bool IsValidSearchQuery(ReadOnlySpan<char> query) =>
+        query.Length <= MaxQueryChars && !query.IsWhiteSpace() && !query.Contains('\0');
+
     /// <summary>Validates the query and preserves the standalone keyword path for latency-sensitive reads.</summary>
     private static async Task<IResult> SearchAsync(HttpContext context, LexicalSearch lexical, HybridSearch hybrid)
     {
         var queryValues = context.Request.Query["q"];
-        if (queryValues.Count != 1 || queryValues[0] is not { Length: <= MaxQueryChars } query ||
-            string.IsNullOrWhiteSpace(query) || query.Contains('\0'))
+        if (queryValues.Count != 1 || queryValues[0] is not { } query || !IsValidSearchQuery(query))
         {
             return Results.Problem(statusCode: StatusCodes.Status400BadRequest,
                 detail: $"A single non-blank q of at most {MaxQueryChars} characters is required; null characters are not allowed.");

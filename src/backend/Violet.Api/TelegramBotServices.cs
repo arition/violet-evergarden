@@ -33,7 +33,11 @@ internal static class TelegramBotServices
             },
         });
         services.AddSingleton<TelegramOwnerAllowlist>();
-        services.AddScoped<ITelegramUpdateHandler, TelegramCaptureHandler>();
+        services.AddSingleton<TelegramActionState>();
+        services.AddScoped<TelegramItemReplies>();
+        services.AddScoped<TelegramCaptureHandler>();
+        services.AddScoped<TelegramItemActions>();
+        services.AddScoped<ITelegramUpdateHandler, TelegramUpdateHandler>();
         services.AddHostedService<TelegramPollingWorker>();
     }
 }

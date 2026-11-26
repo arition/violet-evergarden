@@ -205,12 +205,12 @@ public sealed class StreamRetentionTests
         var originalPath = Assert.Single(test.Files(), filename => Path.GetFileName(filename) == hash);
         File.Delete(originalPath);
         Directory.CreateDirectory(originalPath);
-        var logger = new RecordingLogger<StreamRetentionReaper>();
+        var logger = new RecordingLogger<ItemDeletion>();
 
         try
         {
             await using var db = PostgresTestDatabase.CreateContext();
-            var reaped = await new StreamRetentionReaper(db, new BlobReferenceStore(db, test.Blobs), logger)
+            var reaped = await new StreamRetentionReaper(db, new ItemDeletion(db, new BlobReferenceStore(db, test.Blobs), logger))
                 .ReapBatchAsync(DateTimeOffset.UtcNow, test.Token);
             Assert.Equal(1, reaped);
         }
@@ -227,6 +227,44 @@ public sealed class StreamRetentionTests
         Assert.Empty(test.Files());
     }
 
+    /// <summary>An in-flight capture cannot lose shared files when explicit deletion removes the other item.</summary>
+    [Fact]
+    public async Task ConcurrentCapturePreservesSharedBlobsDuringExplicitItemDeletion()
+    {
+        await using var test = new CaptureTestHost();
+        var (bytes, hash) = await test.MakePngAsync();
+        var existing = await test.PostAsync<CapturedItem>("image", new { tier = "Vault", url = $"{test.BaseUrl}/to-delete", bytes });
+        var thumbnail = await test.Db.Assets.Where(asset => asset.Sha256 == hash).Select(asset => asset.ThumbnailBlob).SingleAsync(test.Token);
+        await using var blocker = PostgresTestDatabase.CreateContext();
+        await blocker.Database.OpenConnectionAsync(test.Token);
+        var blockerPid = ((NpgsqlConnection)blocker.Database.GetDbConnection()).ProcessID;
+        Task<bool> deletion;
+        Task<CapturedItem> capture;
+        await using (var transaction = await blocker.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, test.Token))
+        {
+            await new BlobReferenceStore(blocker, test.Blobs).LockReferencesAsync([hash, Assert.IsType<string>(thumbnail)], test.Token);
+            deletion = DeleteItemAsync(test, existing.Id);
+            await WaitForBlockedSessionsAsync(test, blockerPid, 1);
+            capture = test.PostAsync<CapturedItem>("image", new { tier = "Vault", url = $"{test.BaseUrl}/concurrent-save", bytes });
+            await WaitForBlockedSessionsAsync(test, blockerPid, 2);
+            await transaction.CommitAsync(test.Token);
+        }
+        Assert.True(await deletion);
+        var saved = await test.ItemAsync((await capture).Id);
+        await test.VerifyAsync(HttpMethod.Get, $"/api/items/{existing.Id}/curation", HttpStatusCode.NotFound);
+        var asset = await test.Db.Assets.SingleAsync(asset => asset.Id == saved.PrimaryAssetId, test.Token);
+        Assert.Equal(bytes, await test.ReadBlobAsync(hash));
+        await test.Blobs.VerifyAsync(Assert.IsType<string>(asset.ThumbnailBlob), cancellationToken: test.Token);
+    }
+
+    /// <summary>Runs one explicit item deletion on an independent connection.</summary>
+    private static async Task<bool> DeleteItemAsync(CaptureTestHost test, Guid itemId)
+    {
+        await using var db = PostgresTestDatabase.CreateContext();
+        return await new ItemDeletion(db, new BlobReferenceStore(db, test.Blobs), NullLogger<ItemDeletion>.Instance)
+            .DeleteAsync(itemId, test.Token);
+    }
+
     /// <summary>Backdates committed captures so ordinary retention can run without waiting for the TTL.</summary>
     private static Task<int> ExpireAsync(CaptureTestHost test, Guid[] ids)
     {
@@ -239,7 +277,7 @@ public sealed class StreamRetentionTests
     private static async Task<int> ReapAsync(CaptureTestHost test)
     {
         await using var db = PostgresTestDatabase.CreateContext();
-        return await new StreamRetentionReaper(db, new BlobReferenceStore(db, test.Blobs), NullLogger<StreamRetentionReaper>.Instance)
+        return await new StreamRetentionReaper(db, new ItemDeletion(db, new BlobReferenceStore(db, test.Blobs), NullLogger<ItemDeletion>.Instance))
             .ReapBatchAsync(DateTimeOffset.UtcNow, test.Token);
     }
 

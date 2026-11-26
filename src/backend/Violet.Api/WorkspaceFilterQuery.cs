@@ -9,7 +9,7 @@ internal static class WorkspaceFilterQuery
     /// <summary>Parses one value per filter using the workspace's tier and media names.</summary>
     internal static bool TryParse(IQueryCollection query, out WorkspaceFilter filter)
     {
-        filter = new(null, null, false);
+        filter = WorkspaceFilter.All;
         var tiers = query["tier"];
         var media = query["media"];
         var tier = tiers.Count == 0 ? "All" : tiers[0];

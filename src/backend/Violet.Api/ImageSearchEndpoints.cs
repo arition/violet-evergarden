@@ -6,14 +6,13 @@ namespace Violet.Api;
 /// <summary>Maps stored-image similarity and ephemeral reverse image searches inside the owner workspace.</summary>
 internal static class ImageSearchEndpoints
 {
-    private const int MaxUploadBytes = 8 * 1024 * 1024;
     private static readonly SemaphoreSlim UploadSlot = new(1, 1);
 
     /// <summary>Uses the workspace filter to authenticate both routes before the upload body is read.</summary>
     internal static void MapImageSearch(this RouteGroupBuilder routes)
     {
         routes.MapGet("/items/{id:guid}/similar", FindSimilarAsync);
-        routes.MapPost("/search/image", FindUploadedAsync).WithMetadata(new RequestSizeLimitAttribute(MaxUploadBytes));
+        routes.MapPost("/search/image", FindUploadedAsync).WithMetadata(new RequestSizeLimitAttribute(ImageSearch.MaxUploadBytes));
     }
 
     /// <summary>Accepts an optional asset selection for images displayed on a webpage hit.</summary>
@@ -50,7 +49,7 @@ internal static class ImageSearchEndpoints
             return Results.Problem(statusCode: StatusCodes.Status415UnsupportedMediaType,
                 detail: "Send raw JPEG, PNG, WebP, or GIF bytes with the matching Content-Type and no Content-Encoding.");
         }
-        if (request.ContentLength > MaxUploadBytes)
+        if (request.ContentLength > ImageSearch.MaxUploadBytes)
         {
             return UploadTooLarge();
         }
@@ -61,7 +60,7 @@ internal static class ImageSearchEndpoints
         }
         try
         {
-            var upload = await RawImageBody.ReadAsync(request, MaxUploadBytes, cancellationToken);
+            var upload = await RawImageBody.ReadAsync(request, ImageSearch.MaxUploadBytes, cancellationToken);
             return upload.Status switch
             {
                 RawImageReadStatus.TooLarge => UploadTooLarge(),

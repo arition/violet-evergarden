@@ -51,6 +51,7 @@ builder.Services.AddDeepEnrichment();
 builder.Services.AddSingleton<LibraryEvents>();
 builder.Services.AddScoped<EnrichmentQueue>();
 builder.Services.AddHostedService<EnrichmentWorker>();
+builder.Services.AddScoped<ItemDeletion>();
 builder.Services.AddScoped<StreamRetentionReaper>();
 builder.Services.AddHostedService<StreamRetentionWorker>();
 builder.Services.AddTelegramBot();
