@@ -10,7 +10,7 @@ using Violet.Infrastructure.Search;
 
 namespace Violet.Infrastructure.Library;
 
-/// <summary>Lists captures newest first and summarizes the owner's collections and tags for the workspace.</summary>
+/// <summary>Lists captures newest first, reads one capture, and summarizes the owner's collections and tags for the workspace.</summary>
 public sealed partial class LibraryBrowser(VioletDbContext db)
 {
     /// <summary>Page size used when the caller does not ask for one.</summary>
@@ -33,14 +33,7 @@ public sealed partial class LibraryBrowser(VioletDbContext db)
     public async Task<LibraryPage> ListAsync(WorkspaceFilter filter, LibraryScope scope, LibraryCursor? after, int limit,
         CancellationToken cancellationToken)
     {
-        var rows = await db.Database.SqlQueryRaw<LibraryRow>("""
-            SELECT i.id AS "Id", i.kind AS "Kind", i.tier AS "Tier", i.title AS "Title",
-                i.canonical_url AS "CanonicalUrl", i.domain AS "Domain", i.captured_at AS "CapturedAt",
-                i.expires_at AS "ExpiresAt", i.is_favorite AS "IsFavorite",
-                left(i.readable_markdown, @markdown_chars) AS "MarkdownPrefix",
-                a.id AS "AssetId", a.width AS "Width", a.height AS "Height", a.thumbnail_blob IS NOT NULL AS "HasThumbnail"
-            FROM items i
-            LEFT JOIN assets a ON a.id = i.primary_asset_id
+        var rows = await db.Database.SqlQueryRaw<LibraryRow>(ItemProjectionSql + """
             WHERE (@tier IS NULL OR i.tier = @tier)
                 AND (@kind IS NULL OR i.kind = @kind)
                 AND (NOT @favorites_only OR i.is_favorite)
@@ -62,11 +55,20 @@ public sealed partial class LibraryBrowser(VioletDbContext db)
             new NpgsqlParameter<Guid?>("after_id", NpgsqlDbType.Uuid) { TypedValue = after?.Id },
             new NpgsqlParameter<int>("row_limit", limit + 1)).ToArrayAsync(cancellationToken);
 
-        var page = rows.Take(limit).Select(row => new LibraryItem(row.Id, row.Kind, row.Tier, row.Title, row.CanonicalUrl, row.Domain,
-            row.CapturedAt, row.ExpiresAt, row.IsFavorite, ToExcerpt(row.MarkdownPrefix),
-            row.AssetId is { } assetId ? new SearchPreview(assetId, row.Width!.Value, row.Height!.Value, row.HasThumbnail) : null)).ToArray();
+        var page = rows.Take(limit).Select(ToItem).ToArray();
         var nextCursor = rows.Length > limit ? new LibraryCursor(page[^1].CapturedAt, page[^1].Id).Encode() : null;
         return new LibraryPage(page, nextCursor);
+    }
+
+    /// <summary>Reads one capture in the same shape as a listed item, or <see langword="null" /> if it does not exist.</summary>
+    public async Task<LibraryItem?> FindAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var rows = await db.Database.SqlQueryRaw<LibraryRow>(ItemProjectionSql + """
+            WHERE i.id = @id
+            """,
+            new NpgsqlParameter<int>("markdown_chars", MarkdownPrefixChars),
+            new NpgsqlParameter<Guid>("id", id)).ToArrayAsync(cancellationToken);
+        return rows.Length == 0 ? null : ToItem(rows[0]);
     }
 
     /// <summary>Counts items per collection, including empty collections, and items per tag in use regardless of provenance.</summary>
@@ -88,6 +90,26 @@ public sealed partial class LibraryBrowser(VioletDbContext db)
             """).ToArrayAsync(cancellationToken);
         return new LibraryFacets(collections, tags);
     }
+
+    /// <summary>
+    /// Selects the listed fields of items aliased <c>i</c> and their primary asset. Callers append the <c>WHERE</c> clause and
+    /// supply <c>@markdown_chars</c>.
+    /// </summary>
+    private const string ItemProjectionSql = """
+        SELECT i.id AS "Id", i.kind AS "Kind", i.tier AS "Tier", i.title AS "Title",
+            i.canonical_url AS "CanonicalUrl", i.domain AS "Domain", i.captured_at AS "CapturedAt",
+            i.expires_at AS "ExpiresAt", i.is_favorite AS "IsFavorite",
+            left(i.readable_markdown, @markdown_chars) AS "MarkdownPrefix",
+            a.id AS "AssetId", a.width AS "Width", a.height AS "Height", a.thumbnail_blob IS NOT NULL AS "HasThumbnail"
+        FROM items i
+        LEFT JOIN assets a ON a.id = i.primary_asset_id
+
+        """;
+
+    /// <summary>Shapes a row's excerpt and preview for the API.</summary>
+    private static LibraryItem ToItem(LibraryRow row) => new(row.Id, row.Kind, row.Tier, row.Title, row.CanonicalUrl, row.Domain,
+        row.CapturedAt, row.ExpiresAt, row.IsFavorite, ToExcerpt(row.MarkdownPrefix),
+        row.AssetId is { } assetId ? new SearchPreview(assetId, row.Width!.Value, row.Height!.Value, row.HasThumbnail) : null);
 
     /// <summary>
     /// Turns the start of the readable Markdown into one line of plain text: images are dropped, links keep their text,

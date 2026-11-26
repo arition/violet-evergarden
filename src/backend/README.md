@@ -186,6 +186,8 @@ The duplicate path checks library hashes independently of vector indexing. The v
 
 Each item has `id`, `kind`, `tier`, `title`, `canonicalUrl`, `domain`, `capturedAt`, `expiresAt` (`null` for Vault), `isFavorite`, `excerpt`, and `preview`. The excerpt is plain text of at most 280 characters, taken from the start of the readable Markdown with images and formatting removed, or `null`. Clients must still render it as text. `preview` describes the primary image in the same shape as search results, or is `null`.
 
+`GET /api/library/items/{id}` returns one capture in the same shape as a listed item, or `404` if it does not exist. The web workspace opens it from a search hit's source page.
+
 `GET /api/library/facets` returns `collections` and `tags`, each with `id`, `name`, and `itemCount`. Collections appear by name, up to 200, including empty ones. Tags appear by item count and then name, up to 100, and only while at least one item has them. A tag counts each item once, whether the owner or AI added it.
 
 ### Live events

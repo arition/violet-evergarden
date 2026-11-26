@@ -11,19 +11,20 @@ pnpm test           # Vitest component tests
 pnpm test:e2e       # Playwright tests in Chromium
 ```
 
-The first `pnpm test:e2e` run needs a Chromium build for Playwright 1.65.1 (`pnpm exec playwright install chromium`). The browser tests build the app, serve it with `vite preview` on `http://localhost:4173`, and answer every `/api/auth`, library, thumbnail and live event request with synthetic fixtures inside the browser. They do not start the backend or use a database. Tests against the running stack are part of the end-to-end verification task.
+The first `pnpm test:e2e` run needs a Chromium build for Playwright 1.65.1 (`pnpm exec playwright install chromium`). The browser tests build the app, serve it with `vite preview` on `http://localhost:4173`, and answer every `/api/auth`, library, search, thumbnail and live event request with synthetic fixtures inside the browser. They do not start the backend or use a database. Tests against the running stack are part of the end-to-end verification task.
 
 ## Sign-in and pairing screens
 
 The app calls the owner auth routes described in the [backend README](../backend/README.md#owner-browser-sessions). It must be served from the same HTTPS origin as `OwnerAuth__Origin`: requests are same-origin, the browser sends the `Origin` header the backend checks, and the session lives in the backend's `HttpOnly` cookie. The app stores no credential, setup token, TOTP key, or pairing code in browser storage. On a page that is not a secure context, the screens show a notice instead of their forms.
 
-| Route       | Purpose                                                                                |
-| ----------- | -------------------------------------------------------------------------------------- |
-| `/`         | The library workspace, described below.                                                |
-| `/login`    | Password sign-in, with an authenticator code step when TOTP is on, or passkey sign-in. |
-| `/setup`    | First-run owner setup with the operator's setup token. Linked from `/login`.           |
-| `/security` | Turn on authenticator codes, register passkeys, and sign out.                          |
-| `/pair`     | Approve a browser extension's pairing request.                                         |
+| Route         | Purpose                                                                                |
+| ------------- | -------------------------------------------------------------------------------------- |
+| `/`           | The library workspace, described below.                                                |
+| `/items/{id}` | One capture's title, details, preview, excerpt and original link. Search links here.   |
+| `/login`      | Password sign-in, with an authenticator code step when TOTP is on, or passkey sign-in. |
+| `/setup`      | First-run owner setup with the operator's setup token. Linked from `/login`.           |
+| `/security`   | Turn on authenticator codes, register passkeys, and sign out.                          |
+| `/pair`       | Approve a browser extension's pairing request.                                         |
 
 The backend has no route that reports whether setup has happened, so `/login` always shows the setup link. Setup sends the token only in the `X-Violet-Setup-Token` header; the backend refuses it once the owner exists.
 
@@ -50,3 +51,17 @@ An extension should open `/pair#code=<approvalCode>`. Browsers do not send the f
 Unknown values fall back to the defaults. Switching layout does not reload items. The sidebar lists collections and tags with their item counts; on narrow screens a button opens it. Item titles link to the captured original only when its URL is `http` or `https`, and open it in a new tab without a referrer. Excerpts are shown as plain text. Thumbnails come from `/api/media/{assetId}/thumbnail` with the session cookie.
 
 The page listens to `/api/events/stream`. A notice schedules a refresh of the first page and the sidebar counts 400 ms later, and further notices in that window share it. The refresh keeps the pages already loaded and their cursor, so "Load More" neither repeats nor skips items. New items fade in; with reduced motion they appear without moving. The browser reconnects a dropped stream by itself. If the server refuses the stream or errors repeat, the page checks the session: it returns to sign-in if the session has ended, and otherwise reconnects after 2 seconds, doubling the wait up to a minute. A reconnect also refreshes, because the backend does not replay missed notices.
+
+## Search
+
+The search bar above the filters accepts text queries, images, or a click on **Find Similar** under any capture with a preview. Results replace the item list until **Clear Search** brings it back, and they follow the gallery or editorial layout.
+
+- Text queries go to `GET /api/search`, the backend's hybrid search. It has no filters, so text results cover the whole library and the page says so.
+- Paste an image into the search box, drop one on the search bar, or choose one with **Search by Image** (also the keyboard path). The page checks the type (JPEG, PNG, WebP, or GIF), the 8 MiB limit, and that only one file was given before sending the raw bytes to `POST /api/search/image`. The backend reads it in memory without storing it, and the page keeps it only to show a preview while the search is on screen. A dropped link is refused instead of fetched, so search never reaches another site.
+- **Find Similar** calls `GET /api/items/{id}/similar` with the image shown on the card or hit.
+
+Image searches use the tier and media filters and run again when they change. No search route takes a collection or tag, and the page notes that when one is selected. A new search or **Clear Search** aborts the request in flight, an answer for an older search is dropped, and every search gives up after 20 seconds. Failures show the reason and a **Try Again** button; a `401` checks the session and returns to sign-in if it has ended.
+
+Image hits show how they matched (exact, near duplicate, or visually similar with the similarity). A hit captured on a page in the library links to that page at `/items/{id}`; a hit from a page that was not captured links to the page's `http(s)` URL in a new tab without a referrer. The item page reads `GET /api/library/items/{id}`. Its **Back to Library** link returns to the last library view in the tab, which shows the same search again.
+
+The search stays out of the address bar and browser storage. The tab keeps the last query in memory so returning from an item page restores it, and forgets it on reload, sign-out, or session expiry. The words still travel in the `q` query string of `GET /api/search`, so configure the reverse proxy and any access logs to drop query strings on `/api/search`, as the [backend README](../backend/README.md#search-previews-and-live-events) advises, and keep request bodies of `/api/search/image` out of logs.

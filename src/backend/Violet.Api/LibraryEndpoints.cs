@@ -4,13 +4,15 @@ using Violet.Infrastructure.Library;
 
 namespace Violet.Api;
 
-/// <summary>Maps the read-only library listing and its collection and tag summary inside the owner workspace.</summary>
+/// <summary>Maps the read-only library listing, single-item reads, and the collection and tag summary inside the owner workspace.</summary>
 internal static class LibraryEndpoints
 {
     /// <summary>Relies on the workspace filter for the origin check, live session and deadline.</summary>
     internal static void MapLibraryReads(this RouteGroupBuilder routes)
     {
         routes.MapGet("/library/items", ListItemsAsync);
+        routes.MapGet("/library/items/{id:guid}", async (Guid id, HttpContext context, LibraryBrowser library) =>
+            await library.FindAsync(id, context.RequestAborted) is { } item ? Results.Ok(item) : Results.NotFound());
         routes.MapGet("/library/facets", async (HttpContext context, LibraryBrowser library) =>
             Results.Ok(await library.ReadFacetsAsync(context.RequestAborted)));
     }

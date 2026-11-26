@@ -34,7 +34,7 @@ interface LibraryMockOptions {
 }
 
 /** A 2x1 PNG standing in for every WebP thumbnail. */
-const thumbnailPng = Buffer.from(
+export const thumbnailPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGOI0ow/seUOAAkIAzsvjON0AAAAAElFTkSuQmCC',
   'base64',
 )

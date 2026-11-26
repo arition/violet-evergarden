@@ -2,12 +2,12 @@
 import { ImageOff } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
 import { thumbnailUrl } from '@/lib/libraryApi'
-import type { LibraryItem, LibraryPreview } from '@/lib/libraryApi'
+import type { LibraryItemSummary, LibraryPreview } from '@/lib/libraryApi'
 import { describePreviewAlt } from '@/lib/libraryItemText'
 import { cn } from '@/lib/utils'
 
 const props = defineProps<{
-  item: LibraryItem
+  item: LibraryItemSummary
   preview: LibraryPreview
   /** Crops the preview to fill a parent of fixed size instead of keeping its own aspect ratio. */
   fill?: boolean

@@ -7,6 +7,8 @@ export interface StubReply {
   status: number
   json?: unknown
   headers?: Record<string, string>
+  /** Lets a slow stub deliver its response even after the client aborted the request, testing stale-response guards. */
+  ignoreAbort?: boolean
 }
 
 /** A request the app sent to a stubbed route, as the server would see it. */
@@ -16,7 +18,11 @@ export interface RecordedRequest {
   url: string
   headers: Headers
   body: unknown
+  /** The body exactly as sent, such as the `Blob` of an image upload. */
+  rawBody: RequestInit['body']
   referrerPolicy: RequestInit['referrerPolicy']
+  /** Signal passed to `fetch`, so tests can check cancellation or ignore it to simulate races. */
+  signal: AbortSignal | null | undefined
 }
 
 /** Builds a reply from the request, for answers that depend on the query or arrive later. */
@@ -46,7 +52,9 @@ export function stubAuthApi(routes: StubRoutes) {
       url: url.href,
       headers: new Headers(init.headers),
       body,
+      rawBody: init.body,
       referrerPolicy: init.referrerPolicy,
+      signal: init.signal,
     }
     requests.push(request)
     const replies = routes[key]
@@ -56,7 +64,7 @@ export function stubAuthApi(routes: StubRoutes) {
     let reply: StubReply
     if (typeof replies === 'function') {
       reply = await replies(request)
-      init.signal?.throwIfAborted()
+      if (!reply.ignoreAbort) init.signal?.throwIfAborted()
     } else {
       const list = Array.isArray(replies) ? replies : [replies]
       const count = callCounts.get(key) ?? 0

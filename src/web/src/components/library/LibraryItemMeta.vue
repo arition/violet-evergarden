@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Archive, Star, Waves } from '@lucide/vue'
-import { Badge } from '@/components/ui/badge'
+import { Star } from '@lucide/vue'
+import LibraryTierBadge from '@/components/library/LibraryTierBadge.vue'
 import type { LibraryItem } from '@/lib/libraryApi'
 import { formatLibraryDate } from '@/lib/libraryItemText'
 
@@ -9,11 +9,7 @@ defineProps<{ item: LibraryItem }>()
 
 <template>
   <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-    <Badge :variant="item.tier === 'Vault' ? 'secondary' : 'outline'">
-      <Archive v-if="item.tier === 'Vault'" aria-hidden="true" />
-      <Waves v-else aria-hidden="true" />
-      {{ item.tier }}
-    </Badge>
+    <LibraryTierBadge :tier="item.tier" />
     <span v-if="item.isFavorite" class="inline-flex items-center gap-1 text-foreground">
       <Star aria-hidden="true" class="size-3 fill-current" />
       Favorite

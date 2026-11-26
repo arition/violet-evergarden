@@ -1,6 +1,8 @@
 import { vi } from 'vitest'
+import type { DOMWrapper } from '@vue/test-utils'
 import type { LibraryFacets, LibraryItem, LibraryPage } from '@/lib/libraryApi'
-import type { StubReply } from '@/test/authApp'
+import type { ImageSearchHit, SearchHit } from '@/lib/searchApi'
+import type { RecordedRequest, StubReply } from '@/test/authApp'
 
 /**
  * Stands in for the browser's `EventSource`, which jsdom lacks. Tests reach the open streams
@@ -90,4 +92,111 @@ export function pageReply(items: LibraryItem[], nextCursor: string | null = null
 /** A `200` reply carrying sidebar facets. */
 export function facetsReply(facets: Partial<LibraryFacets> = {}): StubReply {
   return { status: 200, json: { collections: [], tags: [], ...facets } }
+}
+
+/** Builds a text search hit from a listed item, with no source page or preview by default. */
+export function searchHit(overrides: Partial<SearchHit> = {}): SearchHit {
+  const { id, kind, tier, title, canonicalUrl, domain } = libraryItem()
+  return {
+    id,
+    kind,
+    tier,
+    title,
+    canonicalUrl,
+    domain,
+    sourcePageId: null,
+    sourcePageUrl: null,
+    preview: null,
+    ...overrides,
+  }
+}
+
+/** Builds an image search hit: an image item with a preview, matched visually by default. */
+export function imageSearchHit(overrides: Partial<ImageSearchHit> = {}): ImageSearchHit {
+  const hit = searchHit({ kind: 'Image' })
+  return {
+    ...hit,
+    preview: {
+      assetId: hit.id.replace(/^0{8}/, 'aaaaaaaa'),
+      width: 800,
+      height: 600,
+      hasThumbnail: true,
+    },
+    matchKind: 'Visual',
+    hammingDistance: null,
+    cosineSimilarity: 0.82,
+    ...overrides,
+  }
+}
+
+/**
+ * Replaces the object URL functions with fakes, since jsdom has none, so a query image can be
+ * previewed. Returns the URLs created and revoked. Call `restore()` after the test.
+ */
+export function stubObjectUrls() {
+  const created: string[] = []
+  const revoked: string[] = []
+  const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+  URL.createObjectURL = () => {
+    const url = `blob:test/${created.length + 1}`
+    created.push(url)
+    return url
+  }
+  URL.revokeObjectURL = (url) => {
+    revoked.push(url)
+  }
+  return {
+    created,
+    revoked,
+    restore() {
+      URL.createObjectURL = original.create
+      URL.revokeObjectURL = original.revoke
+    },
+  }
+}
+
+/** Reads the query string of a recorded API request as an object. */
+export function queryOf(request: RecordedRequest): Record<string, string> {
+  return Object.fromEntries(new URL(request.url).searchParams)
+}
+
+/** A reply that waits until the test releases it. */
+export function deferredReply() {
+  let release!: (reply: StubReply) => void
+  const reply = new Promise<StubReply>((resolve) => {
+    release = resolve
+  })
+  return { reply, release }
+}
+
+/** Anything that can search its own subtree: the whole app or one part of it. */
+export interface Searchable {
+  findAll(selector: string): DOMWrapper<Element>[]
+}
+
+/** Finds a `<button>` whose visible text starts with `name` (or equals `name` when `exact` is set). */
+export function buttonNamed(
+  root: Searchable,
+  name: string,
+  options: { exact?: boolean } = {},
+): DOMWrapper<HTMLButtonElement> {
+  const match = root
+    .findAll('button')
+    .find((candidate) =>
+      options.exact ? candidate.text() === name : candidate.text().startsWith(name),
+    )
+  if (match === undefined) throw new Error(`No button named ${name}`)
+  return match as DOMWrapper<HTMLButtonElement>
+}
+
+/** Finds an `<a>` whose visible text starts with `name`. */
+export function linkStartingWith(root: Searchable, name: string): DOMWrapper<HTMLAnchorElement> {
+  const match = root.findAll('a').find((candidate) => candidate.text().startsWith(name))
+  if (match === undefined) throw new Error(`No link named ${name}`)
+  return match as DOMWrapper<HTMLAnchorElement>
+}
+
+/** Reads the `<h3>` headings under `root`, stripping the hidden "opens in a new tab" text. */
+export function cardHeadings(root: Searchable): string[] {
+  return root.findAll('h3').map((heading) => heading.text().replace(/\s*\(opens.*$/, ''))
 }

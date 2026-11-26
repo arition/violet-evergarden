@@ -7,6 +7,11 @@ export interface OwnerApiRequest {
   method?: 'GET' | 'POST'
   /** JSON body. Leave undefined for routes that take no body. */
   json?: unknown
+  /**
+   * Raw body sent as-is with its own type as `Content-Type`, such as an image for reverse
+   * image search. Do not combine it with `json`.
+   */
+  blob?: Blob
   /** Extra request headers, such as the operator setup token. */
   headers?: Record<string, string>
   /** Cancels the request, for example when a newer request replaces it. */
@@ -37,13 +42,18 @@ export async function callOwnerApi<T = unknown>(
     throw new TypeError('Owner API requests must stay on this origin.')
   }
   const headers: Record<string, string> = { Accept: 'application/json', ...request.headers }
+  let body: BodyInit | undefined
   if (request.json !== undefined) {
     headers['Content-Type'] = 'application/json'
+    body = JSON.stringify(request.json)
+  } else if (request.blob !== undefined) {
+    headers['Content-Type'] = request.blob.type
+    body = request.blob
   }
   const response = await fetch(url.pathname + url.search, {
     method: request.method ?? 'GET',
     headers,
-    body: request.json === undefined ? undefined : JSON.stringify(request.json),
+    body,
     credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'error',

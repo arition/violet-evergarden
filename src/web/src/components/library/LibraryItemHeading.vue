@@ -2,10 +2,10 @@
 import { ExternalLink } from '@lucide/vue'
 import { computed } from 'vue'
 import { toExternalHref } from '@/lib/externalLink'
-import type { LibraryItem } from '@/lib/libraryApi'
+import type { LibraryItemSummary } from '@/lib/libraryApi'
 import { describeItemTitle } from '@/lib/libraryItemText'
 
-const props = defineProps<{ item: LibraryItem }>()
+const props = defineProps<{ item: LibraryItemSummary }>()
 
 const href = computed(() => toExternalHref(props.item.canonicalUrl))
 const title = computed(() => describeItemTitle(props.item))

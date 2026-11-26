@@ -79,6 +79,32 @@ public sealed class LibraryEndpointsTests
         Assert.Equal(JsonValueKind.Null, article.GetProperty("expiresAt").ValueKind);
     }
 
+    /// <summary>A single item read returns the same fields as the listing, and an unknown ID is not found.</summary>
+    [Fact]
+    public async Task ItemReadMatchesTheListedItemOrIsNotFound()
+    {
+        await using var database = await OwnerBootstrapTestDatabase.CreateAsync();
+        await using var app = Create(database);
+        using var client = CreateReadClient(app);
+        var session = await SignInAsync(app);
+        var library = await SeedLibraryAsync(database);
+        var token = TestCancellation;
+
+        var listed = (await ListAsync(client, session, "", token)).Items;
+        foreach (var expected in listed)
+        {
+            using var response = await GetAsync(client, $"{ItemsPath}/{expected.GetProperty("id").GetGuid()}", session, token);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var item = await response.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.Equal(expected.GetRawText(), item.GetRawText());
+        }
+        Assert.Equal(library.NewestFirst.Length, listed.Length);
+
+        await AssertStatusAsync(HttpStatusCode.NotFound, GetAsync(client, $"{ItemsPath}/{Guid.NewGuid()}", session, token));
+        await AssertStatusAsync(HttpStatusCode.NotFound, GetAsync(client, $"{ItemsPath}/not-a-uuid", session, token));
+    }
+
     /// <summary>Counts include empty collections and both tag provenances, without counting an item twice.</summary>
     [Fact]
     public async Task FacetsCountCollectionsAndTagsInUse()
@@ -97,7 +123,7 @@ public sealed class LibraryEndpointsTests
         Assert.Equal(new[] { ("lichen", library.TagMembers.Count) }, ReadFacets(facets.GetProperty("tags")));
     }
 
-    /// <summary>Both routes need the owner's live cookie on the configured HTTPS origin and reject device tokens.</summary>
+    /// <summary>All library routes need the owner's live cookie on the configured HTTPS origin and reject device tokens.</summary>
     [Fact]
     public async Task LibraryReadsRequireTheOwnerSessionOnTheConfiguredOrigin()
     {
@@ -107,13 +133,15 @@ public sealed class LibraryEndpointsTests
         using var client = CreateReadClient(app);
         var (session, bearer) = await SignInAndPairAsync(owner);
         var token = TestCancellation;
-        foreach (var route in new[] { ItemsPath, FacetsPath })
+        // An unknown item is a 404 for the owner, which shows the item route was reached past the session check.
+        foreach (var (route, ownerStatus) in new[]
+            { (ItemsPath, HttpStatusCode.OK), (FacetsPath, HttpStatusCode.OK), ($"{ItemsPath}/{Guid.NewGuid()}", HttpStatusCode.NotFound) })
         {
             await AssertStatusAsync(HttpStatusCode.Unauthorized, GetAsync(client, route, null, token));
             await AssertStatusAsync(HttpStatusCode.Unauthorized, GetAsync(client, route, null, token, bearer: bearer));
             await AssertStatusAsync(HttpStatusCode.Forbidden, GetAsync(client, route, session, token, origin: "https://other.test"));
             await AssertStatusAsync(HttpStatusCode.Forbidden, GetAsync(client, "http://violet.test" + route, session, token));
-            await AssertStatusAsync(HttpStatusCode.OK, GetAsync(client, route, session, token));
+            await AssertStatusAsync(ownerStatus, GetAsync(client, route, session, token));
         }
         await AssertStatusAsync(HttpStatusCode.NoContent, owner.PostAsync("/logout"));
         await AssertStatusAsync(HttpStatusCode.Unauthorized, GetAsync(client, ItemsPath, session, token));

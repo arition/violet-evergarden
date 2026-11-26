@@ -3,6 +3,7 @@ import { motion } from 'motion-v'
 import LibraryItemHeading from '@/components/library/LibraryItemHeading.vue'
 import LibraryItemMeta from '@/components/library/LibraryItemMeta.vue'
 import LibraryPreviewImage from '@/components/library/LibraryPreviewImage.vue'
+import FindSimilarButton from '@/components/search/FindSimilarButton.vue'
 import type { LibraryItem } from '@/lib/libraryApi'
 import { arrivalMotion } from '@/lib/motion'
 
@@ -10,6 +11,11 @@ defineProps<{
   items: LibraryItem[]
   /** Items added by a live update, which fade in instead of appearing at once. */
   arrivedIds: ReadonlySet<string>
+}>()
+
+const emit = defineEmits<{
+  /** The owner asked for captures that look like this item's preview image. */
+  findSimilar: [item: LibraryItem]
 }>()
 </script>
 
@@ -34,6 +40,11 @@ defineProps<{
             {{ item.excerpt }}
           </p>
           <LibraryItemMeta :item="item" />
+          <FindSimilarButton
+            v-if="item.preview"
+            :item="item"
+            @find-similar="emit('findSimilar', item)"
+          />
         </div>
         <div
           v-if="item.preview"

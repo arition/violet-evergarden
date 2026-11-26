@@ -35,6 +35,19 @@ export const defaultLibraryView: LibraryView = {
   tagId: null,
 }
 
+/** The address of the last library view shown in this tab. Only filters, never a search. */
+let lastLibraryPath = '/'
+
+/** Records the library view the owner is looking at, so other screens can link back to it. */
+export function rememberLibraryPath(path: string) {
+  lastLibraryPath = path
+}
+
+/** The library view to return to from another screen, `/` until one has been shown. */
+export function readLibraryReturnPath(): string {
+  return lastLibraryPath
+}
+
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**

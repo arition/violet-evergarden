@@ -6,8 +6,11 @@ import {
   readPairingLinkCode,
   rememberPairingLinkCode,
 } from '@/lib/pairingLink'
+import { forgetWorkspaceSearch } from '@/composables/useWorkspaceSearch'
+import { rememberLibraryPath } from '@/lib/libraryView'
 import { hasOwnerSession } from '@/lib/ownerSession'
 import HomeView from '@/views/HomeView.vue'
+import ItemView from '@/views/ItemView.vue'
 import LoginView from '@/views/LoginView.vue'
 import PairView from '@/views/PairView.vue'
 import SecurityView from '@/views/SecurityView.vue'
@@ -33,6 +36,13 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
     history,
     routes: [
       { path: '/', name: 'home', component: HomeView, meta: { access: 'owner', title: 'Home' } },
+      {
+        // Only a hyphenated UUID matches, so any other path falls through to home.
+        path: '/items/:id([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})',
+        name: 'item',
+        component: ItemView,
+        meta: { access: 'owner', title: 'Item' },
+      },
       {
         path: '/login',
         name: 'login',
@@ -82,6 +92,13 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
   router.afterEach((to, from, failure) => {
     if (failure) {
       return
+    }
+    // Arriving at sign-in or setup means the session is over, so the last search is dropped too.
+    if (to.meta.access === 'guest') {
+      forgetWorkspaceSearch()
+    }
+    if (to.name === 'home') {
+      rememberLibraryPath(to.fullPath)
     }
     document.title = `${to.meta.title} · Violet Evergarden`
     // After an in-app navigation to another screen, start keyboard and screen reader users at

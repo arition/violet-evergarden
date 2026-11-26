@@ -15,14 +15,18 @@ export interface LibraryPreview {
   hasThumbnail: boolean
 }
 
-/** One capture as `GET /api/library/items` lists it. */
-export interface LibraryItem {
+/** The fields every capture carries, whether it was listed, read alone or found by search. */
+export interface LibraryItemSummary {
   id: string
   kind: 'Webpage' | 'Image'
   tier: 'Stream' | 'Vault'
   title: string | null
   canonicalUrl: string | null
   domain: string | null
+}
+
+/** One capture as `GET /api/library/items` lists it and `GET /api/library/items/{id}` reads it. */
+export interface LibraryItem extends LibraryItemSummary {
   /** ISO 8601 timestamp with up to seven fractional digits. */
   capturedAt: string
   /** When a Stream item will be removed, or `null` for Vault items. */
@@ -62,6 +66,14 @@ export function fetchLibraryPage(
   params.set('limit', String(libraryPageSize))
   if (cursor !== null) params.set('cursor', cursor)
   return callOwnerApi<LibraryPage>(`/api/library/items?${params}`, { signal })
+}
+
+/** Requests one capture. A `404` means it does not exist, for example after Stream retention removed it. */
+export function fetchLibraryItem(
+  id: string,
+  signal?: AbortSignal,
+): Promise<OwnerApiResponse<LibraryItem>> {
+  return callOwnerApi<LibraryItem>(`/api/library/items/${encodeURIComponent(id)}`, { signal })
 }
 
 /** Requests the collections and tags shown in the sidebar. */

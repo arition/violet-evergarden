@@ -1,13 +1,18 @@
 import { flushPromises } from '@vue/test-utils'
-import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mountAppAt, sessionActive, stubAuthApi, stubSecureContext } from '@/test/authApp'
-import type { RecordedRequest, StubReply, StubRoutes } from '@/test/authApp'
+import type { RecordedRequest, StubRoutes } from '@/test/authApp'
 import {
+  buttonNamed,
+  cardHeadings,
+  deferredReply,
   FakeEventSource,
   facetsReply,
   libraryItem,
+  linkStartingWith,
   pageReply,
+  queryOf,
   stubEventSource,
 } from '@/test/libraryApp'
 
@@ -28,38 +33,12 @@ function stubLibrary(items: StubRoutes[string], extra: StubRoutes = {}) {
   })
 }
 
-/** Reads the query the app sent for an items request. */
-function queryOf(request: RecordedRequest) {
-  return Object.fromEntries(new URL(request.url).searchParams)
-}
-
 function itemRequests(requests: RecordedRequest[]) {
   return requests.filter((request) => request.path === '/api/library/items')
 }
 
-function button(wrapper: VueWrapper, name: string): DOMWrapper<HTMLButtonElement> {
-  const match = wrapper.findAll('button').find((candidate) => candidate.text() === name)
-  if (match === undefined) throw new Error(`No button named ${name}`)
-  return match as DOMWrapper<HTMLButtonElement>
-}
-
-function link(wrapper: VueWrapper, name: string): DOMWrapper<HTMLAnchorElement> {
-  const match = wrapper.findAll('a').find((candidate) => candidate.text().startsWith(name))
-  if (match === undefined) throw new Error(`No link named ${name}`)
-  return match as DOMWrapper<HTMLAnchorElement>
-}
-
-function itemHeadings(wrapper: VueWrapper) {
-  return wrapper.findAll('h3').map((heading) => heading.text().replace(/\s*\(opens.*$/, ''))
-}
-
-/** A reply that waits until the test releases it. */
-function deferredReply() {
-  let release!: (reply: StubReply) => void
-  const reply = new Promise<StubReply>((resolve) => {
-    release = resolve
-  })
-  return { reply, release }
+function button(wrapper: VueWrapper, name: string) {
+  return buttonNamed(wrapper, name, { exact: true })
 }
 
 describe('HomeView', () => {
@@ -101,14 +80,14 @@ describe('HomeView', () => {
       limit: '40',
     })
 
-    expect(itemHeadings(wrapper)).toEqual(['Harbor at dusk', 'Field notes'])
+    expect(cardHeadings(wrapper)).toEqual(['Harbor at dusk', 'Field notes'])
     const thumbnail = wrapper.get('img')
     expect(thumbnail.attributes('src')).toBe(
       '/api/media/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/thumbnail',
     )
     expect(thumbnail.attributes('alt')).toBe('Harbor at dusk')
     expect(thumbnail.attributes('width')).toBe('640')
-    const original = link(wrapper, 'Field notes')
+    const original = linkStartingWith(wrapper, 'Field notes')
     expect(original.attributes('href')).toBe(page.canonicalUrl)
     expect(original.attributes('rel')).toBe('noopener noreferrer')
     expect(wrapper.text()).toContain('Moss grows on the north side.')
@@ -118,7 +97,7 @@ describe('HomeView', () => {
     expect(sidebar.text()).toContain('2 items')
     expect(sidebar.text()).toContain('lichen')
     expect(sidebar.text()).toContain('1 item')
-    expect(link(wrapper, 'All items').attributes('aria-current')).toBe('page')
+    expect(linkStartingWith(wrapper, 'All items').attributes('aria-current')).toBe('page')
   })
 
   it('filters by tier and media through the address bar', async () => {
@@ -139,7 +118,7 @@ describe('HomeView', () => {
 
     expect(router.currentRoute.value.query).toEqual({ tier: 'Vault' })
     expect(button(wrapper, 'Vault').attributes('aria-pressed')).toBe('true')
-    expect(itemHeadings(wrapper)).toEqual(['Vault image', 'Vault page'])
+    expect(cardHeadings(wrapper)).toEqual(['Vault image', 'Vault page'])
 
     await button(wrapper, 'Images').trigger('click')
     await flushPromises()
@@ -149,7 +128,7 @@ describe('HomeView', () => {
       tier: 'Vault',
       media: 'Images',
     })
-    expect(itemHeadings(wrapper)).toEqual(['Vault image'])
+    expect(cardHeadings(wrapper)).toEqual(['Vault image'])
 
     // Pressing the active option again keeps it selected.
     await button(wrapper, 'Images').trigger('click')
@@ -170,7 +149,7 @@ describe('HomeView', () => {
     })
     expect(wrapper.get('h1').text()).toBe('#lichen')
     expect(button(wrapper, 'Favorites').attributes('aria-pressed')).toBe('true')
-    expect(link(wrapper, 'lichen').attributes('aria-current')).toBe('page')
+    expect(linkStartingWith(wrapper, 'lichen').attributes('aria-current')).toBe('page')
   })
 
   it('switches between gallery and editorial layouts without loading items again', async () => {
@@ -205,7 +184,7 @@ describe('HomeView', () => {
     const { wrapper, router } = await mountAppAt('/?tier=Vault')
     await flushPromises()
 
-    await link(wrapper, 'Reading list').trigger('click')
+    await linkStartingWith(wrapper, 'Reading list').trigger('click')
     await flushPromises()
 
     expect(router.currentRoute.value.query).toEqual({ tier: 'Vault', collection: readingList.id })
@@ -214,9 +193,9 @@ describe('HomeView', () => {
       collection: readingList.id,
     })
     expect(wrapper.get('h1').text()).toBe('Reading list')
-    expect(link(wrapper, 'Reading list').attributes('aria-current')).toBe('page')
-    expect(link(wrapper, 'All items').attributes('aria-current')).toBeUndefined()
-    expect(itemHeadings(wrapper)).toEqual(['Collected page'])
+    expect(linkStartingWith(wrapper, 'Reading list').attributes('aria-current')).toBe('page')
+    expect(linkStartingWith(wrapper, 'All items').attributes('aria-current')).toBeUndefined()
+    expect(cardHeadings(wrapper)).toEqual(['Collected page'])
   })
 
   it('loads the next page after the last item shown', async () => {
@@ -232,7 +211,7 @@ describe('HomeView', () => {
     await flushPromises()
 
     expect(queryOf(itemRequests(requests).at(-1)!).cursor).toBe('cursor-2')
-    expect(itemHeadings(wrapper)).toEqual(['Newest', 'Middle', 'Oldest'])
+    expect(cardHeadings(wrapper)).toEqual(['Newest', 'Middle', 'Oldest'])
     expect(wrapper.findAll('button').some((candidate) => candidate.text() === 'Load More')).toBe(
       false,
     )
@@ -267,16 +246,16 @@ describe('HomeView', () => {
     await flushPromises()
     await button(wrapper, 'Load More').trigger('click')
     await flushPromises()
-    expect(itemHeadings(wrapper)).toEqual(['Older A', 'Older B', 'Oldest'])
+    expect(cardHeadings(wrapper)).toEqual(['Older A', 'Older B', 'Oldest'])
 
     stage = 'arrived'
     FakeEventSource.latest.open()
     FakeEventSource.latest.send('item-captured', { itemId: arrival.id })
     FakeEventSource.latest.send('deep-enrichment-completed', { itemId: arrival.id })
 
-    await vi.waitFor(() => expect(itemHeadings(wrapper)[0]).toBe('Just captured'))
+    await vi.waitFor(() => expect(cardHeadings(wrapper)[0]).toBe('Just captured'))
     await flushPromises()
-    expect(itemHeadings(wrapper)).toEqual(['Just captured', 'Older A', 'Older B', 'Oldest'])
+    expect(cardHeadings(wrapper)).toEqual(['Just captured', 'Older A', 'Older B', 'Oldest'])
     // Both notices share one refresh.
     expect(itemRequests(requests)).toHaveLength(3)
     expect(wrapper.get('[role="status"]').text()).toBe('1 item just arrived')
@@ -308,7 +287,7 @@ describe('HomeView', () => {
 
     FakeEventSource.latest.send('item-promoted', { itemId: arrival.id })
 
-    await vi.waitFor(() => expect(itemHeadings(wrapper)).toEqual(['Quiet arrival']))
+    await vi.waitFor(() => expect(cardHeadings(wrapper)).toEqual(['Quiet arrival']))
   })
 
   it('ignores an answer for a filter the owner has already left', async () => {
@@ -326,7 +305,7 @@ describe('HomeView', () => {
     slowAll.release(pageReply([libraryItem({ title: 'Stale item' })]))
     await flushPromises()
 
-    expect(itemHeadings(wrapper)).toEqual(['Stream item'])
+    expect(cardHeadings(wrapper)).toEqual(['Stream item'])
   })
 
   it('offers a retry when items fail to load', async () => {
@@ -338,7 +317,7 @@ describe('HomeView', () => {
     await button(wrapper, 'Try Again').trigger('click')
     await flushPromises()
 
-    expect(itemHeadings(wrapper)).toEqual(['Recovered'])
+    expect(cardHeadings(wrapper)).toEqual(['Recovered'])
   })
 
   it('returns to sign-in when the live stream fails because the session ended', async () => {
@@ -381,7 +360,7 @@ describe('HomeView', () => {
     const { wrapper } = await mountAppAt('/')
     await flushPromises()
 
-    expect(itemHeadings(wrapper)).toEqual(['Suspicious'])
+    expect(cardHeadings(wrapper)).toEqual(['Suspicious'])
     expect(
       wrapper.findAll('a').some((candidate) => candidate.text().startsWith('Suspicious')),
     ).toBe(false)
