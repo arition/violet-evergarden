@@ -180,6 +180,14 @@ Both routes accept one `tier` (`All`, `Vault`, `Stream`, or `Favorites`) and one
 
 The duplicate path checks library hashes independently of vector indexing. The visual path uses the existing pgvector cosine HNSW index and considers up to 200 candidate assets before choosing the best match per item. On a small library PostgreSQL can use a scan instead. Restrictive filters or many images on the same item can leave fewer visual hits than an exhaustive search, even if more qualifying images are present. The hash scan may take longer on a large library; a search that exceeds its deadline returns `503`.
 
+### Library browsing
+
+`GET /api/library/items` lists captures newest first, ordered by capture time and then by ID, both descending. It accepts the same `tier` and `media` values as image search, plus at most one `collection` or `tag` UUID. An unknown collection or tag returns an empty page. `limit` sets the page size, from 1 to 60 (default 40). Pass `nextCursor` from the previous response as `cursor` to read the next page; a `null` cursor means the last page. The cursor is the position after the last item returned, so captures added later do not shift or repeat later pages. Invalid or repeated values return `400`.
+
+Each item has `id`, `kind`, `tier`, `title`, `canonicalUrl`, `domain`, `capturedAt`, `expiresAt` (`null` for Vault), `isFavorite`, `excerpt`, and `preview`. The excerpt is plain text of at most 280 characters, taken from the start of the readable Markdown with images and formatting removed, or `null`. Clients must still render it as text. `preview` describes the primary image in the same shape as search results, or is `null`.
+
+`GET /api/library/facets` returns `collections` and `tags`, each with `id`, `name`, and `itemCount`. Collections appear by name, up to 200, including empty ones. Tags appear by item count and then name, up to 100, and only while at least one item has them. A tag counts each item once, whether the owner or AI added it.
+
 ### Live events
 
 `GET /api/events/stream` opens a `text/event-stream` response. `item-captured`, `item-promoted`, and `deep-enrichment-completed` send only `{"itemId":"<uuid>"}`. `local-enrichment-completed` sends only `{"assetId":"<uuid>"}`. The server emits changes after the corresponding transaction commits.

@@ -19,12 +19,18 @@ export interface RecordedRequest {
   referrerPolicy: RequestInit['referrerPolicy']
 }
 
-/** Replies keyed by `"METHOD /path"`. A list replies in order and repeats its last entry. */
-export type StubRoutes = Record<string, StubReply | StubReply[]>
+/** Builds a reply from the request, for answers that depend on the query or arrive later. */
+export type StubResponder = (request: RecordedRequest) => StubReply | Promise<StubReply>
 
 /**
- * Replaces `fetch` with canned owner auth replies and records every request. An unknown route
- * fails the test so a missing stub is not mistaken for a server error.
+ * Replies keyed by `"METHOD /path"`, ignoring any query string. A list replies in order and
+ * repeats its last entry.
+ */
+export type StubRoutes = Record<string, StubReply | StubReply[] | StubResponder>
+
+/**
+ * Replaces `fetch` with canned replies for same-origin API routes and records every request. An
+ * unknown route fails the test so a missing stub is not mistaken for a server error.
  */
 export function stubAuthApi(routes: StubRoutes) {
   const requests: RecordedRequest[] = []
@@ -34,22 +40,29 @@ export function stubAuthApi(routes: StubRoutes) {
     const method = init.method ?? 'GET'
     const key = `${method} ${url.pathname}`
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
-    requests.push({
+    const request: RecordedRequest = {
       method,
       path: url.pathname,
       url: url.href,
       headers: new Headers(init.headers),
       body,
       referrerPolicy: init.referrerPolicy,
-    })
+    }
+    requests.push(request)
     const replies = routes[key]
     if (replies === undefined) {
       throw new Error(`No stub for ${key}`)
     }
-    const list = Array.isArray(replies) ? replies : [replies]
-    const count = callCounts.get(key) ?? 0
-    callCounts.set(key, count + 1)
-    const reply = list[Math.min(count, list.length - 1)]!
+    let reply: StubReply
+    if (typeof replies === 'function') {
+      reply = await replies(request)
+      init.signal?.throwIfAborted()
+    } else {
+      const list = Array.isArray(replies) ? replies : [replies]
+      const count = callCounts.get(key) ?? 0
+      callCounts.set(key, count + 1)
+      reply = list[Math.min(count, list.length - 1)]!
+    }
     const headers = new Headers(reply.headers)
     if (reply.json !== undefined) {
       headers.set('Content-Type', 'application/json')

@@ -4,9 +4,9 @@ import { defineConfig, devices } from '@playwright/test'
 const previewPort = 4173
 
 /**
- * Real-browser tests for the owner sign-in and pairing screens. Each test answers `/api/auth`
- * requests with synthetic fixtures inside the browser, so no backend, database or real
- * credential is involved. Full-stack checks against a running server belong to task 8.2.
+ * Real-browser tests for the owner sign-in, pairing and library workspace screens. Each test
+ * answers `/api/*` requests with synthetic fixtures inside the browser, so no backend, database
+ * or real credential is involved. Full-stack checks against a running server belong to task 8.2.
  */
 export default defineConfig({
   testDir: './e2e',

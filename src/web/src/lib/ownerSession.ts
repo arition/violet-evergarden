@@ -13,14 +13,25 @@ let sessionState: OwnerSessionState = 'unknown'
  */
 export async function hasOwnerSession(): Promise<boolean> {
   if (sessionState === 'unknown') {
-    try {
-      const response = await callAuthApi('/api/auth/session', { method: 'GET' })
-      sessionState = response.status === 204 ? 'active' : 'signed-out'
-    } catch {
-      return false
-    }
+    return (await askServerForOwnerSession()) === 'active'
   }
   return sessionState === 'active'
+}
+
+/**
+ * Asks the server whether the session cookie is still accepted, without reusing an earlier
+ * answer. Returns `unreachable`, and forgets the earlier answer, when the request fails, so a
+ * network outage is not mistaken for a sign-out.
+ */
+export async function askServerForOwnerSession(): Promise<'active' | 'signed-out' | 'unreachable'> {
+  sessionState = 'unknown'
+  try {
+    const response = await callAuthApi('/api/auth/session', { method: 'GET' })
+    sessionState = response.status === 204 ? 'active' : 'signed-out'
+    return sessionState
+  } catch {
+    return 'unreachable'
+  }
 }
 
 /** Records that setup, password, TOTP, or passkey sign-in just issued a session cookie. */

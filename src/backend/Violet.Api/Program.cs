@@ -6,6 +6,7 @@ using Violet.Infrastructure.Curation;
 using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Ingestion;
+using Violet.Infrastructure.Library;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Persistence.Entities;
 using Violet.Infrastructure.Retention;
@@ -34,6 +35,7 @@ builder.Services.AddScoped<CurationService>();
 builder.Services.AddScoped<LexicalSearch>();
 builder.Services.AddScoped<HybridSearch>();
 builder.Services.AddScoped<ImageSearch>();
+builder.Services.AddScoped<LibraryBrowser>();
 builder.Services.AddScoped<DeepTextSearch>();
 builder.Services.AddSingleton(services => new HybridSearchOptions(key => services.GetRequiredService<IConfiguration>()[$"HybridSearch:{key}"]));
 builder.Services.AddSingleton(services => new LocalEnrichmentModels(

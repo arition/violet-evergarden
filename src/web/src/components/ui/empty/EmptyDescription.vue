@@ -1,0 +1,25 @@
+<script setup lang="ts">
+import type { HTMLAttributes } from 'vue'
+import { cn } from '@/lib/utils'
+
+/** Props accepted by the `EmptyDescription` body copy wrapper. */
+interface EmptyDescriptionProps {
+  class?: HTMLAttributes['class']
+}
+
+const props = defineProps<EmptyDescriptionProps>()
+</script>
+
+<template>
+  <p
+    data-slot="empty-description"
+    :class="
+      cn(
+        'text-sm/relaxed text-muted-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary',
+        props.class,
+      )
+    "
+  >
+    <slot />
+  </p>
+</template>

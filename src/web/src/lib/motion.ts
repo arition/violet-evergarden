@@ -11,3 +11,21 @@ export const stepMotion = {
   animate: { opacity: 1, y: 0 },
   exit: { opacity: 0, y: -6 },
 } as const
+
+/**
+ * Entry for an item that arrives through a live update: a 12px rise and fade over 240ms. Items
+ * already on screen when a page loads do not animate. Reduced motion keeps only the fade.
+ */
+export const arrivalMotion = {
+  initial: { opacity: 0, y: 12 },
+  animate: { opacity: 1, y: 0 },
+  transition: { duration: 0.24, ease: [0.22, 1, 0.36, 1] },
+} as const
+
+/** Crossfade between the gallery and editorial layouts: 150ms, opacity only. */
+export const layoutSwapMotion = {
+  initial: { opacity: 0 },
+  animate: { opacity: 1 },
+  exit: { opacity: 0 },
+  transition: { duration: 0.15, ease: [0.22, 1, 0.36, 1] },
+} as const

@@ -1,0 +1,118 @@
+import { callOwnerApi } from '@/lib/ownerApi'
+import type { OwnerApiResponse } from '@/lib/ownerApi'
+import { toLibrarySearchParams } from '@/lib/libraryView'
+import type { LibraryFilters } from '@/lib/libraryView'
+
+/** Items per page. The backend accepts up to 60. */
+export const libraryPageSize = 40
+
+/** The primary image of an item, in original pixels. */
+export interface LibraryPreview {
+  assetId: string
+  width: number
+  height: number
+  /** Whether `GET /api/media/{assetId}/thumbnail` can serve a WebP preview. */
+  hasThumbnail: boolean
+}
+
+/** One capture as `GET /api/library/items` lists it. */
+export interface LibraryItem {
+  id: string
+  kind: 'Webpage' | 'Image'
+  tier: 'Stream' | 'Vault'
+  title: string | null
+  canonicalUrl: string | null
+  domain: string | null
+  /** ISO 8601 timestamp with up to seven fractional digits. */
+  capturedAt: string
+  /** When a Stream item will be removed, or `null` for Vault items. */
+  expiresAt: string | null
+  isFavorite: boolean
+  /** Plain text from the start of the page. Render it as text, never as HTML. */
+  excerpt: string | null
+  preview: LibraryPreview | null
+}
+
+/** One page of items, newest first, and the opaque cursor for the next one. */
+export interface LibraryPage {
+  items: LibraryItem[]
+  nextCursor: string | null
+}
+
+/** A collection or tag and how many items it holds. */
+export interface LibraryFacet {
+  id: string
+  name: string
+  itemCount: number
+}
+
+/** All collections and the most used tags. */
+export interface LibraryFacets {
+  collections: LibraryFacet[]
+  tags: LibraryFacet[]
+}
+
+/** Requests one page of items for a filter, starting after `cursor` when given. */
+export function fetchLibraryPage(
+  filters: LibraryFilters,
+  cursor: string | null,
+  signal?: AbortSignal,
+): Promise<OwnerApiResponse<LibraryPage>> {
+  const params = toLibrarySearchParams(filters)
+  params.set('limit', String(libraryPageSize))
+  if (cursor !== null) params.set('cursor', cursor)
+  return callOwnerApi<LibraryPage>(`/api/library/items?${params}`, { signal })
+}
+
+/** Requests the collections and tags shown in the sidebar. */
+export function fetchLibraryFacets(signal?: AbortSignal): Promise<OwnerApiResponse<LibraryFacets>> {
+  return callOwnerApi<LibraryFacets>('/api/library/facets', { signal })
+}
+
+/** Same-origin URL of an asset's WebP preview. The session cookie authorizes it. */
+export function thumbnailUrl(assetId: string): string {
+  return `/api/media/${encodeURIComponent(assetId)}/thumbnail`
+}
+
+/**
+ * Orders items the way the backend pages them: newest capture first, then descending ID.
+ * Fractional seconds are compared as text so the server's microsecond precision is kept.
+ */
+export function compareLibraryOrder(a: LibraryItem, b: LibraryItem): number {
+  const [aMilliseconds, aFraction] = splitTimestamp(a.capturedAt)
+  const [bMilliseconds, bFraction] = splitTimestamp(b.capturedAt)
+  if (aMilliseconds !== bMilliseconds) return bMilliseconds - aMilliseconds
+  if (aFraction !== bFraction) return aFraction < bFraction ? 1 : -1
+  if (a.id === b.id) return 0
+  return a.id < b.id ? 1 : -1
+}
+
+/** Splits an ISO timestamp into whole-second epoch milliseconds and seven fractional digits. */
+function splitTimestamp(value: string): [number, string] {
+  const match = /^(.+T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(value)
+  if (match === null) {
+    return [Date.parse(value) || 0, '0000000']
+  }
+  return [Date.parse(`${match[1]}${match[3]}`), (match[2] ?? '').padEnd(7, '0').slice(0, 7)]
+}
+
+/**
+ * Combines a fresh first page with the pages already shown.
+ *
+ * The fresh page replaces everything up to its last item, which drops items that left the
+ * filter and adds new arrivals. Older items that were already loaded stay, with their cursor,
+ * so "load more" continues where it left off and nothing is shown twice or skipped.
+ */
+export function mergeFirstPage(current: LibraryPage, fresh: LibraryPage): LibraryPage {
+  const last = fresh.items.at(-1)
+  if (fresh.nextCursor === null || last === undefined) {
+    return fresh
+  }
+  const freshIds = new Set(fresh.items.map((item) => item.id))
+  const olderLoaded = current.items.filter(
+    (item) => !freshIds.has(item.id) && compareLibraryOrder(item, last) > 0,
+  )
+  return olderLoaded.length === 0
+    ? fresh
+    : { items: [...fresh.items, ...olderLoaded], nextCursor: current.nextCursor }
+}

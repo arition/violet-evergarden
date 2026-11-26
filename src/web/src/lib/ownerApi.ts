@@ -1,0 +1,85 @@
+/** Same-origin backend routes under `/api`, optionally with a query string. */
+export type OwnerApiPath = `/api/${string}`
+
+/** Options for one request to the owner's backend. */
+export interface OwnerApiRequest {
+  /** Defaults to `GET`. */
+  method?: 'GET' | 'POST'
+  /** JSON body. Leave undefined for routes that take no body. */
+  json?: unknown
+  /** Extra request headers, such as the operator setup token. */
+  headers?: Record<string, string>
+  /** Cancels the request, for example when a newer request replaces it. */
+  signal?: AbortSignal
+}
+
+/** Status, parsed JSON body and throttling hint from a backend route. */
+export interface OwnerApiResponse<T = unknown> {
+  status: number
+  body: T | null
+  /** Seconds from the `Retry-After` header on a throttled response, if the server sent one. */
+  retryAfterSeconds: number | null
+}
+
+/**
+ * Calls a backend route on the page's own origin.
+ *
+ * The request carries the browser's session cookie but never a referrer, skips the HTTP cache
+ * and refuses redirects, so credentials in the body and the session stay on this origin. The
+ * browser adds the `Origin` header the backend checks.
+ */
+export async function callOwnerApi<T = unknown>(
+  path: OwnerApiPath,
+  request: OwnerApiRequest = {},
+): Promise<OwnerApiResponse<T>> {
+  const url = new URL(path, window.location.origin)
+  if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/')) {
+    throw new TypeError('Owner API requests must stay on this origin.')
+  }
+  const headers: Record<string, string> = { Accept: 'application/json', ...request.headers }
+  if (request.json !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+  const response = await fetch(url.pathname + url.search, {
+    method: request.method ?? 'GET',
+    headers,
+    body: request.json === undefined ? undefined : JSON.stringify(request.json),
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    signal: request.signal,
+  })
+  return {
+    status: response.status,
+    body: await readJsonBody<T>(response),
+    retryAfterSeconds: readRetryAfterSeconds(response.headers.get('Retry-After')),
+  }
+}
+
+/** Parses a JSON body when the server sent one and ignores empty or non-JSON bodies. */
+async function readJsonBody<T>(response: Response): Promise<T | null> {
+  if (!response.headers.get('Content-Type')?.includes('json')) {
+    return null
+  }
+  try {
+    return (await response.json()) as T
+  } catch {
+    return null
+  }
+}
+
+/** Reads a delay in whole seconds. The backend sends seconds, not HTTP dates. */
+function readRetryAfterSeconds(value: string | null): number | null {
+  if (value === null || !/^\d+$/.test(value.trim())) {
+    return null
+  }
+  return Number(value.trim())
+}
+
+/** Tells an aborted request apart from a network failure. */
+export function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+  )
+}

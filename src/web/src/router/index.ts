@@ -84,8 +84,9 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
       return
     }
     document.title = `${to.meta.title} · Violet Evergarden`
-    // After an in-app navigation, start keyboard and screen reader users at the new heading.
-    if (from.matched.length > 0) {
+    // After an in-app navigation to another screen, start keyboard and screen reader users at
+    // the new heading. A query change on the same screen, such as a library filter, keeps focus.
+    if (from.matched.length > 0 && to.path !== from.path) {
       requestAnimationFrame(() => document.querySelector<HTMLElement>('main h1')?.focus())
     }
   })

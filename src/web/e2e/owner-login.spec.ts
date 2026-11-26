@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { mockAuthApi } from './authApiMock.ts'
+import { mockLibraryApi } from './libraryApiMock.ts'
 import { addVirtualAuthenticator, readClientData } from './virtualAuthenticator.ts'
 
 /** Synthetic fixture password; no real credential is used. */
@@ -79,11 +80,13 @@ test.describe('owner sign-in', () => {
       'POST /api/auth/passkey/assert/verify': { status: 204 },
     })
 
+    await mockLibraryApi(page)
+
     await page.goto('/login')
     await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
 
     await expect(page).toHaveURL('/')
-    await expect(page.getByRole('heading', { level: 1, name: 'Violet Evergarden' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Library' })).toBeVisible()
     const verify = requests.find((request) => request.path === '/api/auth/passkey/assert/verify')!
     const assertion = verify.body as {
       id: string

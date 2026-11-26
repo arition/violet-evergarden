@@ -10,7 +10,7 @@ using Violet.Infrastructure.Search;
 
 namespace Violet.Api;
 
-/// <summary>Maps search, thumbnails, and live events using the owner browser transport and session policy.</summary>
+/// <summary>Maps search, library listing, thumbnails, and live events using the owner browser transport and session policy.</summary>
 internal static class WorkspaceReadEndpoints
 {
     private const int MaxQueryChars = 512;
@@ -36,6 +36,7 @@ internal static class WorkspaceReadEndpoints
             .AddEndpointFilter((invocation, next) => AuthorizeAsync(invocation, next, access));
         routes.MapGet("/search", SearchAsync);
         routes.MapImageSearch();
+        routes.MapLibraryReads();
         routes.MapGet("/media/{id:guid}/thumbnail", ThumbnailAsync);
         routes.MapGet("/events/stream", (HttpContext context, LibraryEvents events, OwnerAuthStore owner, TimeProvider clock,
             IHostApplicationLifetime lifetime) => new OwnerEventStream(events, owner, clock, lifetime, (Session)context.Items[typeof(Session)]!));

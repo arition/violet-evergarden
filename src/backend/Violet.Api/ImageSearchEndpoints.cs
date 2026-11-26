@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Net.Http.Headers;
-using Violet.Infrastructure.Persistence.Entities;
 using Violet.Infrastructure.Search;
 
 namespace Violet.Api;
@@ -21,9 +20,9 @@ internal static class ImageSearchEndpoints
     /// <summary>Accepts an optional asset selection for images displayed on a webpage hit.</summary>
     private static async Task<IResult> FindSimilarAsync(Guid id, HttpContext context, ImageSearch search)
     {
-        if (!TryParseFilter(context.Request.Query, out var filter))
+        if (!WorkspaceFilterQuery.TryParse(context.Request.Query, out var filter))
         {
-            return InvalidFilter();
+            return WorkspaceFilterQuery.Invalid();
         }
         var assetIds = context.Request.Query["assetId"];
         Guid? assetId = null;
@@ -43,9 +42,9 @@ internal static class ImageSearchEndpoints
     private static async Task<IResult> FindUploadedAsync(HttpContext context, ImageSearch search)
     {
         var request = context.Request;
-        if (!TryParseFilter(request.Query, out var filter))
+        if (!WorkspaceFilterQuery.TryParse(request.Query, out var filter))
         {
-            return InvalidFilter();
+            return WorkspaceFilterQuery.Invalid();
         }
         if (!MediaTypeHeaderValue.TryParse(request.ContentType, out var contentType) ||
             contentType.MediaType.Value is not { } mimeType ||
@@ -97,28 +96,6 @@ internal static class ImageSearchEndpoints
             UploadSlot.Release();
         }
     }
-
-    /// <summary>Parses one value per filter using the workspace's tier and media names.</summary>
-    private static bool TryParseFilter(IQueryCollection query, out ImageSearchFilter filter)
-    {
-        filter = new(null, null, false);
-        var tiers = query["tier"];
-        var media = query["media"];
-        var tier = tiers.Count == 0 ? "All" : tiers[0];
-        var kind = media.Count == 0 ? "Everything" : media[0];
-        if (tiers.Count > 1 || media.Count > 1 || tier is not ("All" or "Vault" or "Stream" or "Favorites") ||
-            kind is not ("Everything" or "Webpages" or "Images"))
-        {
-            return false;
-        }
-        filter = new ImageSearchFilter(tier switch { "Vault" => StorageTier.Vault, "Stream" => StorageTier.Stream, _ => null },
-            kind switch { "Webpages" => ItemKind.Webpage, "Images" => ItemKind.Image, _ => null }, IsFavoritesOnly: tier == "Favorites");
-        return true;
-    }
-
-    /// <summary>Describes the accepted filter values without echoing input.</summary>
-    private static IResult InvalidFilter() => Results.Problem(statusCode: StatusCodes.Status400BadRequest,
-        detail: "Use tier=All|Vault|Stream|Favorites and media=Everything|Webpages|Images, each at most once.");
 
     /// <summary>Reports an empty or truncated upload body.</summary>
     private static IResult IncompleteImage() => Results.Problem(statusCode: StatusCodes.Status400BadRequest,

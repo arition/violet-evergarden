@@ -27,7 +27,7 @@ public sealed class ImageSearch(VioletDbContext db, LocalEnrichmentModels models
         ImageDerivativePipeline.CreateBoundedRasterDecoder(allocationLimitMegabytes: 64, accumulativeLimitMegabytes: 128);
 
     /// <summary>Looks up the primary asset or an explicitly linked asset without reopening the stored original.</summary>
-    public async Task<ImageSearchHit[]?> FindSimilarAsync(Guid itemId, Guid? assetId, ImageSearchFilter filter,
+    public async Task<ImageSearchHit[]?> FindSimilarAsync(Guid itemId, Guid? assetId, WorkspaceFilter filter,
         CancellationToken cancellationToken)
     {
         var querySignals = await (from item in db.Items
@@ -40,7 +40,7 @@ public sealed class ImageSearch(VioletDbContext db, LocalEnrichmentModels models
     }
 
     /// <summary>Reads an ephemeral query from bounded bytes and performs a read-only search.</summary>
-    public async Task<ImageSearchHit[]> FindUploadedAsync(byte[] bytes, int length, string mimeType, ImageSearchFilter filter,
+    public async Task<ImageSearchHit[]> FindUploadedAsync(byte[] bytes, int length, string mimeType, WorkspaceFilter filter,
         CancellationToken cancellationToken)
     {
         var querySignals = await ExtractUploadSignalsAsync(bytes, length, mimeType, cancellationToken);
@@ -75,7 +75,7 @@ public sealed class ImageSearch(VioletDbContext db, LocalEnrichmentModels models
     }
 
     /// <summary>Combines independent duplicate and cosine candidates, then selects one best match per item.</summary>
-    private async Task<ImageSearchHit[]> FindAsync(ImageSearchSignals querySignals, ImageSearchFilter filter, Guid? excludedItemId,
+    private async Task<ImageSearchHit[]> FindAsync(ImageSearchSignals querySignals, WorkspaceFilter filter, Guid? excludedItemId,
         CancellationToken cancellationToken)
     {
         // These settings apply only to this transaction and never leak to pooled connections.
@@ -162,9 +162,6 @@ public sealed class ImageSearch(VioletDbContext db, LocalEnrichmentModels models
         Guid? SourcePageId, string? SourcePageUrl, Guid AssetId, int Width, int Height, bool HasThumbnail,
         int MatchRank, int? HammingDistance, double? CosineSimilarity);
 }
-
-/// <summary>Restricts candidate captures before selecting and ranking their best image matches.</summary>
-public sealed record ImageSearchFilter(StorageTier? Tier, ItemKind? Kind, bool IsFavoritesOnly);
 
 /// <summary>A ranked capture, its matching preview and source, and the measurements available for the match.</summary>
 public sealed record ImageSearchHit(Guid Id, string Kind, string Tier, string? Title, string? CanonicalUrl, string? Domain,
