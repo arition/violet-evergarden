@@ -49,7 +49,7 @@
 ## 7. Telegram Bot Worker
 
 - [x] 7.1 Implement the outbound long-polling Telegram bot hosted service in .NET with strict owner `UserId` allowlist middleware and bot setup documentation, and verify unit tests confirm unauthorized `UserId` updates are rejected before reaching any command or ingestion logic
-- [ ] 7.2 Implement Telegram `Vault` capture handlers for bare/embedded URLs, forwarded posts, compressed photos, and uncompressed image documents (preserving original document bytes), and verify integration tests confirm each payload type creates a `Vault` item and returns inline confirmation actions
+- [x] 7.2 Implement Telegram `Vault` capture handlers for bare/embedded URLs, forwarded posts, compressed photos, and uncompressed image documents (preserving original document bytes), and verify integration tests confirm each payload type creates a `Vault` item and returns inline confirmation actions
 - [ ] 7.3 Implement `/search <query>`, `/similar` Image-to-Image photo/reply search, and inline callback actions (`Open Original`, signed `View Snapshot`, `Find Similar`, `Add Tag`, `Delete`), and verify integration tests cover text recall, reverse image search without duplicate ingestion, and callback execution
 
 ## 8. Container Packaging & End-to-End Verification

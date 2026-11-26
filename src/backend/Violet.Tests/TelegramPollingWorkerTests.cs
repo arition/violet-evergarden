@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Telegram.Bot.Types;
@@ -170,6 +171,7 @@ public sealed class TelegramPollingWorkerTests
             builder.Logging.AddProvider(logs);
         }
         builder.Services.AddTelegramBot();
+        builder.Services.RemoveAll<ITelegramUpdateHandler>();
         builder.Services.AddHttpClient(TelegramBotServices.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => transport);
         if (handler is not null)
         {
@@ -220,7 +222,7 @@ public sealed class TelegramPollingWorkerTests
         public ConcurrentQueue<string?> Received { get; } = new();
 
         /// <inheritdoc />
-        public Task HandleMessageAsync(Message message, CancellationToken cancellationToken)
+        public Task HandleMessageAsync(Message message, TelegramCaptureTransport transport, CancellationToken cancellationToken)
         {
             Received.Enqueue(message.Text);
             throw new InvalidOperationException(message.Text);

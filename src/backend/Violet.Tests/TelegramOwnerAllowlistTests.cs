@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Telegram.Bot;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using Violet.Api;
@@ -52,9 +53,11 @@ public sealed class TelegramOwnerAllowlistTests
             new(),
         };
 
+        using var http = CreateUnusedHttpClient();
+        var transport = CreateTransport(http);
         foreach (var update in updates)
         {
-            await allowlist.DispatchAsync(update, OwnerId, TestContext.Current.CancellationToken);
+            await allowlist.DispatchAsync(update, OwnerId, transport, TestContext.Current.CancellationToken);
         }
 
         Assert.Equal(0, activations);
@@ -83,10 +86,22 @@ public sealed class TelegramOwnerAllowlistTests
             Data = "find-similar",
         };
 
-        await allowlist.DispatchAsync(new Update { Message = message }, OwnerId, TestContext.Current.CancellationToken);
-        await allowlist.DispatchAsync(new Update { CallbackQuery = callback }, OwnerId, TestContext.Current.CancellationToken);
+        using var http = CreateUnusedHttpClient();
+        var transport = CreateTransport(http);
+        await allowlist.DispatchAsync(new Update { Message = message }, OwnerId, transport, TestContext.Current.CancellationToken);
+        await allowlist.DispatchAsync(new Update { CallbackQuery = callback }, OwnerId, transport, TestContext.Current.CancellationToken);
 
         Assert.Collection(handler.Received, received => Assert.Same(message, received), received => Assert.Same(callback, received));
+    }
+
+    /// <summary>Fails if the recording handler ever tries to reach the network.</summary>
+    private static HttpClient CreateUnusedHttpClient() => new(new UrlCaptureFixture(_ => throw new InvalidOperationException("Unexpected request.")));
+
+    /// <summary>Supplies a synthetic connection for private-chat dispatch.</summary>
+    private static TelegramCaptureTransport CreateTransport(HttpClient http)
+    {
+        var options = new TelegramBotClientOptions("123456789:synthetic-telegram-token");
+        return new TelegramCaptureTransport(http, new TelegramBotClient(options, http), options);
     }
 
     /// <summary>Records every invocation of the downstream handler seam.</summary>
@@ -95,7 +110,7 @@ public sealed class TelegramOwnerAllowlistTests
         public List<object> Received { get; } = [];
 
         /// <inheritdoc />
-        public Task HandleMessageAsync(Message message, CancellationToken cancellationToken)
+        public Task HandleMessageAsync(Message message, TelegramCaptureTransport transport, CancellationToken cancellationToken)
         {
             Received.Add(message);
             return Task.CompletedTask;

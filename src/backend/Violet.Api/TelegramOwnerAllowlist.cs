@@ -7,7 +7,7 @@ namespace Violet.Api;
 internal interface ITelegramUpdateHandler
 {
     /// <summary>Handles a new message or command from the owner.</summary>
-    Task HandleMessageAsync(Message message, CancellationToken cancellationToken);
+    Task HandleMessageAsync(Message message, TelegramCaptureTransport transport, CancellationToken cancellationToken);
 
     /// <summary>Handles a button callback that the owner sent from their private chat.</summary>
     Task HandleCallbackAsync(CallbackQuery callback, CancellationToken cancellationToken);
@@ -17,11 +17,11 @@ internal interface ITelegramUpdateHandler
 internal sealed class TelegramOwnerAllowlist(IServiceScopeFactory scopes)
 {
     /// <summary>Dispatches only supported updates sent by the owner in their chat with the bot.</summary>
-    public Task DispatchAsync(Update update, long ownerUserId, CancellationToken cancellationToken) => update.Type switch
+    public Task DispatchAsync(Update update, long ownerUserId, TelegramCaptureTransport transport, CancellationToken cancellationToken) => update.Type switch
     {
         UpdateType.Message when update.Message is { SenderChat: null, SenderBusinessBot: null } message &&
             IsOwner(message.From, ownerUserId) && IsOwnerChat(message, ownerUserId) =>
-                InvokeAsync((handler, token) => handler.HandleMessageAsync(message, token), cancellationToken),
+                InvokeAsync((handler, token) => handler.HandleMessageAsync(message, transport, token), cancellationToken),
         UpdateType.CallbackQuery when update.CallbackQuery is { } callback &&
             IsOwner(callback.From, ownerUserId) && IsOwnerChat(callback.Message, ownerUserId) =>
                 InvokeAsync((handler, token) => handler.HandleCallbackAsync(callback, token), cancellationToken),
@@ -37,7 +37,7 @@ internal sealed class TelegramOwnerAllowlist(IServiceScopeFactory scopes)
         message is { Chat: { Type: ChatType.Private, IsDirectMessages: false } chat, BusinessConnectionId: null, GuestQueryId: null } &&
         chat.Id == ownerUserId;
 
-    /// <summary>Resolves the optional handler only after authorization. This milestone installs no commands.</summary>
+    /// <summary>Opens a handler scope only after authorization.</summary>
     private async Task InvokeAsync(Func<ITelegramUpdateHandler, CancellationToken, Task> invoke, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
