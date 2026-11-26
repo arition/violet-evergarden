@@ -1,15 +1,12 @@
 using Microsoft.AspNetCore.Mvc;
 using Violet.Infrastructure.Curation;
-using Violet.Infrastructure.Persistence.Entities;
+using static Violet.Api.CurationInput;
 
 namespace Violet.Api;
 
-/// <summary>Registers local curation routes until owner authentication is available.</summary>
+/// <summary>Registers local Development curation routes behind the loopback guard.</summary>
 internal static class DevelopmentCurationEndpoints
 {
-    private const int MaxBodyBytes = 8 * 1024;
-    private const int MaxNameChars = 256;
-
     /// <summary>Maps item curation and collection management behind the shared guard.</summary>
     internal static void MapDevelopmentCuration(this WebApplication app)
     {
@@ -26,12 +23,8 @@ internal static class DevelopmentCurationEndpoints
         items.MapPut("/tags/ai/{tagId:guid}/accept", async (Guid itemId, Guid tagId, CurationService curation, CancellationToken cancellationToken) =>
             NoContentOrNotFound(await curation.AcceptAiTagAsync(itemId, tagId, cancellationToken)));
         items.MapDelete("/tags/{source}/{tagId:guid}", async (Guid itemId, Guid tagId, string source, CurationService curation, CancellationToken cancellationToken) =>
-            source switch
-            {
-                "ai" => NoContentOrNotFound(await curation.RemoveTagAsync(itemId, tagId, TagSource.Ai, cancellationToken)),
-                "manual" => NoContentOrNotFound(await curation.RemoveTagAsync(itemId, tagId, TagSource.Manual, cancellationToken)),
-                _ => Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: "Tag source must be manual or ai."),
-            });
+            ParseTagSource(source) is { } tagSource
+                ? NoContentOrNotFound(await curation.RemoveTagAsync(itemId, tagId, tagSource, cancellationToken)) : InvalidTagSource());
 
         var collections = app.MapGroup("/api/collections").WithMetadata(new RequestSizeLimitAttribute(MaxBodyBytes));
         collections.MapGet("", async (CurationService curation, CancellationToken cancellationToken) => Results.Ok(await curation.ListCollectionsAsync(cancellationToken)));
@@ -56,20 +49,6 @@ internal static class DevelopmentCurationEndpoints
             NoContentOrNotFound(await curation.SetMembershipAsync(collectionId, itemId, isMember: false, cancellationToken)));
     }
 
-    /// <summary>Returns 204 when the target existed or 404 when it was missing.</summary>
-    private static IResult NoContentOrNotFound(bool targetFound) => targetFound ? Results.NoContent() : Results.NotFound();
-
-    /// <summary>Trims labels and rejects values that are blank, oversized, or invalid in PostgreSQL text.</summary>
-    private static string? NormalizeName(string? name) => name?.Trim() is { Length: > 0 and <= MaxNameChars } trimmed && !trimmed.Contains('\0')
-        ? trimmed : null;
-
-    /// <summary>Explains the constraints shared by collection and tag names.</summary>
-    private static IResult InvalidName() => Results.Problem(statusCode: StatusCodes.Status400BadRequest,
-        detail: $"A non-blank name of at most {MaxNameChars} characters is required; null characters are not allowed.");
-
     /// <summary>The owner's new favorite setting.</summary>
     private sealed record FavoriteRequest(bool? IsFavorite);
-
-    /// <summary>A collection or manual tag label supplied by the owner.</summary>
-    private sealed record NameRequest(string? Name);
 }

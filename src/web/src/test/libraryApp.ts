@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 import type { DOMWrapper } from '@vue/test-utils'
-import type { LibraryFacets, LibraryItem, LibraryPage } from '@/lib/libraryApi'
+import type { LibraryFacets, LibraryItem, LibraryItemDetail, LibraryPage } from '@/lib/libraryApi'
 import type { ImageSearchHit, SearchHit } from '@/lib/searchApi'
 import type { RecordedRequest, StubReply } from '@/test/authApp'
 
@@ -79,6 +79,24 @@ export function libraryItem(overrides: Partial<LibraryItem> = {}): LibraryItem {
     isFavorite: false,
     excerpt: null,
     preview: null,
+    ...overrides,
+  }
+}
+
+/**
+ * Turns a listed item into the single-item read, with no reader text, archived outputs or tags
+ * unless `overrides` adds them.
+ */
+export function detailOf(
+  item: LibraryItem,
+  overrides: Partial<LibraryItemDetail> = {},
+): LibraryItemDetail {
+  return {
+    ...item,
+    readableMarkdown: null,
+    hasHtmlSnapshot: false,
+    hasVisualSnapshot: false,
+    tags: [],
     ...overrides,
   }
 }

@@ -15,6 +15,14 @@ export interface MockLibraryItem {
   preview: { assetId: string; width: number; height: number; hasThumbnail: boolean } | null
 }
 
+/** One capture, shaped like `GET /api/library/items/{id}` returns it. */
+export interface MockLibraryItemDetail extends MockLibraryItem {
+  readableMarkdown: string | null
+  hasHtmlSnapshot: boolean
+  hasVisualSnapshot: boolean
+  tags: { id: string; name: string; source: 'manual' | 'ai' }[]
+}
+
 /** Sidebar entries, shaped like `GET /api/library/facets` returns them. */
 export interface MockLibraryFacets {
   collections: { id: string; name: string; itemCount: number }[]
@@ -91,6 +99,21 @@ export function mockLibraryItem(
     isFavorite: false,
     excerpt: null,
     preview: null,
+    ...overrides,
+  }
+}
+
+/** Adds the single-item read fields to a listed item: no reader text, archives or tags by default. */
+export function mockItemDetail(
+  item: MockLibraryItem,
+  overrides: Partial<MockLibraryItemDetail> = {},
+): MockLibraryItemDetail {
+  return {
+    ...item,
+    readableMarkdown: null,
+    hasHtmlSnapshot: false,
+    hasVisualSnapshot: false,
+    tags: [],
     ...overrides,
   }
 }

@@ -29,3 +29,13 @@ export const layoutSwapMotion = {
   exit: { opacity: 0 },
   transition: { duration: 0.15, ease: [0.22, 1, 0.36, 1] },
 } as const
+
+/**
+ * Entry for a tag chip the owner just added or accepted: a fade and a small scale-up over
+ * 160ms. Reduced motion keeps only the fade.
+ */
+export const tagArrivalMotion = {
+  initial: { opacity: 0, scale: 0.94 },
+  animate: { opacity: 1, scale: 1 },
+  transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] },
+} as const

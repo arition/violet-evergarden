@@ -10,7 +10,6 @@ import { forgetWorkspaceSearch } from '@/composables/useWorkspaceSearch'
 import { rememberLibraryPath } from '@/lib/libraryView'
 import { hasOwnerSession } from '@/lib/ownerSession'
 import HomeView from '@/views/HomeView.vue'
-import ItemView from '@/views/ItemView.vue'
 import LoginView from '@/views/LoginView.vue'
 import PairView from '@/views/PairView.vue'
 import SecurityView from '@/views/SecurityView.vue'
@@ -40,7 +39,8 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
         // Only a hyphenated UUID matches, so any other path falls through to home.
         path: '/items/:id([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})',
         name: 'item',
-        component: ItemView,
+        // Loaded on first visit, so the Markdown parser and viewers stay out of the main bundle.
+        component: () => import('@/views/ItemView.vue'),
         meta: { access: 'owner', title: 'Item' },
       },
       {

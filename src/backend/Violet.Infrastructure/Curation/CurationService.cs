@@ -11,15 +11,29 @@ namespace Violet.Infrastructure.Curation;
 public sealed class CurationService(VioletDbContext db, EnrichmentQueue queue, LibraryEvents events)
 {
     /// <summary>Reads current retention, tag assignments, and collection memberships for one item.</summary>
-    public Task<ItemCuration?> GetItemAsync(Guid itemId, CancellationToken cancellationToken) => db.Items.Where(item => item.Id == itemId)
-        .Select(item => new ItemCuration(item.Id, item.Tier == StorageTier.Vault ? "Vault" : "Stream", item.ExpiresAt, item.IsFavorite,
-            (from assignment in db.ItemTags
-             where assignment.ItemId == item.Id
-             join tag in db.Tags on assignment.TagId equals tag.Id
-             orderby tag.Name, assignment.Source
-             select new CuratedTag(tag.Id, tag.Name, assignment.Source == TagSource.Ai ? "ai" : "manual")).ToArray(),
-            db.CollectionItems.Where(membership => membership.ItemId == item.Id).OrderBy(membership => membership.CollectionId)
-                .Select(membership => membership.CollectionId).ToArray())).SingleOrDefaultAsync(cancellationToken);
+    public async Task<ItemCuration?> GetItemAsync(Guid itemId, CancellationToken cancellationToken)
+    {
+        var item = await db.Items.Where(item => item.Id == itemId)
+            .Select(item => new
+            {
+                item.Id,
+                Tier = item.Tier == StorageTier.Vault ? "Vault" : "Stream",
+                item.ExpiresAt,
+                item.IsFavorite,
+                CollectionIds = db.CollectionItems.Where(membership => membership.ItemId == item.Id).OrderBy(membership => membership.CollectionId)
+                    .Select(membership => membership.CollectionId).ToArray(),
+            }).SingleOrDefaultAsync(cancellationToken);
+        return item is null ? null : new ItemCuration(item.Id, item.Tier, item.ExpiresAt, item.IsFavorite,
+            await ReadTagsAsync(db, itemId, cancellationToken), item.CollectionIds);
+    }
+
+    /// <summary>Lists an item's tag assignments by name, keeping a manual and an AI assignment of the same tag as separate entries.</summary>
+    public static Task<CuratedTag[]> ReadTagsAsync(VioletDbContext db, Guid itemId, CancellationToken cancellationToken) =>
+        (from assignment in db.ItemTags
+         where assignment.ItemId == itemId
+         join tag in db.Tags on assignment.TagId equals tag.Id
+         orderby tag.Name, assignment.Source
+         select new CuratedTag(tag.Id, tag.Name, assignment.Source == TagSource.Ai ? "ai" : "manual")).ToArrayAsync(cancellationToken);
 
     /// <summary>Keeps the item permanently and records any work triggered by the tier transition.</summary>
     public async Task<bool> PromoteAsync(Guid itemId, CancellationToken cancellationToken)

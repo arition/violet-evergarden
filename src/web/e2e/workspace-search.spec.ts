@@ -3,7 +3,7 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { mockAuthApi } from './authApiMock.ts'
-import { mockLibraryApi, mockLibraryItem, thumbnailPng } from './libraryApiMock.ts'
+import { mockItemDetail, mockLibraryApi, mockLibraryItem, thumbnailPng } from './libraryApiMock.ts'
 import type { MockLibraryItem } from './libraryApiMock.ts'
 
 const preview = {
@@ -73,7 +73,7 @@ async function mockSearchApi(page: Page, hits: unknown[], items: MockLibraryItem
   await page.route('**/api/library/items/*', async (route) => {
     const id = new URL(route.request().url()).pathname.split('/').at(-1)
     const item = items.find((candidate) => candidate.id === id)
-    await route.fulfill(item ? { status: 200, json: item } : { status: 404 })
+    await route.fulfill(item ? { status: 200, json: mockItemDetail(item) } : { status: 404 })
   })
   return requests
 }

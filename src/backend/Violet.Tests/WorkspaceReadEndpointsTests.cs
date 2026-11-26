@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -9,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats.Webp;
 using SixLabors.ImageSharp.PixelFormats;
 using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Persistence;
@@ -172,6 +174,96 @@ public sealed class WorkspaceReadEndpointsTests(ITestOutputHelper output)
         await using var db = database.CreateContext();
         var pending = await db.EnrichmentJobs.SingleAsync(job => job.ItemId == item, timeout.Token);
         Assert.Equal((EnrichmentPass.Deep, EnrichmentJobState.Pending, 0), (pending.Pass, pending.State, pending.AttemptCount));
+    }
+
+    /// <summary>
+    /// The owner's cookie reads a Vault page's stored screenshot only when its verified bytes are PNG or WebP, under private
+    /// headers. Anything else, including a missing file, is not found.
+    /// </summary>
+    [Fact]
+    public async Task ScreenshotRouteServesOnlyVerifiedPngOrWebpToTheOwner()
+    {
+        await using var database = await OwnerBootstrapTestDatabase.CreateAsync();
+        using var blobs = new TestBlobDirectory();
+        await using var app = Create(database, blobRoot: blobs.Path);
+        using var owner = new Browser(app);
+        using var client = CreateReadClient(app);
+        var (session, bearer) = await SignInAndPairAsync(owner);
+        var token = TestCancellation;
+        var png = await CreatePngAsync(token);
+        byte[] webp;
+        using (var image = new Image<Rgba32>(4, 4, new Rgba32(20, 90, 140)))
+        using (var encoded = new MemoryStream())
+        {
+            await image.SaveAsWebpAsync(encoded, token);
+            webp = encoded.ToArray();
+        }
+        var store = blobs.OpenStore();
+        async Task<string> StoreAsync(byte[] bytes)
+        {
+            using var stream = new MemoryStream(bytes);
+            return await store.WriteAsync(stream, cancellationToken: token);
+        }
+        var pngPage = Guid.NewGuid();
+        var webpPage = Guid.NewGuid();
+        var textPage = Guid.NewGuid();
+        var streamPage = Guid.NewGuid();
+        var imageItem = Guid.NewGuid();
+        var missingFilePage = Guid.NewGuid();
+        var bareVaultPage = Guid.NewGuid();
+        await using (var db = database.CreateContext())
+        {
+            Item VaultPage(Guid id, string? visual) => new()
+            {
+                Id = id,
+                Kind = ItemKind.Webpage,
+                Tier = StorageTier.Vault,
+                CapturedAt = DateTimeOffset.UtcNow,
+                VisualSnapshotBlob = visual,
+            };
+            db.AddRange(VaultPage(pngPage, await StoreAsync(png)), VaultPage(webpPage, await StoreAsync(webp)),
+                VaultPage(textPage, await StoreAsync(Encoding.UTF8.GetBytes("<svg onload=alert(1)>"))),
+                new Item
+                {
+                    Id = streamPage,
+                    Kind = ItemKind.Webpage,
+                    Tier = StorageTier.Stream,
+                    CapturedAt = DateTimeOffset.UtcNow,
+                    ExpiresAt = DateTimeOffset.UtcNow.AddDays(30),
+                },
+                new Item
+                {
+                    Id = imageItem,
+                    Kind = ItemKind.Image,
+                    Tier = StorageTier.Vault,
+                    CapturedAt = DateTimeOffset.UtcNow,
+                },
+                VaultPage(missingFilePage, new string('d', 64)), VaultPage(bareVaultPage, null));
+            await db.SaveChangesAsync(token);
+        }
+
+        foreach (var (id, expected, contentType) in new[] { (pngPage, png, "image/png"), (webpPage, webp, "image/webp") })
+        {
+            using var response = await GetAsync(client, $"/api/library/items/{id}/screenshot", session, token);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(contentType, response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(expected, await response.Content.ReadAsByteArrayAsync(token));
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            Assert.Equal("no-referrer", Assert.Single(response.Headers.GetValues("Referrer-Policy")));
+            Assert.Equal("same-origin", Assert.Single(response.Headers.GetValues("Cross-Origin-Resource-Policy")));
+            Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
+            Assert.Equal("sandbox; default-src 'none'", Assert.Single(response.Headers.GetValues("Content-Security-Policy")));
+        }
+        foreach (var id in new[] { textPage, streamPage, imageItem, missingFilePage, bareVaultPage, Guid.NewGuid() })
+        {
+            await AssertStatusAsync(HttpStatusCode.NotFound, GetAsync(client, $"/api/library/items/{id}/screenshot", session, token));
+        }
+
+        var route = $"/api/library/items/{pngPage}/screenshot";
+        await AssertStatusAsync(HttpStatusCode.Unauthorized, GetAsync(client, route, null, token));
+        await AssertStatusAsync(HttpStatusCode.Unauthorized, GetAsync(client, route, null, token, bearer: bearer));
+        await AssertStatusAsync(HttpStatusCode.Forbidden, GetAsync(client, route, session, token, origin: "https://other.test"));
+        await AssertStatusAsync(HttpStatusCode.Forbidden, GetAsync(client, "http://violet.test" + route, session, token));
     }
 
     /// <summary>Streams use the trusted single-hop forwarded scheme, never a forwarded Host.</summary>

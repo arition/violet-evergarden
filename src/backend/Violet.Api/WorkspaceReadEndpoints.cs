@@ -10,11 +10,12 @@ using Violet.Infrastructure.Search;
 
 namespace Violet.Api;
 
-/// <summary>Maps search, library listing, thumbnails, and live events using the owner browser transport and session policy.</summary>
+/// <summary>Maps search, library reads, owner curation, thumbnails, screenshots, and live events using the owner browser transport and session policy.</summary>
 internal static class WorkspaceReadEndpoints
 {
     private const int MaxQueryChars = 512;
     private const int MaxThumbnailBytes = 1024 * 1024;
+    private const int MaxScreenshotBytes = 16 * 1024 * 1024;
     private static readonly TimeSpan RequestDeadline = TimeSpan.FromSeconds(5);
 
     /// <summary>Maps protected workspace queries and applies trusted forwarding only to those endpoints.</summary>
@@ -37,7 +38,9 @@ internal static class WorkspaceReadEndpoints
         routes.MapGet("/search", SearchAsync);
         routes.MapImageSearch();
         routes.MapLibraryReads();
+        routes.MapOwnerCuration();
         routes.MapGet("/media/{id:guid}/thumbnail", ThumbnailAsync);
+        routes.MapGet("/library/items/{id:guid}/screenshot", ScreenshotAsync);
         routes.MapGet("/events/stream", (HttpContext context, LibraryEvents events, OwnerAuthStore owner, TimeProvider clock,
             IHostApplicationLifetime lifetime) => new OwnerEventStream(events, owner, clock, lifetime, (Session)context.Items[typeof(Session)]!));
     }
@@ -112,17 +115,51 @@ internal static class WorkspaceReadEndpoints
     /// <summary>Serves only the verified preview derivative, never an original image or caller-supplied digest.</summary>
     private static async Task<IResult> ThumbnailAsync(Guid id, HttpContext context, VioletDbContext db)
     {
-        var headers = context.Response.Headers;
-        headers["Referrer-Policy"] = "no-referrer";
-        headers["Cross-Origin-Resource-Policy"] = "same-origin";
-        headers.XContentTypeOptions = "nosniff";
-        headers.ContentSecurityPolicy = "sandbox; default-src 'none'";
+        SetPrivateImageHeaders(context);
         if (context.RequestServices.ResolveConfiguredBlobStore() is not { } blobs)
         {
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
         var digest = await db.Assets.Where(asset => asset.Id == id).Select(asset => asset.ThumbnailBlob)
             .SingleOrDefaultAsync(context.RequestAborted);
+        return await ReadVerifiedImageAsync(blobs, digest, MaxThumbnailBytes, bytes => IsWebp(bytes) ? "image/webp" : null,
+            context.RequestAborted);
+    }
+
+    /// <summary>
+    /// Serves the stored full-page screenshot of a Vault webpage to the owner's own page. Only verified PNG or WebP bytes are
+    /// returned, under the same private headers as thumbnails.
+    /// </summary>
+    private static async Task<IResult> ScreenshotAsync(Guid id, HttpContext context, VioletDbContext db)
+    {
+        SetPrivateImageHeaders(context);
+        if (context.RequestServices.ResolveConfiguredBlobStore() is not { } blobs)
+        {
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+        var digest = await db.Items.Where(item => item.Id == id && item.Kind == ItemKind.Webpage && item.Tier == StorageTier.Vault)
+            .Select(item => item.VisualSnapshotBlob).SingleOrDefaultAsync(context.RequestAborted);
+        return await ReadVerifiedImageAsync(blobs, digest, MaxScreenshotBytes,
+            bytes => IsPng(bytes) ? "image/png" : IsWebp(bytes) ? "image/webp" : null, context.RequestAborted);
+    }
+
+    /// <summary>Keeps a cookie-authorized image out of other origins, other documents' scripts, and MIME sniffing.</summary>
+    private static void SetPrivateImageHeaders(HttpContext context)
+    {
+        var headers = context.Response.Headers;
+        headers["Referrer-Policy"] = "no-referrer";
+        headers["Cross-Origin-Resource-Policy"] = "same-origin";
+        headers.XContentTypeOptions = "nosniff";
+        headers.ContentSecurityPolicy = "sandbox; default-src 'none'";
+    }
+
+    /// <summary>
+    /// Buffers the blob so corrupt bytes never reach the response before digest verification, then returns it only when
+    /// <paramref name="detectType" /> recognizes its format. A missing, corrupt or unrecognized blob is a 404.
+    /// </summary>
+    private static async Task<IResult> ReadVerifiedImageAsync(ContentAddressedBlobStore blobs, string? digest, int maxBytes,
+        Func<ReadOnlySpan<byte>, string?> detectType, CancellationToken cancellationToken)
+    {
         if (digest is null)
         {
             return Results.NotFound();
@@ -130,10 +167,9 @@ internal static class WorkspaceReadEndpoints
         try
         {
             using var content = new MemoryStream();
-            await blobs.CopyToAsync(digest, content, BlobEncoding.Raw, MaxThumbnailBytes, context.RequestAborted);
+            await blobs.CopyToAsync(digest, content, BlobEncoding.Raw, maxBytes, cancellationToken);
             var bytes = content.GetBuffer().AsMemory(0, (int)content.Length);
-            return bytes.Length >= 12 && bytes.Span[..4].SequenceEqual("RIFF"u8) && bytes.Span[8..12].SequenceEqual("WEBP"u8)
-                ? Results.Bytes(bytes, "image/webp") : Results.NotFound();
+            return detectType(bytes.Span) is { } contentType ? Results.Bytes(bytes, contentType) : Results.NotFound();
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or InvalidDataException)
         {
@@ -144,6 +180,13 @@ internal static class WorkspaceReadEndpoints
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
     }
+
+    /// <summary>Checks the RIFF container header of a WebP file.</summary>
+    private static bool IsWebp(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 12 && bytes[..4].SequenceEqual("RIFF"u8) && bytes[8..12].SequenceEqual("WEBP"u8);
+
+    /// <summary>Checks the eight-byte PNG signature.</summary>
+    private static bool IsPng(ReadOnlySpan<byte> bytes) => bytes.StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
 
     /// <summary>Marks workspace read endpoints that use owner HTTPS forwarding.</summary>
     private sealed class WorkspaceReadRoute;

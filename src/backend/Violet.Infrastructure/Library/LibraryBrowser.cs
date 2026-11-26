@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
+using Violet.Infrastructure.Curation;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Search;
 
@@ -60,15 +61,32 @@ public sealed partial class LibraryBrowser(VioletDbContext db)
         return new LibraryPage(page, nextCursor);
     }
 
-    /// <summary>Reads one capture in the same shape as a listed item, or <see langword="null" /> if it does not exist.</summary>
-    public async Task<LibraryItem?> FindAsync(Guid id, CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads one capture with the listed fields plus its full reader text, which archived outputs it has, and its tags, or
+    /// <see langword="null" /> if it does not exist.
+    /// </summary>
+    public async Task<LibraryItemDetail?> FindAsync(Guid id, CancellationToken cancellationToken)
     {
-        var rows = await db.Database.SqlQueryRaw<LibraryRow>(ItemProjectionSql + """
+        var rows = await db.Database.SqlQueryRaw<LibraryDetailRow>(ItemColumnsSql + """
+            ,
+                i.readable_markdown AS "ReadableMarkdown",
+                i.html_snapshot_blob IS NOT NULL AS "HasHtmlSnapshot",
+                i.visual_snapshot_blob IS NOT NULL AS "HasVisualSnapshot"
+            """ + ItemSourceSql + """
             WHERE i.id = @id
             """,
             new NpgsqlParameter<int>("markdown_chars", MarkdownPrefixChars),
             new NpgsqlParameter<Guid>("id", id)).ToArrayAsync(cancellationToken);
-        return rows.Length == 0 ? null : ToItem(rows[0]);
+        if (rows.Length == 0)
+        {
+            return null;
+        }
+        var row = rows[0];
+        var item = ToItem(new LibraryRow(row.Id, row.Kind, row.Tier, row.Title, row.CanonicalUrl, row.Domain, row.CapturedAt, row.ExpiresAt,
+            row.IsFavorite, row.MarkdownPrefix, row.AssetId, row.Width, row.Height, row.HasThumbnail));
+        return new LibraryItemDetail(item.Id, item.Kind, item.Tier, item.Title, item.CanonicalUrl, item.Domain, item.CapturedAt, item.ExpiresAt,
+            item.IsFavorite, item.Excerpt, item.Preview, row.ReadableMarkdown, row.HasHtmlSnapshot, row.HasVisualSnapshot,
+            await CurationService.ReadTagsAsync(db, id, cancellationToken));
     }
 
     /// <summary>Counts items per collection, including empty collections, and items per tag in use regardless of provenance.</summary>
@@ -95,12 +113,20 @@ public sealed partial class LibraryBrowser(VioletDbContext db)
     /// Selects the listed fields of items aliased <c>i</c> and their primary asset. Callers append the <c>WHERE</c> clause and
     /// supply <c>@markdown_chars</c>.
     /// </summary>
-    private const string ItemProjectionSql = """
+    private const string ItemProjectionSql = ItemColumnsSql + ItemSourceSql;
+
+    /// <summary>The listed columns. The single-item read appends more columns before <see cref="ItemSourceSql" />.</summary>
+    private const string ItemColumnsSql = """
         SELECT i.id AS "Id", i.kind AS "Kind", i.tier AS "Tier", i.title AS "Title",
             i.canonical_url AS "CanonicalUrl", i.domain AS "Domain", i.captured_at AS "CapturedAt",
             i.expires_at AS "ExpiresAt", i.is_favorite AS "IsFavorite",
             left(i.readable_markdown, @markdown_chars) AS "MarkdownPrefix",
             a.id AS "AssetId", a.width AS "Width", a.height AS "Height", a.thumbnail_blob IS NOT NULL AS "HasThumbnail"
+        """;
+
+    /// <summary>Joins each item to its primary asset and ends with a line break so callers can append the <c>WHERE</c> clause.</summary>
+    private const string ItemSourceSql = """
+
         FROM items i
         LEFT JOIN assets a ON a.id = i.primary_asset_id
 
@@ -158,6 +184,11 @@ public sealed partial class LibraryBrowser(VioletDbContext db)
     private sealed record LibraryRow(Guid Id, string Kind, string Tier, string? Title, string? CanonicalUrl, string? Domain,
         DateTimeOffset CapturedAt, DateTimeOffset? ExpiresAt, bool IsFavorite, string? MarkdownPrefix,
         Guid? AssetId, int? Width, int? Height, bool HasThumbnail);
+
+    /// <summary>A <see cref="LibraryRow" /> with the extra columns of the single-item read.</summary>
+    private sealed record LibraryDetailRow(Guid Id, string Kind, string Tier, string? Title, string? CanonicalUrl, string? Domain,
+        DateTimeOffset CapturedAt, DateTimeOffset? ExpiresAt, bool IsFavorite, string? MarkdownPrefix,
+        Guid? AssetId, int? Width, int? Height, bool HasThumbnail, string? ReadableMarkdown, bool HasHtmlSnapshot, bool HasVisualSnapshot);
 }
 
 /// <summary>Limits a listing to one collection or one tag. Both are <see langword="null" /> for the whole library.</summary>
@@ -202,6 +233,14 @@ public sealed record LibraryPage(LibraryItem[] Items, string? NextCursor);
 /// <summary>A listed capture with its retention state, a plain-text excerpt and its primary image preview.</summary>
 public sealed record LibraryItem(Guid Id, string Kind, string Tier, string? Title, string? CanonicalUrl, string? Domain,
     DateTimeOffset CapturedAt, DateTimeOffset? ExpiresAt, bool IsFavorite, string? Excerpt, SearchPreview? Preview);
+
+/// <summary>
+/// One capture as the item view reads it: the listed fields, the full readable Markdown, whether a single-file HTML snapshot
+/// and a visual screenshot are stored, and each tag assignment with its provenance.
+/// </summary>
+public sealed record LibraryItemDetail(Guid Id, string Kind, string Tier, string? Title, string? CanonicalUrl, string? Domain,
+    DateTimeOffset CapturedAt, DateTimeOffset? ExpiresAt, bool IsFavorite, string? Excerpt, SearchPreview? Preview,
+    string? ReadableMarkdown, bool HasHtmlSnapshot, bool HasVisualSnapshot, CuratedTag[] Tags);
 
 /// <summary>The owner's collections and most used tags with their item counts.</summary>
 public sealed record LibraryFacets(LibraryFacet[] Collections, LibraryFacet[] Tags);

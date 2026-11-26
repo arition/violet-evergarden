@@ -11,7 +11,7 @@ pnpm test           # Vitest component tests
 pnpm test:e2e       # Playwright tests in Chromium
 ```
 
-The first `pnpm test:e2e` run needs a Chromium build for Playwright 1.65.1 (`pnpm exec playwright install chromium`). The browser tests build the app, serve it with `vite preview` on `http://localhost:4173`, and answer every `/api/auth`, library, search, thumbnail and live event request with synthetic fixtures inside the browser. They do not start the backend or use a database. Tests against the running stack are part of the end-to-end verification task.
+The first `pnpm test:e2e` run needs a Chromium build for Playwright 1.65.1 (`pnpm exec playwright install chromium`). The browser tests build the app, serve it with `vite preview` on `http://localhost:4173`, and answer every `/api/auth`, library, curation, search, thumbnail, screenshot, snapshot and live event request with synthetic fixtures inside the browser. They do not start the backend or use a database. Tests against the running stack are part of the end-to-end verification task.
 
 ## Sign-in and pairing screens
 
@@ -20,7 +20,7 @@ The app calls the owner auth routes described in the [backend README](../backend
 | Route         | Purpose                                                                                |
 | ------------- | -------------------------------------------------------------------------------------- |
 | `/`           | The library workspace, described below.                                                |
-| `/items/{id}` | One capture's title, details, preview, excerpt and original link. Search links here.   |
+| `/items/{id}` | One capture: reader text, archived snapshot, screenshot, promotion and tags.           |
 | `/login`      | Password sign-in, with an authenticator code step when TOTP is on, or passkey sign-in. |
 | `/setup`      | First-run owner setup with the operator's setup token. Linked from `/login`.           |
 | `/security`   | Turn on authenticator codes, register passkeys, and sign out.                          |
@@ -65,3 +65,13 @@ Image searches use the tier and media filters and run again when they change. No
 Image hits show how they matched (exact, near duplicate, or visually similar with the similarity). A hit captured on a page in the library links to that page at `/items/{id}`; a hit from a page that was not captured links to the page's `http(s)` URL in a new tab without a referrer. The item page reads `GET /api/library/items/{id}`. Its **Back to Library** link returns to the last library view in the tab, which shows the same search again.
 
 The search stays out of the address bar and browser storage. The tab keeps the last query in memory so returning from an item page restores it, and forgets it on reload, sign-out, or session expiry. The words still travel in the `q` query string of `GET /api/search`, so configure the reverse proxy and any access logs to drop query strings on `/api/search`, as the [backend README](../backend/README.md#search-previews-and-live-events) advises, and keep request bodies of `/api/search/image` out of logs.
+
+## Item view
+
+`/items/{id}` reads `GET /api/library/items/{id}` and shows the capture's details, preview and original link. The page code loads on first visit, so the Markdown parser stays out of the main bundle. A Vault webpage with a stored snapshot or screenshot gets tabs for **Reader**, **Snapshot** and **Screenshot**. Tabs activate on click, Enter, or Space rather than arrow-key focus because opening the snapshot asks the server for a signed link.
+
+- **Reader** formats `readableMarkdown` with markdown-it. Because the text comes from captured pages, each token becomes a Vue element from a fixed list, raw HTML stays visible as text, and Markdown headings move one level below the page title. Links become links only for `http(s)` targets and open in a new tab without a referrer. Images appear as an `[Image: …]` label linked to the original instead of loading, so reading sends no request to another site.
+- **Snapshot** asks `POST /api/auth/signed-links/snapshot/{id}` for a link each time the tab opens. The page frames the link only if it resolves to this origin with `/api/snapshots/{id}/raw` for the item on screen and only `exp` and `sig` parameters; any other answer shows an error without displaying the URL. The iframe has an empty `sandbox` attribute, omitting `allow-same-origin` and `allow-scripts`, and `referrerpolicy="no-referrer"`. The backend adds its sandbox CSP to the response.
+- **Screenshot** shows `GET /api/library/items/{id}/screenshot` with the session cookie, scrolling inside its own frame.
+
+A Stream capture has a **Promote to Vault** button. It calls `PUT /api/library/items/{id}/promote`, reads the item again, and moves focus to the confirmation. Tags appear in two groups. **Your tags** have a solid badge and a remove button. **Suggested by AI** tags have a dashed outline, a sparkle icon, and **Accept** and remove buttons; accepting turns one into your tag. **Add a tag** sends a trimmed name of up to 256 characters. The tag and promotion routes are the backend's [owner curation routes](../backend/README.md#owner-curation); every change rereads the item from the server. A `401` checks the session and returns to sign-in if it has ended.

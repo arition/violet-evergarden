@@ -105,7 +105,7 @@ Snapshot responses include a sandbox CSP that allows inline styles, `data:` font
 
 ## Capture API
 
-For extension capture, use the device bearer described above. To exercise capture or curation without credentials, set `ASPNETCORE_ENVIRONMENT=Development`, `Ingestion__EnableDevelopmentEndpoints=true`, and `Ingestion__BlobRoot` to the absolute path of a trusted blob directory. Use a direct loopback Kestrel listener such as `ASPNETCORE_URLS=http://127.0.0.1:5100` and the migrated database from the previous section. Do not expose or proxy this listener. The Development routes require a loopback peer and loopback HTTP Host and are disabled when automatic ASP.NET Core forwarded headers are enabled. On the three device capture routes, `Authorization`, `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, or `X-Forwarded-Proto` disables the loopback bypass. Bare URL capture and curation are available only through the Development routes.
+For extension capture, use the device bearer described above. To exercise capture or curation without credentials, set `ASPNETCORE_ENVIRONMENT=Development`, `Ingestion__EnableDevelopmentEndpoints=true`, and `Ingestion__BlobRoot` to the absolute path of a trusted blob directory. Use a direct loopback Kestrel listener such as `ASPNETCORE_URLS=http://127.0.0.1:5100` and the migrated database from the previous section. Do not expose or proxy this listener. The Development routes require a loopback peer and loopback HTTP Host and are disabled when automatic ASP.NET Core forwarded headers are enabled. On the three device capture routes, `Authorization`, `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, or `X-Forwarded-Proto` disables the loopback bypass. Bare URL capture, favorites, and collections are available only through the Development routes. The owner's browser session can also promote items and change tags through the [owner curation routes](#owner-curation).
 
 | JSON POST               | Request                                                                                                                                                                                                                                                                                                    | Success                                                                                           |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -134,7 +134,7 @@ Outbound fetches use public HTTP(S) destinations on default ports only. Every co
 
 ## Local curation API
 
-Use the same Development flag and direct loopback listener as for capture. The routes below are not mapped in Production.
+Use the same Development flag and direct loopback listener as for capture. The routes below are not mapped in Production; the signed-in owner uses the [owner curation routes](#owner-curation) for promotion and tags.
 
 | Method and route                                             | Request                                      | Success                                                                                             |
 | ------------------------------------------------------------ | -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -186,9 +186,24 @@ The duplicate path checks library hashes independently of vector indexing. The v
 
 Each item has `id`, `kind`, `tier`, `title`, `canonicalUrl`, `domain`, `capturedAt`, `expiresAt` (`null` for Vault), `isFavorite`, `excerpt`, and `preview`. The excerpt is plain text of at most 280 characters, taken from the start of the readable Markdown with images and formatting removed, or `null`. Clients must still render it as text. `preview` describes the primary image in the same shape as search results, or is `null`.
 
-`GET /api/library/items/{id}` returns one capture in the same shape as a listed item, or `404` if it does not exist. The web workspace opens it from a search hit's source page.
+`GET /api/library/items/{id}` returns one capture, or `404` if it does not exist. It has every listed field plus `readableMarkdown` (the full extracted Markdown, or `null`), `hasHtmlSnapshot`, `hasVisualSnapshot`, and `tags`. Each tag assignment has `id`, `name`, and `source` (`manual` or `ai`), ordered by name and then source. A tag the owner and the AI both assigned appears twice. Markdown comes from captured pages, so render it as untrusted text without raw HTML. The web workspace opens this route for its item view, including from a search hit's source page.
+
+`GET /api/library/items/{id}/screenshot` returns the stored full-page screenshot of a Vault webpage as `image/png` or `image/webp`, up to 16 MiB. The server verifies the blob digest and the PNG or WebP signature before sending any bytes; a missing, corrupt or other blob returns `404`. Like thumbnails, it uses the session cookie and sends `Cross-Origin-Resource-Policy: same-origin`, `nosniff`, `no-referrer`, and a sandbox CSP. To view the archived HTML, use a signed snapshot link in an iframe with an empty `sandbox` attribute, as described in [Signed snapshot and media links](#signed-snapshot-and-media-links).
 
 `GET /api/library/facets` returns `collections` and `tags`, each with `id`, `name`, and `itemCount`. Collections appear by name, up to 200, including empty ones. Tags appear by item count and then name, up to 100, and only while at least one item has them. A tag counts each item once, whether the owner or AI added it.
+
+### Owner curation
+
+These routes use the same session and transport rules and require the exact configured `Origin` header. Each returns `204` on success and `404` for a missing item or, on accept, a missing tag. Bodies are limited to 8 KiB.
+
+| Method and route                                       | Request                       | Effect                                                                   |
+| ------------------------------------------------------ | ----------------------------- | ------------------------------------------------------------------------ |
+| `PUT /api/library/items/{id}/promote`                  | None                          | Moves a Stream item to Vault, keeping its ID and clearing its expiry.    |
+| `POST /api/library/items/{id}/tags/manual`             | JSON `{"name": "..."}`        | Adds a manual assignment. An AI assignment of the same name stays apart. |
+| `PUT /api/library/items/{id}/tags/ai/{tagId}/accept`   | None                          | Converts the AI assignment to a manual one.                              |
+| `DELETE /api/library/items/{id}/tags/{source}/{tagId}` | `source` is `manual` or `ai`. | Removes only the assignment with that provenance.                        |
+
+Promotion and tags behave as in the [local curation API](#local-curation-api), including the snapshot request recorded at promotion. Names are trimmed and limited to 256 characters. Invalid names, sources, or JSON return `400`; a non-JSON body returns `415`.
 
 ### Live events
 

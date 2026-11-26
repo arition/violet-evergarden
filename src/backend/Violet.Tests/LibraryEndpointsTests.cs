@@ -79,7 +79,7 @@ public sealed class LibraryEndpointsTests
         Assert.Equal(JsonValueKind.Null, article.GetProperty("expiresAt").ValueKind);
     }
 
-    /// <summary>A single item read returns the same fields as the listing, and an unknown ID is not found.</summary>
+    /// <summary>A single item read returns every listed field unchanged, and an unknown ID is not found.</summary>
     [Fact]
     public async Task ItemReadMatchesTheListedItemOrIsNotFound()
     {
@@ -97,12 +97,72 @@ public sealed class LibraryEndpointsTests
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.True(response.Headers.CacheControl?.NoStore);
             var item = await response.Content.ReadFromJsonAsync<JsonElement>(token);
-            Assert.Equal(expected.GetRawText(), item.GetRawText());
+            foreach (var field in expected.EnumerateObject())
+            {
+                Assert.Equal(field.Value.GetRawText(), item.GetProperty(field.Name).GetRawText());
+            }
         }
         Assert.Equal(library.NewestFirst.Length, listed.Length);
 
         await AssertStatusAsync(HttpStatusCode.NotFound, GetAsync(client, $"{ItemsPath}/{Guid.NewGuid()}", session, token));
         await AssertStatusAsync(HttpStatusCode.NotFound, GetAsync(client, $"{ItemsPath}/not-a-uuid", session, token));
+    }
+
+    /// <summary>
+    /// The item read adds the full reader text, which archived outputs exist, and each tag assignment with its provenance,
+    /// listing a tag twice when both the owner and AI assigned it.
+    /// </summary>
+    [Fact]
+    public async Task ItemReadAddsReaderTextArchivedOutputsAndTagProvenance()
+    {
+        await using var database = await OwnerBootstrapTestDatabase.CreateAsync();
+        await using var app = Create(database);
+        using var client = CreateReadClient(app);
+        var session = await SignInAsync(app);
+        var token = TestCancellation;
+        var markdown = $"""
+            # Field notes
+
+            {new string('m', LibraryBrowser.MaxExcerptChars * 10)}
+
+            <script>alert(1)</script>
+            """;
+        var archived = Seed(ItemKind.Webpage, StorageTier.Vault, Start, title: "Field notes", url: "https://notes.test/field", markdown: markdown);
+        archived.HtmlSnapshotBlob = new string('b', 64);
+        archived.VisualSnapshotBlob = new string('c', 64);
+        var passing = Seed(ItemKind.Webpage, StorageTier.Stream, Start.AddMinutes(-1));
+        var moss = new Tag { Id = Guid.NewGuid(), Name = "moss" };
+        var lichen = new Tag { Id = Guid.NewGuid(), Name = "lichen" };
+        await using (var db = database.CreateContext())
+        {
+            db.AddRange(archived, passing, moss, lichen);
+            db.AddRange(new ItemTag { ItemId = archived.Id, TagId = moss.Id, Source = TagSource.Ai },
+                new ItemTag { ItemId = archived.Id, TagId = moss.Id, Source = TagSource.Manual },
+                new ItemTag { ItemId = archived.Id, TagId = lichen.Id, Source = TagSource.Ai });
+            await db.SaveChangesAsync(token);
+        }
+
+        var detail = await ReadItemAsync(client, session, archived.Id, token);
+        Assert.Equal(markdown, detail.GetProperty("readableMarkdown").GetString());
+        Assert.True(detail.GetProperty("hasHtmlSnapshot").GetBoolean());
+        Assert.True(detail.GetProperty("hasVisualSnapshot").GetBoolean());
+        Assert.Equal([(lichen.Id, "lichen", "ai"), (moss.Id, "moss", "ai"), (moss.Id, "moss", "manual")],
+            detail.GetProperty("tags").EnumerateArray()
+                .Select(tag => (tag.GetProperty("id").GetGuid(), tag.GetProperty("name").GetString()!, tag.GetProperty("source").GetString()!)));
+        Assert.True(detail.GetProperty("excerpt").GetString()!.Length <= LibraryBrowser.MaxExcerptChars);
+
+        var bare = await ReadItemAsync(client, session, passing.Id, token);
+        Assert.Equal(JsonValueKind.Null, bare.GetProperty("readableMarkdown").ValueKind);
+        Assert.False(bare.GetProperty("hasHtmlSnapshot").GetBoolean());
+        Assert.False(bare.GetProperty("hasVisualSnapshot").GetBoolean());
+        Assert.Empty(bare.GetProperty("tags").EnumerateArray());
+
+        // The listing keeps its shape: no reader text, archive flags or tags.
+        var listed = (await ListAsync(client, session, "", token)).Items.Single(item => item.GetProperty("id").GetGuid() == archived.Id);
+        foreach (var name in new[] { "readableMarkdown", "hasHtmlSnapshot", "hasVisualSnapshot", "tags" })
+        {
+            Assert.False(listed.TryGetProperty(name, out _), $"The listing returned {name}.");
+        }
     }
 
     /// <summary>Counts include empty collections and both tag provenances, without counting an item twice.</summary>
@@ -188,6 +248,15 @@ public sealed class LibraryEndpointsTests
         var page = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
         var items = page.GetProperty("items").EnumerateArray().ToArray();
         return ([.. items.Select(item => item.GetProperty("id").GetGuid())], items, page.GetProperty("nextCursor").GetString());
+    }
+
+    /// <summary>Reads one item and checks that the response cannot be cached.</summary>
+    private static async Task<JsonElement> ReadItemAsync(HttpClient client, string session, Guid id, CancellationToken cancellationToken)
+    {
+        using var response = await GetAsync(client, $"{ItemsPath}/{id}", session, cancellationToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
     }
 
     /// <summary>Reads facet names and counts in response order.</summary>

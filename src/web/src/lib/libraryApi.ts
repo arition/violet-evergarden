@@ -37,6 +37,28 @@ export interface LibraryItem extends LibraryItemSummary {
   preview: LibraryPreview | null
 }
 
+/** Who put a tag on an item: the owner, or AI enrichment awaiting the owner's review. */
+export type ItemTagSource = 'manual' | 'ai'
+
+/** One tag assignment. A tag both the owner and AI assigned appears twice, once per source. */
+export interface ItemTag {
+  id: string
+  name: string
+  source: ItemTagSource
+}
+
+/** One capture as `GET /api/library/items/{id}` reads it for the item view. */
+export interface LibraryItemDetail extends LibraryItem {
+  /** The full extracted Markdown. It comes from a captured page, so treat it as untrusted. */
+  readableMarkdown: string | null
+  /** Whether a single-file HTML snapshot is stored. Only Vault webpages have one. */
+  hasHtmlSnapshot: boolean
+  /** Whether a full-page screenshot is stored. Only Vault webpages have one. */
+  hasVisualSnapshot: boolean
+  /** Sorted by name, then source. */
+  tags: ItemTag[]
+}
+
 /** One page of items, newest first, and the opaque cursor for the next one. */
 export interface LibraryPage {
   items: LibraryItem[]
@@ -72,8 +94,8 @@ export function fetchLibraryPage(
 export function fetchLibraryItem(
   id: string,
   signal?: AbortSignal,
-): Promise<OwnerApiResponse<LibraryItem>> {
-  return callOwnerApi<LibraryItem>(`/api/library/items/${encodeURIComponent(id)}`, { signal })
+): Promise<OwnerApiResponse<LibraryItemDetail>> {
+  return callOwnerApi<LibraryItemDetail>(`/api/library/items/${encodeURIComponent(id)}`, { signal })
 }
 
 /** Requests the collections and tags shown in the sidebar. */
@@ -84,6 +106,11 @@ export function fetchLibraryFacets(signal?: AbortSignal): Promise<OwnerApiRespon
 /** Same-origin URL of an asset's WebP preview. The session cookie authorizes it. */
 export function thumbnailUrl(assetId: string): string {
   return `/api/media/${encodeURIComponent(assetId)}/thumbnail`
+}
+
+/** Same-origin URL of a Vault webpage's full-page screenshot. The session cookie authorizes it. */
+export function screenshotUrl(itemId: string): string {
+  return `/api/library/items/${encodeURIComponent(itemId)}/screenshot`
 }
 
 /**

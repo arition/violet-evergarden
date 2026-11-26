@@ -1,5 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
+import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LibraryItemDetail } from '@/lib/libraryApi'
 import {
   mountAppAt,
   sessionActive,
@@ -7,10 +9,11 @@ import {
   stubAuthApi,
   stubSecureContext,
 } from '@/test/authApp'
-import type { StubRoutes } from '@/test/authApp'
+import type { RecordedRequest, StubRoutes } from '@/test/authApp'
 import {
   buttonNamed,
   deferredReply,
+  detailOf,
   facetsReply,
   libraryItem,
   linkStartingWith,
@@ -18,22 +21,66 @@ import {
   stubEventSource,
 } from '@/test/libraryApp'
 
-const page = libraryItem({
-  title: 'Tide tables',
-  canonicalUrl: 'https://coast.test/tides',
-  domain: 'coast.test',
-  excerpt: 'High water arrives fifty minutes later each day.',
-  preview: {
-    assetId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-    width: 1200,
-    height: 600,
-    hasThumbnail: true,
-  },
-})
+const page = detailOf(
+  libraryItem({
+    title: 'Tide tables',
+    canonicalUrl: 'https://coast.test/tides',
+    domain: 'coast.test',
+    excerpt: 'High water arrives fifty minutes later each day.',
+    preview: {
+      assetId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      width: 1200,
+      height: 600,
+      hasThumbnail: true,
+    },
+  }),
+)
 const itemPath = `/api/library/items/${page.id}`
+const signedPath = `/api/auth/signed-links/snapshot/${page.id}`
+const signature = 'ab'.repeat(32)
+const signedUrl = `/api/snapshots/${page.id}/raw?exp=1772366700&sig=${signature}`
 
 function stubItem(routes: StubRoutes) {
   return stubAuthApi({ 'GET /api/auth/session': sessionActive, ...routes })
+}
+
+/** A Vault page with reader text and both archived outputs. */
+function archivedPage(overrides: Partial<LibraryItemDetail> = {}): LibraryItemDetail {
+  return {
+    ...page,
+    readableMarkdown: '# Tides\n\nThe **spring** tide is highest.',
+    hasHtmlSnapshot: true,
+    hasVisualSnapshot: true,
+    ...overrides,
+  }
+}
+
+/** Finds a tab by its visible name. */
+function tabNamed(wrapper: VueWrapper, name: string): DOMWrapper<Element> {
+  const tab = wrapper.findAll('[role="tab"]').find((candidate) => candidate.text() === name)
+  if (tab === undefined) throw new Error(`No tab named ${name}`)
+  return tab
+}
+
+/** Selects a tab the way a mouse press does. */
+async function openTab(wrapper: VueWrapper, name: string) {
+  await tabNamed(wrapper, name).trigger('mousedown', { button: 0 })
+  await flushPromises()
+}
+
+/** Finds a named list by the visible text of the heading it references. */
+function listNamed(wrapper: VueWrapper, headingText: string): DOMWrapper<Element> {
+  const list = wrapper.findAll('ul[aria-labelledby]').find((candidate) => {
+    const id = candidate.attributes('aria-labelledby')
+    return id !== undefined && wrapper.find(`[id="${id}"]`).text() === headingText
+  })
+  if (list === undefined) throw new Error(`No list named ${headingText}`)
+  return list
+}
+
+/** Requests to one path, in order. */
+function requestsTo(requests: RecordedRequest[], method: string, path: string) {
+  return requests.filter((request) => request.method === method && request.path === path)
 }
 
 describe('ItemView', () => {
@@ -62,6 +109,11 @@ describe('ItemView', () => {
     expect(original.attributes('href')).toBe('https://coast.test/tides')
     expect(original.attributes('rel')).toBe('noopener noreferrer')
     expect(linkStartingWith(wrapper, 'Back to Library').attributes('href')).toBe('/')
+    // A Vault page without archived outputs has nothing to promote and no view tabs.
+    expect(wrapper.findAll('button').some((button) => button.text() === 'Promote to Vault')).toBe(
+      false,
+    )
+    expect(wrapper.find('[role="tablist"]').exists()).toBe(false)
   })
 
   it('links back to the library view the owner came from', async () => {
@@ -114,7 +166,7 @@ describe('ItemView', () => {
   })
 
   it('ignores an answer for an earlier item when navigating to another item', async () => {
-    const second = libraryItem({ title: 'Northern lighthouses' })
+    const second = detailOf(libraryItem({ title: 'Northern lighthouses' }))
     const slow = deferredReply()
     const { requests } = stubItem({
       [`GET ${itemPath}`]: () => slow.reply,
@@ -145,5 +197,300 @@ describe('ItemView', () => {
 
     expect(router.currentRoute.value.name).toBe('home')
     expect(requests.some((request) => request.path.startsWith('/api/library/items/'))).toBe(false)
+  })
+
+  describe('reader', () => {
+    it('formats the page text without running its HTML or loading its images', async () => {
+      const markdown = [
+        '# Tide notes',
+        '',
+        'The **spring** tide is _highest_ near the [harbor](https://coast.test/harbor).',
+        '',
+        '- Low water',
+        '- High water',
+        '',
+        '| Phase | Height |',
+        '| :--- | ---: |',
+        '| Spring | 4.8 m |',
+        '',
+        '<script>window.readerRan = true</script>',
+        '',
+        '<img src="https://tracker.test/pixel.png" onerror="window.readerRan = true">',
+        '',
+        '![Chart of the bay](https://coast.test/chart.png)',
+        '',
+        '[run me](javascript:window.readerRan=true) and [local](/api/auth/logout)',
+      ].join('\n')
+      const { requests } = stubItem({
+        [`GET ${itemPath}`]: {
+          status: 200,
+          json: archivedPage({ readableMarkdown: markdown, preview: null }),
+        },
+      })
+      const { wrapper } = await mountAppAt(`/items/${page.id}`)
+      await flushPromises()
+
+      const reader = wrapper.get('[role="tabpanel"]')
+      expect(reader.get('h2').text()).toBe('Tide notes')
+      expect(reader.get('strong').text()).toBe('spring')
+      expect(reader.get('em').text()).toBe('highest')
+      expect(reader.findAll('li').map((item) => item.text())).toEqual(['Low water', 'High water'])
+      expect(reader.findAll('th').map((cell) => cell.attributes('scope'))).toEqual(['col', 'col'])
+      expect(reader.findAll('td').map((cell) => cell.text())).toEqual(['Spring', '4.8 m'])
+      const harbor = linkStartingWith(reader, 'harbor')
+      expect(harbor.attributes()).toMatchObject({
+        href: 'https://coast.test/harbor',
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        referrerpolicy: 'no-referrer',
+      })
+
+      // Raw HTML stays visible as text and creates no element.
+      expect(reader.text()).toContain('<script>window.readerRan = true</script>')
+      expect(reader.text()).toContain('onerror=')
+      expect(reader.find('script').exists()).toBe(false)
+      expect(wrapper.find('main img').exists()).toBe(false)
+      expect((window as { readerRan?: boolean }).readerRan).toBeUndefined()
+
+      // The image becomes a labelled link to the original instead of loading.
+      const chart = linkStartingWith(reader, '[Image: Chart of the bay]')
+      expect(chart.attributes('href')).toBe('https://coast.test/chart.png')
+
+      // Script and same-site links keep their text but are not links.
+      expect(reader.text()).toContain('run me')
+      expect(reader.text()).toContain('local')
+      const hrefs = reader.findAll('a').map((link) => link.attributes('href'))
+      expect(hrefs).toEqual(['https://coast.test/harbor', 'https://coast.test/chart.png'])
+
+      expect(requests.map((request) => request.path)).toEqual(['/api/auth/session', itemPath])
+    })
+
+    it('shows the reader text without tabs when the page has no archived outputs', async () => {
+      stubItem({
+        [`GET ${itemPath}`]: {
+          status: 200,
+          json: { ...page, tier: 'Stream', readableMarkdown: 'Only *reader* text here.' },
+        },
+      })
+      const { wrapper } = await mountAppAt(`/items/${page.id}`)
+      await flushPromises()
+
+      expect(wrapper.find('[role="tablist"]').exists()).toBe(false)
+      expect(wrapper.get('main em').text()).toBe('reader')
+      // The excerpt repeats the start of the reader text, so only the reader is shown.
+      expect(wrapper.text()).not.toContain('High water arrives fifty minutes later each day.')
+    })
+  })
+
+  describe('snapshot', () => {
+    it('frames the archived page through its signed link with an empty sandbox', async () => {
+      const { requests } = stubItem({
+        [`GET ${itemPath}`]: { status: 200, json: archivedPage() },
+        [`POST ${signedPath}`]: { status: 200, json: { url: signedUrl } },
+      })
+      const { wrapper } = await mountAppAt(`/items/${page.id}`)
+      await flushPromises()
+
+      // The link is issued only when the owner opens the tab.
+      expect(requestsTo(requests, 'POST', signedPath)).toHaveLength(0)
+      await openTab(wrapper, 'Snapshot')
+
+      expect(requestsTo(requests, 'POST', signedPath)).toHaveLength(1)
+      const frame = wrapper.get('iframe').element as HTMLIFrameElement
+      expect(frame.getAttribute('src')).toBe(signedUrl)
+      expect(frame.getAttribute('sandbox')).toBe('')
+      expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin')
+      expect(frame.getAttribute('sandbox')).not.toContain('allow-scripts')
+      expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
+      expect(frame.hasAttribute('allow')).toBe(false)
+      expect(frame.getAttribute('title')).toBe('Archived snapshot of Tide tables')
+    })
+
+    it('refuses a link that names another item or origin and offers a retry', async () => {
+      const otherItem = `/api/snapshots/${libraryItem().id}/raw?exp=1772366700&sig=${signature}`
+      stubItem({
+        [`GET ${itemPath}`]: { status: 200, json: archivedPage() },
+        [`POST ${signedPath}`]: [
+          { status: 200, json: { url: otherItem } },
+          { status: 200, json: { url: `https://elsewhere.test${signedUrl}` } },
+          { status: 200, json: { url: signedUrl } },
+        ],
+      })
+      const { wrapper } = await mountAppAt(`/items/${page.id}`)
+      await flushPromises()
+      await openTab(wrapper, 'Snapshot')
+
+      expect(wrapper.find('iframe').exists()).toBe(false)
+      expect(wrapper.get('[role="alert"]').text()).toContain('couldn’t open the snapshot')
+      expect(wrapper.text()).not.toContain('/api/snapshots/')
+
+      await buttonNamed(wrapper, 'Try Again', { exact: true }).trigger('click')
+      await flushPromises()
+      expect(wrapper.find('iframe').exists()).toBe(false)
+
+      await buttonNamed(wrapper, 'Try Again', { exact: true }).trigger('click')
+      await flushPromises()
+      expect(wrapper.get('iframe').attributes('src')).toBe(signedUrl)
+    })
+
+    it('explains when the server cannot sign snapshot links', async () => {
+      stubItem({
+        [`GET ${itemPath}`]: { status: 200, json: archivedPage() },
+        [`POST ${signedPath}`]: { status: 503 },
+      })
+      const { wrapper } = await mountAppAt(`/items/${page.id}`)
+      await flushPromises()
+      await openTab(wrapper, 'Snapshot')
+
+      expect(wrapper.get('[role="alert"]').text()).toContain('Snapshot viewing isn’t set up')
+      expect(wrapper.find('iframe').exists()).toBe(false)
+    })
+  })
+
+  it('shows the stored screenshot from its own route', async () => {
+    stubItem({ [`GET ${itemPath}`]: { status: 200, json: archivedPage({ preview: null }) } })
+    const { wrapper } = await mountAppAt(`/items/${page.id}`)
+    await flushPromises()
+    await openTab(wrapper, 'Screenshot')
+
+    const screenshot = wrapper.get('main img')
+    expect(screenshot.attributes('src')).toBe(`/api/library/items/${page.id}/screenshot`)
+    expect(screenshot.attributes('alt')).toBe('Full-page screenshot of Tide tables')
+    expect(screenshot.attributes('referrerpolicy')).toBe('no-referrer')
+  })
+
+  it('promotes a Stream capture to Vault in one click', async () => {
+    const stream = { ...page, tier: 'Stream' as const, expiresAt: '2026-03-31T12:00:00Z' }
+    const { requests } = stubItem({
+      [`GET ${itemPath}`]: [
+        { status: 200, json: stream },
+        { status: 200, json: { ...page, tier: 'Vault', expiresAt: null } },
+      ],
+      [`PUT ${itemPath}/promote`]: { status: 204 },
+    })
+    const { wrapper } = await mountAppAt(`/items/${page.id}`)
+    await flushPromises()
+    expect(wrapper.get('main').text()).toContain('Expires')
+
+    await buttonNamed(wrapper, 'Promote to Vault', { exact: true }).trigger('click')
+    await flushPromises()
+
+    expect(requestsTo(requests, 'PUT', `${itemPath}/promote`)).toHaveLength(1)
+    expect(requestsTo(requests, 'GET', itemPath)).toHaveLength(2)
+    expect(wrapper.findAll('button').some((button) => button.text() === 'Promote to Vault')).toBe(
+      false,
+    )
+    expect(wrapper.get('main').text()).toContain('Moved to Vault.')
+    expect(wrapper.get('main').text()).not.toContain('Expires')
+    expect(document.activeElement?.textContent).toContain('Moved to Vault.')
+  })
+
+  describe('tags', () => {
+    const harbor = { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', name: 'harbor' }
+    const moon = { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', name: 'moon' }
+
+    it('keeps manual and AI tags apart and accepts an AI tag', async () => {
+      const { requests } = stubItem({
+        [`GET ${itemPath}`]: [
+          {
+            status: 200,
+            json: {
+              ...page,
+              tags: [
+                { ...harbor, source: 'ai' },
+                { ...harbor, source: 'manual' },
+                { ...moon, source: 'ai' },
+              ],
+            },
+          },
+          {
+            status: 200,
+            json: {
+              ...page,
+              tags: [
+                { ...harbor, source: 'ai' },
+                { ...harbor, source: 'manual' },
+                { ...moon, source: 'manual' },
+              ],
+            },
+          },
+        ],
+        [`PUT ${itemPath}/tags/ai/${moon.id}/accept`]: { status: 204 },
+      })
+      const { wrapper } = await mountAppAt(`/items/${page.id}`)
+      await flushPromises()
+
+      const manual = listNamed(wrapper, 'Your tags')
+      const suggested = listNamed(wrapper, 'Suggested by AI')
+      expect(manual.findAll('li').map((tag) => tag.text())).toEqual(['harbor'])
+      expect(suggested.findAll('li').map((tag) => tag.text())).toEqual([
+        expect.stringContaining('harbor'),
+        expect.stringContaining('moon'),
+      ])
+      expect(suggested.text()).toContain('(AI suggestion)')
+
+      await buttonNamed(suggested.findAll('li')[1]!, 'Accept', {}).trigger('click')
+      await flushPromises()
+
+      expect(requestsTo(requests, 'PUT', `${itemPath}/tags/ai/${moon.id}/accept`)).toHaveLength(1)
+      expect(
+        listNamed(wrapper, 'Your tags')
+          .findAll('li')
+          .map((tag) => tag.text()),
+      ).toEqual(['harbor', 'moon'])
+      expect(
+        listNamed(wrapper, 'Suggested by AI')
+          .findAll('li')
+          .map((tag) => tag.text()),
+      ).toEqual([expect.stringContaining('harbor')])
+      expect(wrapper.get('[role="status"]').text()).toBe('Accepted tag moon.')
+    })
+
+    it('adds a trimmed manual tag and removes one by its source', async () => {
+      const { requests } = stubItem({
+        [`GET ${itemPath}`]: [
+          { status: 200, json: { ...page, tags: [{ ...harbor, source: 'manual' }] } },
+          {
+            status: 200,
+            json: {
+              ...page,
+              tags: [
+                { ...harbor, source: 'manual' },
+                { ...moon, source: 'manual' },
+              ],
+            },
+          },
+          { status: 200, json: { ...page, tags: [{ ...moon, source: 'manual' }] } },
+        ],
+        [`POST ${itemPath}/tags/manual`]: { status: 204 },
+        [`DELETE ${itemPath}/tags/manual/${harbor.id}`]: { status: 204 },
+      })
+      const { wrapper } = await mountAppAt(`/items/${page.id}`)
+      await flushPromises()
+
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.get('[role="alert"]').text()).toBe('Enter a tag name.')
+      expect(document.activeElement).toBe(wrapper.get('input[name="tag"]').element)
+      expect(requestsTo(requests, 'POST', `${itemPath}/tags/manual`)).toHaveLength(0)
+
+      await wrapper.get('input[name="tag"]').setValue('  moon ')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(requestsTo(requests, 'POST', `${itemPath}/tags/manual`)[0]!.body).toEqual({
+        name: 'moon',
+      })
+      expect((wrapper.get('input[name="tag"]').element as HTMLInputElement).value).toBe('')
+
+      await wrapper.get('button[aria-label="Remove tag harbor"]').trigger('click')
+      await flushPromises()
+      expect(requestsTo(requests, 'DELETE', `${itemPath}/tags/manual/${harbor.id}`)).toHaveLength(1)
+      expect(
+        listNamed(wrapper, 'Your tags')
+          .findAll('li')
+          .map((tag) => tag.text()),
+      ).toEqual(['moon'])
+      expect(document.activeElement?.textContent?.trim()).toBe('Tags')
+    })
   })
 })

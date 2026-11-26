@@ -4,7 +4,7 @@ export type OwnerApiPath = `/api/${string}`
 /** Options for one request to the owner's backend. */
 export interface OwnerApiRequest {
   /** Defaults to `GET`. */
-  method?: 'GET' | 'POST'
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
   /** JSON body. Leave undefined for routes that take no body. */
   json?: unknown
   /**

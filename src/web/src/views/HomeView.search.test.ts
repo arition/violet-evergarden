@@ -15,6 +15,7 @@ import {
   deferredReply,
   facetsReply,
   imageSearchHit,
+  detailOf,
   libraryItem,
   linkStartingWith,
   pageReply,
@@ -401,7 +402,7 @@ describe('HomeView search', () => {
       'GET /api/search': { status: 200, json: [hit] },
       [`GET /api/library/items/${essay.id}`]: {
         status: 200,
-        json: { ...essay, excerpt: 'Notes taken on the north shore.' },
+        json: detailOf({ ...essay, excerpt: 'Notes taken on the north shore.' }),
       },
     })
     const { wrapper, router } = await mountAppAt('/?layout=editorial')
