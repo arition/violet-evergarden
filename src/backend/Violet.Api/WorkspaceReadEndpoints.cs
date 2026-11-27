@@ -18,9 +18,6 @@ internal static class WorkspaceReadEndpoints
     private const int MaxScreenshotBytes = 16 * 1024 * 1024;
     private static readonly TimeSpan RequestDeadline = TimeSpan.FromSeconds(5);
 
-    /// <summary>Returned inside the auth permit when the handler should run after the permit is released.</summary>
-    private static readonly object AdmittedOutsidePermit = new();
-
     /// <summary>Maps protected workspace queries and applies trusted forwarding only to those endpoints.</summary>
     internal static void MapWorkspaceReads(this WebApplication app)
     {
@@ -51,8 +48,8 @@ internal static class WorkspaceReadEndpoints
     }
 
     /// <summary>
-    /// Checks canonical HTTPS, the request origin, and a live cookie. SSE and direct saves run after the auth permit is released;
-    /// direct saves get the longer capture deadline once the session is confirmed.
+    /// Checks canonical HTTPS, the request origin, and a live cookie. Direct saves get the longer capture deadline once the
+    /// session is confirmed.
     /// </summary>
     private static async ValueTask<object?> AuthorizeAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next,
         OwnerAuthAccess access)
@@ -75,21 +72,16 @@ internal static class WorkspaceReadEndpoints
         context.RequestAborted = deadline.Token;
         try
         {
-            var admission = await access.LimitAsync(invocation, async _ =>
+            var owner = services.GetRequiredService<OwnerAuthStore>();
+            if (await owner.FindSessionAsync(context, deadline.Token) is not { } session)
             {
-                var owner = services.GetRequiredService<OwnerAuthStore>();
-                if (await owner.FindSessionAsync(context, deadline.Token) is not { } session)
-                {
-                    return Results.Unauthorized();
-                }
-                context.Items[typeof(Session)] = session;
-                return isDirectSave ? AdmittedOutsidePermit : await next(invocation);
-            }, isCredentialAttempt: false, isPairingAttempt: false);
-            if (!ReferenceEquals(admission, AdmittedOutsidePermit))
-            {
-                return admission;
+                return Results.Unauthorized();
             }
-            deadline.CancelAfter(DirectSaveEndpoints.CaptureDeadline);
+            context.Items[typeof(Session)] = session;
+            if (isDirectSave)
+            {
+                deadline.CancelAfter(DirectSaveEndpoints.CaptureDeadline);
+            }
             return await next(invocation);
         }
         catch (OperationCanceledException) when (!requestAborted.IsCancellationRequested)

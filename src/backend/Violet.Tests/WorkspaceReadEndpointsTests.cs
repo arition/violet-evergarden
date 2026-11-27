@@ -316,6 +316,20 @@ public sealed class WorkspaceReadEndpointsTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>A burst of owner reads, like a library page loading its thumbnails, is served without throttling.</summary>
+    [Fact]
+    public async Task ConcurrentOwnerReadsAreNotThrottled()
+    {
+        await using var database = await OwnerBootstrapTestDatabase.CreateAsync();
+        await using var app = Create(database);
+        using var owner = new Browser(app);
+        await AssertStatusAsync(HttpStatusCode.NoContent, owner.PostAsync("/login", new { password = Password }));
+        using var client = CreateReadClient(app);
+        var session = owner[SessionCookie]!;
+        var searches = Enumerable.Range(0, 24).Select(_ => SearchAsync(client, session, "atlas", TestCancellation));
+        Assert.All(await Task.WhenAll(searches), Assert.Empty);
+    }
+
     /// <summary>Authenticates separate owners and capture clients without implicit cookies.</summary>
     internal static async Task<(string Session, string Bearer)> SignInAndPairAsync(Browser owner)
     {

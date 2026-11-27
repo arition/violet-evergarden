@@ -41,7 +41,7 @@ internal static class DeepEnrichmentEndpoints
             provider.GetRequiredService<OpenAiDeepClient>()));
     }
 
-    /// <summary>Uses the owner auth group's HTTPS, Origin, request deadline and concurrency checks. None of these routes are logged.</summary>
+    /// <summary>Uses the owner auth group's HTTPS, Origin and request deadline checks. None of these routes are logged.</summary>
     internal static void MapDeepEnrichmentRoutes(this RouteGroupBuilder routes)
     {
         routes.MapPost("/deep-enrichment/rebuild", RebuildAsync).WithMetadata(new RequestSizeLimitAttribute(0))

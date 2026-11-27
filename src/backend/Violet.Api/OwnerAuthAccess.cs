@@ -85,7 +85,10 @@ internal sealed class OwnerAuthAccess : IDisposable
         return HttpMethods.IsGet(request.Method) && origins.Count == 0 || origins.Count == 1 && origins[0] == CanonicalOrigin;
     }
 
-    /// <summary>Admits a bounded number of requests before reading bodies or verifying credentials.</summary>
+    /// <summary>
+    /// Rate-limits credential and pairing attempts before bodies are read or credentials verified. Other owner requests,
+    /// such as session checks, pass straight through.
+    /// </summary>
     internal ValueTask<object?> LimitAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next,
         bool isCredentialAttempt, bool isPairingAttempt) => isPairingAttempt
         ? pairingLimits.RunAsync(invocation, next, shouldCountAttempt: true)
@@ -98,7 +101,7 @@ internal sealed class OwnerAuthAccess : IDisposable
         pairingLimits.Dispose();
     }
 
-    /// <summary>Bounds concurrent work and the number of tracked IPs within each rate window.</summary>
+    /// <summary>Bounds concurrent credential work and the number of tracked IPs within each rate window.</summary>
     private sealed class AttemptLimits(TimeProvider clock, int peerAttemptLimit) : IDisposable
     {
         private const int ProcessAttemptLimit = 120;
@@ -109,18 +112,21 @@ internal sealed class OwnerAuthAccess : IDisposable
         private long windowStarted = clock.GetTimestamp();
         private int attemptsThisWindow;
 
-        /// <summary>Rejects excess work without counting denied requests against the rate window.</summary>
+        /// <summary>
+        /// Runs uncounted requests without limits. Counted attempts must win one of four in-flight permits, which caps parallel
+        /// password hashing, and then fit the rate window. Denied requests are not counted against the window.
+        /// </summary>
         internal async ValueTask<object?> RunAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next, bool shouldCountAttempt)
         {
+            if (!shouldCountAttempt)
+            {
+                return await next(invocation);
+            }
             var context = invocation.HttpContext;
             using var concurrency = inFlight.AttemptAcquire();
             if (!concurrency.IsAcquired)
             {
                 return OwnerAuthResponses.TooManyRequests(context, concurrency);
-            }
-            if (!shouldCountAttempt)
-            {
-                return await next(invocation);
             }
             var ip = context.Connection.RemoteIpAddress;
             if (ip?.IsIPv4MappedToIPv6 == true)

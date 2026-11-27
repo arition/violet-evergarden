@@ -67,7 +67,7 @@ To enroll TOTP, set `OwnerAuth__TotpKeyDirectory` to an existing absolute path o
 
 Sessions expire after 12 hours without renewal. Expired or revoked cookies receive `401` and are cleared. Ceremony cookies expire after three minutes and the server consumes each on the first verification attempt. Start over if verification fails or the API process restarts. In a replicated deployment, route both steps of a ceremony to the same API process and apply additional throttling at the edge. Sessions, passkeys and accepted TOTP time steps are stored in PostgreSQL.
 
-`OwnerAuth__AttemptsPerMinute` sets the per-client-IP quota (default `10`, allowed `2` to `60`). The quota counts login, TOTP, WebAuthn, device approval and manual device issuance requests, including ceremony starts and successes. Each API process also admits at most 120 such requests per minute and allows four owner auth requests in flight. A throttled request returns `429` with `Retry-After`.
+`OwnerAuth__AttemptsPerMinute` sets the per-client-IP quota (default `10`, allowed `2` to `60`). The quota counts login, TOTP, WebAuthn, device approval and manual device issuance requests, including ceremony starts and successes. Each API process also admits at most 120 such requests per minute and allows four of them in flight. Other owner requests, such as session checks and workspace reads, have no in-flight cap. A throttled request returns `429` with `Retry-After`.
 
 ## Browser extension device tokens
 

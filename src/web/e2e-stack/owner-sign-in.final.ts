@@ -37,20 +37,9 @@ test.describe.serial('owner sign-in against the running stack', () => {
     await expect(page).toHaveURL(/\/login/)
   }
 
-  /**
-   * Asks the server whether the browser's session is live. Sign-in lands on the library, which
-   * loads several thumbnails at once, and the server answers owner requests beyond four in flight
-   * with 429. So this asks again until the answer is something else.
-   */
+  /** Asks the server whether the browser's session is live. */
   async function liveSessionStatus(): Promise<number> {
-    let status = 429
-    await expect
-      .poll(async () => {
-        status = (await page.request.get('/api/auth/session')).status()
-        return status
-      })
-      .not.toBe(429)
-    return status
+    return (await page.request.get('/api/auth/session')).status()
   }
 
   /** The current value of the session cookie in the shared context. */
