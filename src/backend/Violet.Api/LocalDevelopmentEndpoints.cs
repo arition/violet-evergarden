@@ -39,8 +39,7 @@ internal static class LocalDevelopmentEndpoints
     /// <summary>Matches the route prefixes mapped only for local Development capture and curation.</summary>
     private static bool IsLocalDevelopmentRoute(PathString path) =>
         path.StartsWithSegments("/api/ingest/url", StringComparison.OrdinalIgnoreCase) ||
-        path.StartsWithSegments("/api/items", StringComparison.OrdinalIgnoreCase) ||
-        path.StartsWithSegments("/api/collections", StringComparison.OrdinalIgnoreCase);
+        path.StartsWithSegments("/api/items", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Accepts only a loopback Host value, even when the peer itself is local.</summary>
     private static bool IsLoopbackHost(string host) => string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||

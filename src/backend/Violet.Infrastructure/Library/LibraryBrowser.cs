@@ -24,7 +24,7 @@ public sealed partial class LibraryBrowser(VioletDbContext db)
     public const int MaxExcerptChars = 280;
 
     private const int MarkdownPrefixChars = 2000;
-    private const int MaxCollectionFacets = 200;
+    private const int MaxListedCollections = 200;
     private const int MaxTagFacets = 100;
 
     /// <summary>
@@ -62,8 +62,8 @@ public sealed partial class LibraryBrowser(VioletDbContext db)
     }
 
     /// <summary>
-    /// Reads one capture with the listed fields plus its full reader text, which archived outputs it has, and its tags, or
-    /// <see langword="null" /> if it does not exist.
+    /// Reads one capture with the listed fields plus its full reader text, which archived outputs it has, its tags and the
+    /// collections it belongs to, or <see langword="null" /> if it does not exist.
     /// </summary>
     public async Task<LibraryItemDetail?> FindAsync(Guid id, CancellationToken cancellationToken)
     {
@@ -84,21 +84,29 @@ public sealed partial class LibraryBrowser(VioletDbContext db)
         var row = rows[0];
         var item = ToItem(new LibraryRow(row.Id, row.Kind, row.Tier, row.Title, row.CanonicalUrl, row.Domain, row.CapturedAt, row.ExpiresAt,
             row.IsFavorite, row.MarkdownPrefix, row.AssetId, row.Width, row.Height, row.HasThumbnail));
+        var tags = await CurationService.ReadTagsAsync(db, id, cancellationToken);
+        var collections = await (from membership in db.CollectionItems
+                                 where membership.ItemId == id
+                                 join collection in db.Collections on membership.CollectionId equals collection.Id
+                                 orderby collection.Name, collection.Id
+                                 select new ItemCollection(collection.Id, collection.Name)).ToArrayAsync(cancellationToken);
         return new LibraryItemDetail(item.Id, item.Kind, item.Tier, item.Title, item.CanonicalUrl, item.Domain, item.CapturedAt, item.ExpiresAt,
-            item.IsFavorite, item.Excerpt, item.Preview, row.ReadableMarkdown, row.HasHtmlSnapshot, row.HasVisualSnapshot,
-            await CurationService.ReadTagsAsync(db, id, cancellationToken));
+            item.IsFavorite, item.Excerpt, item.Preview, row.ReadableMarkdown, row.HasHtmlSnapshot, row.HasVisualSnapshot, tags, collections);
     }
+
+    /// <summary>Lists collections by name with their item counts, including empty ones, up to <see cref="MaxListedCollections" />.</summary>
+    public Task<LibraryFacet[]> ListCollectionsAsync(CancellationToken cancellationToken) => db.Database.SqlQuery<LibraryFacet>($"""
+        SELECT c.id AS "Id", c.name AS "Name", count(m.item_id)::int AS "ItemCount"
+        FROM collections c LEFT JOIN collection_items m ON m.collection_id = c.id
+        GROUP BY c.id, c.name
+        ORDER BY c.name, c.id
+        LIMIT {MaxListedCollections}
+        """).ToArrayAsync(cancellationToken);
 
     /// <summary>Counts items per collection, including empty collections, and items per tag in use regardless of provenance.</summary>
     public async Task<LibraryFacets> ReadFacetsAsync(CancellationToken cancellationToken)
     {
-        var collections = await db.Database.SqlQuery<LibraryFacet>($"""
-            SELECT c.id AS "Id", c.name AS "Name", count(m.item_id)::int AS "ItemCount"
-            FROM collections c LEFT JOIN collection_items m ON m.collection_id = c.id
-            GROUP BY c.id, c.name
-            ORDER BY c.name, c.id
-            LIMIT {MaxCollectionFacets}
-            """).ToArrayAsync(cancellationToken);
+        var collections = await ListCollectionsAsync(cancellationToken);
         var tags = await db.Database.SqlQuery<LibraryFacet>($"""
             SELECT t.id AS "Id", t.name AS "Name", count(DISTINCT it.item_id)::int AS "ItemCount"
             FROM tags t JOIN item_tags it ON it.tag_id = t.id
@@ -236,11 +244,14 @@ public sealed record LibraryItem(Guid Id, string Kind, string Tier, string? Titl
 
 /// <summary>
 /// One capture as the item view reads it: the listed fields, the full readable Markdown, whether a single-file HTML snapshot
-/// and a visual screenshot are stored, and each tag assignment with its provenance.
+/// and a visual screenshot are stored, each tag assignment with its provenance, and the collections it belongs to by name.
 /// </summary>
 public sealed record LibraryItemDetail(Guid Id, string Kind, string Tier, string? Title, string? CanonicalUrl, string? Domain,
     DateTimeOffset CapturedAt, DateTimeOffset? ExpiresAt, bool IsFavorite, string? Excerpt, SearchPreview? Preview,
-    string? ReadableMarkdown, bool HasHtmlSnapshot, bool HasVisualSnapshot, CuratedTag[] Tags);
+    string? ReadableMarkdown, bool HasHtmlSnapshot, bool HasVisualSnapshot, CuratedTag[] Tags, ItemCollection[] Collections);
+
+/// <summary>A collection an item belongs to.</summary>
+public sealed record ItemCollection(Guid Id, string Name);
 
 /// <summary>The owner's collections and most used tags with their item counts.</summary>
 public sealed record LibraryFacets(LibraryFacet[] Collections, LibraryFacet[] Tags);

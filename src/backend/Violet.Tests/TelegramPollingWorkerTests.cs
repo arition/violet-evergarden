@@ -46,6 +46,53 @@ public sealed class TelegramPollingWorkerTests
         Assert.Empty(transport.Requests);
     }
 
+    /// <summary>A configured self-hosted Bot API origin receives the polls in place of api.telegram.org.</summary>
+    [Fact]
+    public async Task ConfiguredApiBaseUrlReceivesPolls()
+    {
+        var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var transport = new PollTransport(async (_, cancellationToken) =>
+        {
+            polled.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("Expected the test to stop the held poll.");
+        });
+        using var host = CreateHost(transport, Token, OwnerId, apiBaseUrl: "http://bot-api.test:8081");
+        using var deadline = CreateDeadline();
+
+        await host.StartAsync(deadline.Token);
+        await polled.Task.WaitAsync(deadline.Token);
+        await host.StopAsync(deadline.Token);
+        await PollingCompletion(host).WaitAsync(deadline.Token);
+
+        var request = Assert.Single(transport.Requests);
+        Assert.Equal(new Uri($"http://bot-api.test:8081/bot{Token}/getUpdates"), request.Uri);
+    }
+
+    /// <summary>A Bot API base URL that is not a plain HTTP(S) origin leaves polling off without a network attempt.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("bot-api.test:8081")]
+    [InlineData("ftp://bot-api.test")]
+    [InlineData("http://bot-api.test/prefix")]
+    [InlineData("http://user:secret@bot-api.test")]
+    [InlineData("http://bot-api.test/?token=1")]
+    [InlineData("http://bot-api.test/#fragment")]
+    public async Task InvalidApiBaseUrlDoesNotPoll(string apiBaseUrl)
+    {
+        var logs = new LogCapture();
+        using var transport = new PollTransport((_, _) => Task.FromResult(Response("{\"ok\":true,\"result\":[]}")));
+        using var host = CreateHost(transport, Token, OwnerId, logs, apiBaseUrl: apiBaseUrl);
+        using var deadline = CreateDeadline();
+
+        await host.StartAsync(deadline.Token);
+        await PollingCompletion(host).WaitAsync(deadline.Token);
+        await host.StopAsync(deadline.Token);
+
+        Assert.Empty(transport.Requests);
+        Assert.Contains(logs.Entries, entry => entry.Contains("TelegramBot:ApiBaseUrl", StringComparison.Ordinal));
+    }
+
     /// <summary>Stops on rejected credentials and never includes the token or API description in logs.</summary>
     [Fact]
     public async Task RejectedCredentialsStopPollingWithoutLoggingSensitiveValues()
@@ -158,13 +205,14 @@ public sealed class TelegramPollingWorkerTests
 
     /// <summary>Builds the production pipeline with an in-process replacement for the network transport.</summary>
     private static IHost CreateHost(PollTransport transport, string? token, string? owner, LogCapture? logs = null,
-        RecordingHandler? handler = null)
+        RecordingHandler? handler = null, string? apiBaseUrl = null)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["TelegramBot:Token"] = token,
             ["TelegramBot:OwnerUserId"] = owner,
+            ["TelegramBot:ApiBaseUrl"] = apiBaseUrl,
         });
         if (logs is not null)
         {

@@ -12,7 +12,10 @@
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:stack": "node e2e-stack/stack/run.ts test",
+    "stack:up": "node e2e-stack/stack/run.ts up",
+    "stack:down": "node e2e-stack/stack/run.ts down"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

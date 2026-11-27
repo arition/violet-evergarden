@@ -47,6 +47,12 @@ export interface ItemTag {
   source: ItemTagSource
 }
 
+/** A collection an item belongs to. */
+export interface ItemCollection {
+  id: string
+  name: string
+}
+
 /** One capture as `GET /api/library/items/{id}` reads it for the item view. */
 export interface LibraryItemDetail extends LibraryItem {
   /** The full extracted Markdown. It comes from a captured page, so treat it as untrusted. */
@@ -57,6 +63,8 @@ export interface LibraryItemDetail extends LibraryItem {
   hasVisualSnapshot: boolean
   /** Sorted by name, then source. */
   tags: ItemTag[]
+  /** The collections the item belongs to, sorted by name. */
+  collections: ItemCollection[]
 }
 
 /** One page of items, newest first, and the opaque cursor for the next one. */

@@ -23,7 +23,8 @@ public sealed class LocalDevelopmentEndpointsTests
         await using var factory = CreateFactory(environment, isEnabled, hasForwardedHeaders);
         factory.UseKestrel(0);
         using var client = factory.CreateClient();
-        foreach (var route in new[] { "/api/ingest/preflight", "/api/ingest/webpage", "/api/ingest/image", "/api/ingest/url", "/api/collections" })
+        foreach (var route in new[] { "/api/ingest/preflight", "/api/ingest/webpage", "/api/ingest/image", "/api/ingest/url",
+            $"/api/items/{Guid.NewGuid()}/tags/manual" })
         {
             using var response = await client.PostAsJsonAsync(route, new { }, cancellationToken);
             Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
@@ -55,9 +56,9 @@ public sealed class LocalDevelopmentEndpointsTests
         using var plainText = new StringContent("{}", Encoding.UTF8, "text/plain");
         using var nonJson = await client.PostAsync("/api/ingest/image", plainText, cancellationToken);
         Assert.Equal(HttpStatusCode.UnsupportedMediaType, nonJson.StatusCode);
-        using var form = new FormUrlEncodedContent(new Dictionary<string, string> { ["name"] = "Board" });
-        using var nonJsonCollection = await client.PostAsync("/api/collections", form, cancellationToken);
-        Assert.Equal(HttpStatusCode.UnsupportedMediaType, nonJsonCollection.StatusCode);
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string> { ["name"] = "harbor" });
+        using var nonJsonTag = await client.PostAsync($"/api/items/{Guid.NewGuid()}/tags/manual", form, cancellationToken);
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, nonJsonTag.StatusCode);
     }
 
     /// <summary>Present credentials or forwarding headers cannot fall through to ownerless loopback capture.</summary>
@@ -97,7 +98,7 @@ public sealed class LocalDevelopmentEndpointsTests
     [Theory]
     [InlineData("POST", "/api/ingest/preflight")]
     [InlineData("POST", "/api/ingest/url")]
-    [InlineData("GET", "/api/collections")]
+    [InlineData("GET", "/api/items/11111111-1111-1111-1111-111111111111/curation")]
     [InlineData("PUT", "/api/items/11111111-1111-1111-1111-111111111111/promote")]
     public async Task RejectsNonLoopbackPeerWithSpoofedForwardedAddress(string method, string path)
     {

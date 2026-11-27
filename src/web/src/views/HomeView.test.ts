@@ -258,7 +258,7 @@ describe('HomeView', () => {
     expect(cardHeadings(wrapper)).toEqual(['Just captured', 'Older A', 'Older B', 'Oldest'])
     // Both notices share one refresh.
     expect(itemRequests(requests)).toHaveLength(3)
-    expect(wrapper.get('[role="status"]').text()).toBe('1 item just arrived')
+    expect(wrapper.get('main [role="status"]').text()).toBe('1 item just arrived')
     expect(wrapper.text()).toContain('No preview yet')
     expect(wrapper.text()).toContain('You’ve reached the oldest item.')
 

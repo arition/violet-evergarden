@@ -6,12 +6,12 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { describeAuthFailure, unreachableMessage } from '@/lib/authApi'
-import { acceptAiTag, addManualTag, maxTagNameLength, removeTag } from '@/lib/curationApi'
+import { unreachableMessage } from '@/lib/authApi'
+import { acceptAiTag, addManualTag, maxCurationNameLength, removeTag } from '@/lib/curationApi'
 import type { ItemTag } from '@/lib/libraryApi'
-import { tagArrivalMotion } from '@/lib/motion'
+import { arrivalChipMotion } from '@/lib/motion'
 import type { OwnerApiResponse } from '@/lib/ownerApi'
-import { confirmOwnerSessionOrEnd } from '@/lib/ownerSession'
+import { describeOwnerFailure } from '@/lib/ownerSession'
 
 /** Props accepted by the `ItemTags` section on an item page. */
 interface ItemTagsProps {
@@ -66,16 +66,15 @@ async function applyTagChange(request: () => Promise<OwnerApiResponse>, doneMess
       emit('changed')
       return true
     }
-    if (response.status === 401) {
-      if (!(await confirmOwnerSessionOrEnd(() => emit('sessionEnded')))) return false
-      errorMessage.value = 'Violet couldn’t save that change. Try again.'
-    } else if (response.status === 404) {
+    if (response.status === 404) {
       errorMessage.value = 'That tag or item is no longer there. The list has been refreshed.'
       emit('changed')
     } else if (response.status === 400) {
-      errorMessage.value = `Use a tag name of 1 to ${maxTagNameLength} characters.`
+      errorMessage.value = `Use a tag name of 1 to ${maxCurationNameLength} characters.`
     } else {
-      errorMessage.value = describeAuthFailure(response)
+      const message = await describeOwnerFailure(response, () => emit('sessionEnded'))
+      if (message === null) return false
+      errorMessage.value = message
     }
   } catch {
     errorMessage.value = unreachableMessage
@@ -90,6 +89,7 @@ async function addTag() {
   const name = newTagName.value.trim()
   if (name === '') {
     errorMessage.value = 'Enter a tag name.'
+    await nextTick()
     inputElement.value?.$el.focus()
     return
   }
@@ -131,9 +131,9 @@ async function changeChip(request: () => Promise<OwnerApiResponse>, doneMessage:
         <motion.li
           v-for="tag in manualTags"
           :key="tag.id"
-          :initial="hasMounted ? tagArrivalMotion.initial : false"
-          :animate="tagArrivalMotion.animate"
-          :transition="tagArrivalMotion.transition"
+          :initial="hasMounted ? arrivalChipMotion.initial : false"
+          :animate="arrivalChipMotion.animate"
+          :transition="arrivalChipMotion.transition"
           class="inline-flex items-center gap-0.5"
         >
           <Badge variant="secondary" class="h-6 text-sm">
@@ -169,9 +169,9 @@ async function changeChip(request: () => Promise<OwnerApiResponse>, doneMessage:
         <motion.li
           v-for="tag in aiTags"
           :key="tag.id"
-          :initial="hasMounted ? tagArrivalMotion.initial : false"
-          :animate="tagArrivalMotion.animate"
-          :transition="tagArrivalMotion.transition"
+          :initial="hasMounted ? arrivalChipMotion.initial : false"
+          :animate="arrivalChipMotion.animate"
+          :transition="arrivalChipMotion.transition"
           class="inline-flex items-center gap-1 rounded-full border border-dashed py-0.5 pr-0.5 pl-2"
         >
           <Sparkles aria-hidden="true" class="size-3 text-muted-foreground" />
@@ -212,7 +212,7 @@ async function changeChip(request: () => Promise<OwnerApiResponse>, doneMessage:
           v-model="newTagName"
           name="tag"
           autocomplete="off"
-          :maxlength="maxTagNameLength"
+          :maxlength="maxCurationNameLength"
           :aria-invalid="errorMessage ? true : undefined"
           :aria-describedby="errorMessage ? errorId : undefined"
           class="max-w-xs"

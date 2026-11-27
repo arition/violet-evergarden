@@ -55,4 +55,4 @@
 ## 8. Container Packaging & End-to-End Verification
 
 - [x] 8.1 Build multi-stage Dockerfiles packaging the .NET 10 API, built Vue 3 SPA static assets, bundled quantized ONNX models (RapidOCR + SigLIP), and optional Playwright renderer sidecar, and verify container images build and boot cleanly with `docker compose up`
-- [ ] 8.2 Execute end-to-end verification across the running stack—covering owner bootstrap, extension device pairing, passive `Stream` capture + promotion, explicit `Vault` HTML/visual snapshot viewing, Telegram capture + `/search` + `/similar`, and hybrid text + Image-to-Image search—and verify all capability spec scenarios pass
+- [x] 8.2 Execute end-to-end verification across the running stack—covering owner bootstrap, extension device pairing, passive `Stream` capture + promotion, explicit `Vault` HTML/visual snapshot viewing, Telegram capture + `/search` + `/similar`, and hybrid text + Image-to-Image search—and verify all capability spec scenarios pass

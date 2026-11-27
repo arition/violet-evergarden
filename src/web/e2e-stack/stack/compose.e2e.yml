@@ -1,0 +1,62 @@
+# Test-only overlay for the stack end-to-end tests (src/web/e2e-stack). Do not deploy with it: it
+# points the Telegram bot and the AI providers at local stand-ins and enables private HTTP providers.
+#
+# `run.ts up` passes it after deploy/docker-compose.yml and deploy/docker-compose.renderer.yml and
+# sets every variable below from generated, untracked values. Relative paths resolve against
+# deploy/, the directory of the first Compose file.
+services:
+  app:
+    depends_on:
+      fakes:
+        condition: service_started
+    environment:
+      # Kestrel serves HTTPS directly with the generated certificate, so the owner routes see the
+      # HTTPS origin they require without a proxy.
+      ASPNETCORE_HTTPS_PORTS: '8443'
+      Kestrel__Certificates__Default__Path: /run/violet-e2e-tls/tls.crt
+      Kestrel__Certificates__Default__KeyPath: /run/violet-e2e-tls/tls.key
+      OwnerAuth__Origin: ${VIOLET_E2E_ORIGIN:?Set VIOLET_E2E_ORIGIN}
+      OwnerAuth__TotpKeyDirectory: /run/violet-e2e-keys
+      OwnerAuth__AttemptsPerMinute: '30'
+      OwnerBootstrap__SetupToken: ${VIOLET_E2E_SETUP_TOKEN:?Set VIOLET_E2E_SETUP_TOKEN}
+      SignedLinks__SigningKey: ${VIOLET_E2E_SIGNING_KEY:?Set VIOLET_E2E_SIGNING_KEY}
+      TelegramBot__Token: ${VIOLET_E2E_TELEGRAM_TOKEN:?Set VIOLET_E2E_TELEGRAM_TOKEN}
+      TelegramBot__OwnerUserId: ${VIOLET_E2E_TELEGRAM_OWNER_ID:?Set VIOLET_E2E_TELEGRAM_OWNER_ID}
+      TelegramBot__ApiBaseUrl: http://fakes:8081
+      # The owner picks the AI providers in Settings (the setup test does), so a test can switch
+      # the embedding model and watch the re-index. The stand-in is the only allowed endpoint.
+      DeepEnrichment__OwnerSettings__AllowedBaseUrls__0: http://fakes:8081/v1
+      DeepEnrichment__OwnerSettings__AllowPrivateHttp: 'true'
+    ports:
+      - '127.0.0.1:${VIOLET_E2E_HTTPS_PORT:?Set VIOLET_E2E_HTTPS_PORT}:8443'
+    tmpfs:
+      - /run/violet-e2e-keys
+    volumes:
+      - type: bind
+        source: ${VIOLET_E2E_TLS_DIR:?Set VIOLET_E2E_TLS_DIR}
+        target: /run/violet-e2e-tls
+        read_only: true
+        bind:
+          create_host_path: false
+
+  fakes:
+    image: ${VIOLET_E2E_NODE_IMAGE:-docker.io/library/node:24-bookworm-slim}
+    command: ['node', '/fakes/fakeServices.ts']
+    restart: 'no'
+    user: node
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - '127.0.0.1:${VIOLET_E2E_FAKES_PORT:?Set VIOLET_E2E_FAKES_PORT}:8099'
+    volumes:
+      - type: bind
+        source: ../src/web/e2e-stack/stack
+        target: /fakes
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - default

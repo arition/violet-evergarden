@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { mockAuthApi } from './authApiMock.ts'
-import { mockLibraryApi, mockLibraryItem } from './libraryApiMock.ts'
+import { mockCollectionsApi, mockLibraryApi, mockLibraryItem } from './libraryApiMock.ts'
 import type { MockLibraryFacets } from './libraryApiMock.ts'
 
 const readingList = {
@@ -92,6 +92,63 @@ test.describe('library workspace', () => {
       'page',
     )
     await expect(cards.getByRole('heading', { level: 3 })).toHaveText([/Collected essay/])
+  })
+
+  test('creates, renames and deletes collections from the sidebar with the keyboard', async ({
+    page,
+  }) => {
+    await mockAuthApi(page, { 'GET /api/auth/session': { status: 204 } })
+    const collections = await mockCollectionsApi(page, [readingList])
+    await mockLibraryApi(page, {
+      facets: () => ({ collections: collections.collections, tags: [] }),
+      items: () => ({ items: [essay], nextCursor: null }),
+    })
+
+    await page.goto(`/?collection=${readingList.id}`)
+    const sidebar = page.getByRole('navigation', { name: 'Collections and tags' })
+    await expect(page.getByRole('heading', { level: 1, name: 'Reading list' })).toBeVisible()
+
+    await sidebar.getByRole('button', { name: 'New collection' }).click()
+    const dialog = page.getByRole('dialog', { name: 'New collection' })
+    await expect(dialog.getByLabel('Collection name')).toBeFocused()
+    await page.keyboard.type('  Moodboard ')
+    await page.keyboard.press('Enter')
+    await expect(dialog).toHaveCount(0)
+    await expect(sidebar.getByRole('link', { name: /Moodboard/ })).toBeVisible()
+    await expect(sidebar.getByRole('button', { name: 'New collection' })).toBeFocused()
+
+    // The row menu opens from the keyboard and moves focus into its commands.
+    await sidebar.getByRole('button', { name: 'Actions for Moodboard' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('menuitem', { name: 'Rename…' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    const rename = page.getByRole('dialog', { name: 'Rename Moodboard' })
+    await expect(rename.getByLabel('Collection name')).toHaveValue('Moodboard')
+    await rename.getByLabel('Collection name').fill('Mood board')
+    await rename.getByRole('button', { name: 'Rename Collection' }).click()
+    await expect(sidebar.getByRole('link', { name: /Mood board/ })).toBeVisible()
+
+    await sidebar.getByRole('button', { name: 'Actions for Reading list' }).click()
+    await page.getByRole('menuitem', { name: 'Delete…' }).click()
+    const confirm = page.getByRole('alertdialog', { name: 'Delete Reading list?' })
+    await confirm.getByRole('button', { name: 'Keep Collection' }).click()
+    await expect(confirm).toHaveCount(0)
+    await expect(sidebar.getByRole('link', { name: /Reading list/ })).toBeVisible()
+
+    await sidebar.getByRole('button', { name: 'Actions for Reading list' }).click()
+    await page.getByRole('menuitem', { name: 'Delete…' }).click()
+    await confirm.getByRole('button', { name: 'Delete Collection' }).click()
+    await expect(page).toHaveURL('/')
+    await expect(page.getByRole('heading', { level: 1, name: 'Library' })).toBeVisible()
+    await expect(sidebar.getByRole('link', { name: /Reading list/ })).toHaveCount(0)
+    await expect(sidebar.getByRole('heading', { name: 'Collections' })).toBeFocused()
+
+    expect(collections.writes.map(({ method, body }) => ({ method, body }))).toEqual([
+      { method: 'POST', body: { name: 'Moodboard' } },
+      { method: 'PUT', body: { name: 'Mood board' } },
+      { method: 'DELETE', body: undefined },
+    ])
+    expect(collections.writes[2]!.path).toBe(`/api/library/collections/${readingList.id}`)
   })
 
   test('opens the collections panel from a button on a narrow screen', async ({ page }) => {

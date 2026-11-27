@@ -6,7 +6,7 @@ const previewPort = 4173
 /**
  * Real-browser tests for the owner sign-in, pairing and library workspace screens. Each test
  * answers `/api/*` requests with synthetic fixtures inside the browser, so no backend, database
- * or real credential is involved. Full-stack checks against a running server belong to task 8.2.
+ * or real credential is involved. `playwright.stack.config.ts` runs against the composed stack.
  */
 export default defineConfig({
   testDir: './e2e',

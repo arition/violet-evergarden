@@ -110,7 +110,7 @@ public sealed class DeviceAuthEndpointsTests
         await AssertStatusAsync(HttpStatusCode.OK, SendAsync(extension, HttpMethod.Post, "/api/ingest/webpage", webpage, bearer: firstToken));
         await AssertStatusAsync(HttpStatusCode.OK, SendAsync(extension, HttpMethod.Post, "/api/ingest/image", image, bearer: secondToken));
         await AssertStatusAsync(HttpStatusCode.NotFound, SendAsync(extension, HttpMethod.Post, "/api/ingest/url", webpage, bearer: firstToken));
-        await AssertStatusAsync(HttpStatusCode.NotFound, SendAsync(extension, HttpMethod.Get, "/api/collections", bearer: firstToken));
+        await AssertStatusAsync(HttpStatusCode.Unauthorized, SendAsync(extension, HttpMethod.Get, "/api/library/collections", bearer: firstToken));
         await AssertStatusAsync(HttpStatusCode.Forbidden, SendAsync(extension, HttpMethod.Post, Preflight, new { }, bearer: firstToken,
             uri: new Uri("http://violet.test" + Preflight)));
         await AssertStatusAsync(HttpStatusCode.Forbidden, SendAsync(extension, HttpMethod.Post, Preflight, new { }, bearer: firstToken,

@@ -9,24 +9,33 @@ pnpm lint           # oxlint
 pnpm format:check   # oxfmt
 pnpm test           # Vitest component tests
 pnpm test:e2e       # Playwright tests in Chromium
+pnpm test:e2e:stack # Playwright tests against the composed stack
 ```
 
-The first `pnpm test:e2e` run needs a Chromium build for Playwright 1.65.1 (`pnpm exec playwright install chromium`). The browser tests build the app, serve it with `vite preview` on `http://localhost:4173`, and answer every `/api/auth`, library, curation, search, settings, direct save, thumbnail, screenshot, snapshot and live event request with synthetic fixtures inside the browser. They do not start the backend or use a database. Tests against the running stack are part of the end-to-end verification task.
+The first `pnpm test:e2e` run needs a Chromium build for Playwright 1.65.1 (`pnpm exec playwright install chromium`). The browser tests build the app, serve it with `vite preview` on `http://localhost:4173`, and answer every `/api/auth`, library, curation, search, settings, direct save, thumbnail, screenshot, snapshot and live event request with synthetic fixtures inside the browser. They do not start the backend or use a database.
+
+## Stack end-to-end tests
+
+`pnpm test:e2e:stack` exercises the full stack without browser API mocks. It builds the Chrome and Edge extensions and the app and renderer images, starts the Compose project `violet-e2e` from `deploy/` plus the test overlay `e2e-stack/stack/compose.e2e.yml`, runs `playwright.stack.config.ts`, and removes the containers, volumes, and generated secrets afterwards, even when a test fails. Each run generates the database password, owner password, setup token, signing key, bot token, and TLS certificate in a private directory under the system temporary directory (`VIOLET_E2E_STATE_DIR` overrides it).
+
+The overlay replaces the Telegram Bot API and the AI providers with a local Node stand-in (`e2e-stack/stack/fakeServices.ts`). Pages saved by URL are fetched from `example.com`, `example.net`, and `example.org`, so the containers need outbound internet access. The host needs OpenSSL, the Playwright Chromium build, and a Compose command: `docker compose` by default, or set `VIOLET_E2E_COMPOSE="podman compose"`. The app listens on `https://localhost:18443` and the stand-in's control API on `127.0.0.1:18099`. `VIOLET_E2E_HTTPS_PORT`, `VIOLET_E2E_HTTP_PORT`, and `VIOLET_E2E_FAKES_PORT` change the ports.
+
+For interactive debugging, start the stack with `pnpm stack:up` (`VIOLET_E2E_SKIP_BUILD=1` reuses built images), run `pnpm exec playwright test -c playwright.stack.config.ts`, and stop it with `pnpm stack:down`. The `setup` project creates the owner once per stack, so start a fresh stack before running the suite again. Extra arguments passed to `pnpm test:e2e:stack` forward to Playwright.
 
 ## Sign-in and pairing screens
 
 The app calls the owner auth routes described in the [backend README](../backend/README.md#owner-browser-sessions). It must be served from the same HTTPS origin as `OwnerAuth__Origin`: requests are same-origin, the browser sends the `Origin` header the backend checks, and the session lives in the backend's `HttpOnly` cookie. The app stores no credential, setup token, TOTP key, or pairing code in browser storage. On a page that is not a secure context, the screens show a notice instead of their forms.
 
-| Route         | Purpose                                                                                |
-| ------------- | -------------------------------------------------------------------------------------- |
-| `/`           | The library workspace, described below.                                                |
-| `/items/{id}` | One capture: reader text, archived snapshot, screenshot, promotion and tags.           |
-| `/login`      | Password sign-in, with an authenticator code step when TOTP is on, or passkey sign-in. |
-| `/setup`      | First-run owner setup with the operator's setup token. Linked from `/login`.           |
-| `/security`   | Turn on authenticator codes, register passkeys, and sign out.                          |
-| `/pair`       | Approve a browser extension's pairing request.                                         |
-| `/save`       | Save a page address or an image to Vault.                                              |
-| `/settings`   | Capture settings, AI providers, and paired devices.                                    |
+| Route         | Purpose                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------- |
+| `/`           | The library workspace, described below.                                                   |
+| `/items/{id}` | One capture: reader text, archived snapshot, screenshot, promotion, tags and collections. |
+| `/login`      | Password sign-in, with an authenticator code step when TOTP is on, or passkey sign-in.    |
+| `/setup`      | First-run owner setup with the operator's setup token. Linked from `/login`.              |
+| `/security`   | Turn on authenticator codes, register passkeys, and sign out.                             |
+| `/pair`       | Approve a browser extension's pairing request.                                            |
+| `/save`       | Save a page address or an image to Vault.                                                 |
+| `/settings`   | Capture settings, AI providers, and paired devices.                                       |
 
 The backend has no route that reports whether setup has happened, so `/login` always shows the setup link. Setup sends the token only in the `X-Violet-Setup-Token` header; the backend refuses it once the owner exists.
 
@@ -50,7 +59,7 @@ An extension should open `/pair#code=<approvalCode>`. Browsers do not send the f
 | `collection` | A collection UUID from the sidebar                          |
 | `tag`        | A tag UUID from the sidebar, used when no collection is set |
 
-Unknown values fall back to the defaults. Switching layout does not reload items. The sidebar lists collections and tags with their item counts; on narrow screens a button opens it. Item titles link to the captured original only when its URL is `http` or `https`, and open it in a new tab without a referrer. Excerpts are shown as plain text. Thumbnails come from `/api/media/{assetId}/thumbnail` with the session cookie.
+Unknown values fall back to the defaults. Switching layout does not reload items. The sidebar lists collections and tags with their item counts; on narrow screens a button opens it. The plus button ("New collection") opens a dialog for a name of up to 256 characters. Each collection's menu also opens with Enter or Space and offers Rename… and Delete…. Deleting asks for confirmation, removes only the collection and its memberships, and returns to all items if that collection was on screen. Every change reloads the sidebar counts. Item titles link to the captured original only when its URL is `http` or `https`, and open it in a new tab without a referrer. Excerpts are shown as plain text. Thumbnails come from `/api/media/{assetId}/thumbnail` with the session cookie.
 
 The page listens to `/api/events/stream`. A notice schedules a refresh of the first page and the sidebar counts 400 ms later, and further notices in that window share it. The refresh keeps the pages already loaded and their cursor, so "Load More" neither repeats nor skips items. New items fade in; with reduced motion they appear without moving. The browser reconnects a dropped stream by itself. If the server refuses the stream or errors repeat, the page checks the session: it returns to sign-in if the session has ended, and otherwise reconnects after 2 seconds, doubling the wait up to a minute. A reconnect also refreshes, because the backend does not replay missed notices.
 
@@ -76,7 +85,7 @@ The search stays out of the address bar and browser storage. The tab keeps the l
 - **Snapshot** asks `POST /api/auth/signed-links/snapshot/{id}` for a link each time the tab opens. The page frames the link only if it resolves to this origin with `/api/snapshots/{id}/raw` for the item on screen and only `exp` and `sig` parameters; any other answer shows an error without displaying the URL. The iframe has an empty `sandbox` attribute, omitting `allow-same-origin` and `allow-scripts`, and `referrerpolicy="no-referrer"`. The backend adds its sandbox CSP to the response.
 - **Screenshot** shows `GET /api/library/items/{id}/screenshot` with the session cookie, scrolling inside its own frame.
 
-A Stream capture has a **Promote to Vault** button. It calls `PUT /api/library/items/{id}/promote`, reads the item again, and moves focus to the confirmation. Tags appear in two groups. **Your tags** have a solid badge and a remove button. **Suggested by AI** tags have a dashed outline, a sparkle icon, and **Accept** and remove buttons; accepting turns one into your tag. **Add a tag** sends a trimmed name of up to 256 characters. The tag and promotion routes are the backend's [owner curation routes](../backend/README.md#owner-curation); every change rereads the item from the server. A `401` checks the session and returns to sign-in if it has ended.
+A Stream capture has a "Promote to Vault" button. It calls `PUT /api/library/items/{id}/promote`, reads the item again, and moves focus to the confirmation. Tags appear in two groups. "Your tags" have a solid badge and a remove button. "Suggested by AI" tags have a dashed outline, a sparkle icon, and Accept and remove buttons; accepting turns one into your tag. "Add a tag" sends a trimmed name of up to 256 characters. The Collections section lists the collections the item belongs to; each links to the library filtered to it and has a remove button. "Choose Collections" opens a checklist of every collection with the item's current ones ticked, and "Save Collections" sends all additions and removals in one `POST /api/library/items/{id}/collections`. If a chosen collection was deleted meanwhile, nothing changes, the list reloads, and the dialog says so. The tag, collection, and promotion routes are the backend's [owner curation routes](../backend/README.md#owner-curation); every change rereads the item from the server. A `401` checks the session and returns to sign-in if it has ended.
 
 ## Settings
 

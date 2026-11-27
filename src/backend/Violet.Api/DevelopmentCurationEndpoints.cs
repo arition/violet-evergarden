@@ -7,7 +7,10 @@ namespace Violet.Api;
 /// <summary>Registers local Development curation routes behind the loopback guard.</summary>
 internal static class DevelopmentCurationEndpoints
 {
-    /// <summary>Maps item curation and collection management behind the shared guard.</summary>
+    /// <summary>
+    /// Maps ownerless item curation behind the shared guard. Collections are managed only through the owner routes in
+    /// <see cref="OwnerCurationEndpoints" />.
+    /// </summary>
     internal static void MapDevelopmentCuration(this WebApplication app)
     {
         var items = app.MapGroup("/api/items/{itemId:guid}").WithMetadata(new RequestSizeLimitAttribute(MaxBodyBytes));
@@ -25,28 +28,6 @@ internal static class DevelopmentCurationEndpoints
         items.MapDelete("/tags/{source}/{tagId:guid}", async (Guid itemId, Guid tagId, string source, CurationService curation, CancellationToken cancellationToken) =>
             ParseTagSource(source) is { } tagSource
                 ? NoContentOrNotFound(await curation.RemoveTagAsync(itemId, tagId, tagSource, cancellationToken)) : InvalidTagSource());
-
-        var collections = app.MapGroup("/api/collections").WithMetadata(new RequestSizeLimitAttribute(MaxBodyBytes));
-        collections.MapGet("", async (CurationService curation, CancellationToken cancellationToken) => Results.Ok(await curation.ListCollectionsAsync(cancellationToken)));
-        collections.MapPost("", async (NameRequest request, CurationService curation, CancellationToken cancellationToken) =>
-        {
-            if (NormalizeName(request.Name) is not { } name)
-            {
-                return InvalidName();
-            }
-            var collection = await curation.CreateCollectionAsync(name, cancellationToken);
-            return Results.Created($"/api/collections/{collection.Id}", collection);
-        });
-        collections.MapGet("/{collectionId:guid}", async (Guid collectionId, CurationService curation, CancellationToken cancellationToken) =>
-            await curation.GetCollectionAsync(collectionId, cancellationToken) is { } collection ? Results.Ok(collection) : Results.NotFound());
-        collections.MapPut("/{collectionId:guid}", async (Guid collectionId, NameRequest request, CurationService curation, CancellationToken cancellationToken) =>
-            NormalizeName(request.Name) is { } name ? NoContentOrNotFound(await curation.RenameCollectionAsync(collectionId, name, cancellationToken)) : InvalidName());
-        collections.MapDelete("/{collectionId:guid}", async (Guid collectionId, CurationService curation, CancellationToken cancellationToken) =>
-            NoContentOrNotFound(await curation.DeleteCollectionAsync(collectionId, cancellationToken)));
-        collections.MapPut("/{collectionId:guid}/items/{itemId:guid}", async (Guid collectionId, Guid itemId, CurationService curation, CancellationToken cancellationToken) =>
-            NoContentOrNotFound(await curation.SetMembershipAsync(collectionId, itemId, isMember: true, cancellationToken)));
-        collections.MapDelete("/{collectionId:guid}/items/{itemId:guid}", async (Guid collectionId, Guid itemId, CurationService curation, CancellationToken cancellationToken) =>
-            NoContentOrNotFound(await curation.SetMembershipAsync(collectionId, itemId, isMember: false, cancellationToken)));
     }
 
     /// <summary>The owner's new favorite setting.</summary>

@@ -64,17 +64,6 @@ public sealed class CurationService(VioletDbContext db, EnrichmentQueue queue, L
         return Task.FromResult(true);
     }, cancellationToken);
 
-    /// <summary>Lists the owner's collections in display order.</summary>
-    public Task<Collection[]> ListCollectionsAsync(CancellationToken cancellationToken) =>
-        db.Collections.AsNoTracking().OrderBy(collection => collection.Name).ThenBy(collection => collection.Id).ToArrayAsync(cancellationToken);
-
-    /// <summary>Reads a collection and the identities of its members.</summary>
-    public Task<CollectionDetails?> GetCollectionAsync(Guid collectionId, CancellationToken cancellationToken) =>
-        db.Collections.Where(collection => collection.Id == collectionId)
-            .Select(collection => new CollectionDetails(collection.Id, collection.Name, collection.CreatedAt,
-                db.CollectionItems.Where(membership => membership.CollectionId == collection.Id).OrderBy(membership => membership.ItemId)
-                    .Select(membership => membership.ItemId).ToArray())).SingleOrDefaultAsync(cancellationToken);
-
     /// <summary>Creates an empty collection.</summary>
     public async Task<Collection> CreateCollectionAsync(string name, CancellationToken cancellationToken)
     {
@@ -93,28 +82,36 @@ public sealed class CurationService(VioletDbContext db, EnrichmentQueue queue, L
     public async Task<bool> DeleteCollectionAsync(Guid collectionId, CancellationToken cancellationToken) =>
         await db.Collections.Where(collection => collection.Id == collectionId).ExecuteDeleteAsync(cancellationToken) != 0;
 
-    /// <summary>Adds or removes a membership without changing other collections or copying the item.</summary>
-    public Task<bool> SetMembershipAsync(Guid collectionId, Guid itemId, bool isMember, CancellationToken cancellationToken) => WithLockedItemAsync(itemId, async _ =>
-    {
-        // Hold a key-share lock so a concurrent collection deletion cannot invalidate the membership write.
-        var collections = await db.Database.SqlQuery<Guid>($"""
-            SELECT id FROM collections WHERE id = {collectionId} FOR KEY SHARE
-            """).ToArrayAsync(cancellationToken);
-        if (collections.Length == 0)
+    /// <summary>
+    /// Adds the item to each collection in <paramref name="addTo" /> and removes it from each one in <paramref name="removeFrom" />
+    /// in one transaction. Only membership rows change, keeping one item with its existing assets and blobs. Returns
+    /// <see langword="false" /> and changes nothing when the item or a collection to add to is missing. Removing the item from a
+    /// collection it is not in, or one that no longer exists, does nothing.
+    /// </summary>
+    public Task<bool> ChangeCollectionsAsync(Guid itemId, Guid[] addTo, Guid[] removeFrom, CancellationToken cancellationToken) =>
+        WithLockedItemAsync(itemId, async _ =>
         {
-            return false;
-        }
-        var membership = db.CollectionItems.Where(row => row.CollectionId == collectionId && row.ItemId == itemId);
-        if (!isMember)
-        {
-            await membership.ExecuteDeleteAsync(cancellationToken);
-        }
-        else if (!await membership.AnyAsync(cancellationToken))
-        {
-            db.CollectionItems.Add(new CollectionItem { CollectionId = collectionId, ItemId = itemId });
-        }
-        return true;
-    }, cancellationToken);
+            var addIds = addTo.Distinct().ToArray();
+            if (addIds.Length > 0)
+            {
+                // Key-share locks stop a concurrent collection deletion from invalidating the new memberships before they commit.
+                var found = await db.Database.SqlQuery<Guid>($"""
+                    SELECT id FROM collections WHERE id = ANY({addIds}) FOR KEY SHARE
+                    """).ToArrayAsync(cancellationToken);
+                if (found.Length != addIds.Length)
+                {
+                    return false;
+                }
+                var existing = await db.CollectionItems.Where(row => row.ItemId == itemId && addIds.Contains(row.CollectionId))
+                    .Select(row => row.CollectionId).ToArrayAsync(cancellationToken);
+                db.CollectionItems.AddRange(addIds.Except(existing).Select(collectionId => new CollectionItem { CollectionId = collectionId, ItemId = itemId }));
+            }
+            if (removeFrom.Length > 0)
+            {
+                await db.CollectionItems.Where(row => row.ItemId == itemId && removeFrom.Contains(row.CollectionId)).ExecuteDeleteAsync(cancellationToken);
+            }
+            return true;
+        }, cancellationToken);
 
     /// <summary>Adds a manual assignment without changing any AI assignment with the same name.</summary>
     public Task<bool> AddManualTagAsync(Guid itemId, string name, CancellationToken cancellationToken) => WithLockedItemAsync(itemId, async _ =>
@@ -172,6 +169,3 @@ public sealed record ItemCuration(Guid Id, string Tier, DateTimeOffset? ExpiresA
 
 /// <summary>A reusable tag and the provenance of its assignment to an item.</summary>
 public sealed record CuratedTag(Guid Id, string Name, string Source);
-
-/// <summary>A collection and its member item IDs.</summary>
-public sealed record CollectionDetails(Guid Id, string Name, DateTimeOffset CreatedAt, Guid[] ItemIds);

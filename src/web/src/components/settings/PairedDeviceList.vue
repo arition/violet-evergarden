@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { unreachableMessage } from '@/lib/authApi'
 import { formatLibraryDate } from '@/lib/libraryItemText'
-import { tagArrivalMotion } from '@/lib/motion'
+import { arrivalChipMotion } from '@/lib/motion'
 import { describeOwnerFailure } from '@/lib/ownerSession'
 import { pairingPath } from '@/lib/pairingLink'
 import { listPairedDevices, revokePairedDevice } from '@/lib/settingsApi'
@@ -176,7 +176,7 @@ onMounted(() => load())
             <motion.div
               v-if="device.revokedAt === null"
               key="active"
-              v-bind="tagArrivalMotion"
+              v-bind="arrivalChipMotion"
               class="flex items-center gap-3"
             >
               <Badge variant="secondary">Active</Badge>
@@ -184,7 +184,7 @@ onMounted(() => load())
                 Revoke <span class="sr-only">{{ device.name }}</span>
               </Button>
             </motion.div>
-            <motion.div v-else key="revoked" v-bind="tagArrivalMotion">
+            <motion.div v-else key="revoked" v-bind="arrivalChipMotion">
               <Badge variant="outline">Revoked</Badge>
             </motion.div>
           </AnimatePresence>

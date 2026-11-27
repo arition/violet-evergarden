@@ -156,10 +156,11 @@ public sealed class LibraryEndpointsTests
         Assert.False(bare.GetProperty("hasHtmlSnapshot").GetBoolean());
         Assert.False(bare.GetProperty("hasVisualSnapshot").GetBoolean());
         Assert.Empty(bare.GetProperty("tags").EnumerateArray());
+        Assert.Empty(bare.GetProperty("collections").EnumerateArray());
 
-        // The listing keeps its shape: no reader text, archive flags or tags.
+        // The listing keeps its shape: no reader text, archive flags, tags or collections.
         var listed = (await ListAsync(client, session, "", token)).Items.Single(item => item.GetProperty("id").GetGuid() == archived.Id);
-        foreach (var name in new[] { "readableMarkdown", "hasHtmlSnapshot", "hasVisualSnapshot", "tags" })
+        foreach (var name in new[] { "readableMarkdown", "hasHtmlSnapshot", "hasVisualSnapshot", "tags", "collections" })
         {
             Assert.False(listed.TryGetProperty(name, out _), $"The listing returned {name}.");
         }

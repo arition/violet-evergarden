@@ -9,7 +9,7 @@ import {
   stubAuthApi,
   stubSecureContext,
 } from '@/test/authApp'
-import type { RecordedRequest, StubRoutes } from '@/test/authApp'
+import type { StubRoutes } from '@/test/authApp'
 import {
   buttonNamed,
   deferredReply,
@@ -17,7 +17,9 @@ import {
   facetsReply,
   libraryItem,
   linkStartingWith,
+  openDialog,
   pageReply,
+  requestsTo,
   stubEventSource,
 } from '@/test/libraryApp'
 
@@ -76,11 +78,6 @@ function listNamed(wrapper: VueWrapper, headingText: string): DOMWrapper<Element
   })
   if (list === undefined) throw new Error(`No list named ${headingText}`)
   return list
-}
-
-/** Requests to one path, in order. */
-function requestsTo(requests: RecordedRequest[], method: string, path: string) {
-  return requests.filter((request) => request.method === method && request.path === path)
 }
 
 describe('ItemView', () => {
@@ -491,6 +488,132 @@ describe('ItemView', () => {
           .map((tag) => tag.text()),
       ).toEqual(['moon'])
       expect(document.activeElement?.textContent?.trim()).toBe('Tags')
+    })
+  })
+
+  describe('collections', () => {
+    const boards = { id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', name: 'Boards' }
+    const shelf = { id: 'ffffffff-ffff-4fff-8fff-ffffffffffff', name: 'Shelf' }
+    const trips = { id: '99999999-9999-4999-8999-999999999999', name: 'Trips' }
+    const collectionsPath = `${itemPath}/collections`
+
+    /** Finds the picker's checkbox for one collection by its label text. */
+    function checkboxFor(name: string) {
+      const label = openDialog()
+        .findAll('label')
+        .find((candidate) => candidate.text().startsWith(name))
+      if (label === undefined) throw new Error(`No checkbox for ${name}`)
+      return openDialog().get(`[id="${label.attributes('for')}"]`)
+    }
+
+    it('lists memberships that link to each collection and removes one', async () => {
+      const { requests } = stubItem({
+        [`GET ${itemPath}`]: [
+          { status: 200, json: { ...page, collections: [boards, shelf] } },
+          { status: 200, json: { ...page, collections: [shelf] } },
+        ],
+        [`POST ${collectionsPath}`]: { status: 204 },
+      })
+      const { wrapper } = await mountAppAt(`/items/${page.id}`)
+      await flushPromises()
+
+      const memberships = listNamed(wrapper, 'Collections')
+      expect(memberships.findAll('li').map((chip) => chip.text())).toEqual(['Boards', 'Shelf'])
+      expect(linkStartingWith(memberships, 'Shelf').attributes('href')).toBe(
+        `/?collection=${shelf.id}`,
+      )
+
+      await wrapper.get('button[aria-label="Remove from Boards"]').trigger('click')
+      await flushPromises()
+
+      expect(requestsTo(requests, 'POST', collectionsPath)[0]!.body).toEqual({
+        addTo: [],
+        removeFrom: [boards.id],
+      })
+      expect(
+        listNamed(wrapper, 'Collections')
+          .findAll('li')
+          .map((chip) => chip.text()),
+      ).toEqual(['Shelf'])
+      expect(document.activeElement?.textContent?.trim()).toBe('Collections')
+    })
+
+    it('adds the item to several collections and takes it out of another in one change', async () => {
+      const { requests } = stubItem({
+        [`GET ${itemPath}`]: [
+          { status: 200, json: { ...page, collections: [trips] } },
+          { status: 200, json: { ...page, collections: [boards, shelf] } },
+        ],
+        'GET /api/library/collections': {
+          status: 200,
+          json: [
+            { ...boards, itemCount: 3 },
+            { ...shelf, itemCount: 0 },
+            { ...trips, itemCount: 1 },
+          ],
+        },
+        [`POST ${collectionsPath}`]: { status: 204 },
+      })
+      const { wrapper } = await mountAppAt(`/items/${page.id}`)
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Not in any collection yet.')
+
+      await buttonNamed(wrapper, 'Choose Collections', { exact: true }).trigger('click')
+      await flushPromises()
+
+      expect(openDialog().text()).toContain('Choose collections')
+      expect(checkboxFor('Boards').attributes('aria-checked')).toBe('false')
+      expect(checkboxFor('Trips').attributes('aria-checked')).toBe('true')
+      const save = buttonNamed(openDialog(), 'Save Collections', { exact: true })
+      expect(save.attributes('disabled')).toBeDefined()
+
+      await checkboxFor('Boards').trigger('click')
+      await checkboxFor('Shelf').trigger('click')
+      await checkboxFor('Trips').trigger('click')
+      await buttonNamed(openDialog(), 'Save Collections', { exact: true }).trigger('click')
+      await flushPromises()
+
+      expect(requestsTo(requests, 'POST', collectionsPath)).toHaveLength(1)
+      expect(requestsTo(requests, 'POST', collectionsPath)[0]!.body).toEqual({
+        addTo: [boards.id, shelf.id],
+        removeFrom: [trips.id],
+      })
+      await vi.waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeNull())
+      expect(
+        listNamed(wrapper, 'Collections')
+          .findAll('li')
+          .map((chip) => chip.text()),
+      ).toEqual(['Boards', 'Shelf'])
+      expect(wrapper.findAll('[role="status"]').map((status) => status.text())).toContain(
+        'Item added to 2 collections and removed from 1 collection.',
+      )
+    })
+
+    it('keeps the picker open and changes nothing when a chosen collection was deleted', async () => {
+      const { requests } = stubItem({
+        [`GET ${itemPath}`]: { status: 200, json: page },
+        'GET /api/library/collections': [
+          { status: 200, json: [{ ...boards, itemCount: 0 }] },
+          { status: 200, json: [] },
+        ],
+        [`POST ${collectionsPath}`]: { status: 404 },
+      })
+      const { wrapper } = await mountAppAt(`/items/${page.id}`)
+      await flushPromises()
+      expect(wrapper.text()).toContain('Not in any collection yet.')
+
+      await buttonNamed(wrapper, 'Choose Collections', { exact: true }).trigger('click')
+      await flushPromises()
+      await checkboxFor('Boards').trigger('click')
+      await buttonNamed(openDialog(), 'Save Collections', { exact: true }).trigger('click')
+      await flushPromises()
+
+      expect(requestsTo(requests, 'POST', collectionsPath)).toHaveLength(1)
+      expect(openDialog().get('[role="alert"]').text()).toContain('Nothing changed')
+      expect(openDialog().text()).toContain('No collections yet.')
+      expect(
+        buttonNamed(openDialog(), 'Save Collections', { exact: true }).attributes('disabled'),
+      ).toBeDefined()
     })
   })
 })

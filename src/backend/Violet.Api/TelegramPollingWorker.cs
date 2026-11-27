@@ -33,9 +33,15 @@ internal sealed class TelegramPollingWorker(IConfiguration configuration, IHttpC
             }
             return;
         }
+        var apiBaseUrl = configuration["TelegramBot:ApiBaseUrl"];
+        if (apiBaseUrl is not null && !IsApiBaseUrlValid(apiBaseUrl))
+        {
+            logger.LogWarning("Telegram polling is off. Set TelegramBot:ApiBaseUrl to an HTTP(S) origin without a path, or remove it.");
+            return;
+        }
 
         using var http = clients.CreateClient(TelegramBotServices.HttpClientName);
-        var options = new TelegramBotClientOptions(token) { RetryThreshold = 0 };
+        var options = new TelegramBotClientOptions(token, apiBaseUrl) { RetryThreshold = 0 };
         var bot = new TelegramBotClient(options, http);
         var transport = new TelegramBotTransport(http, bot, options);
         try
@@ -122,6 +128,14 @@ internal sealed class TelegramPollingWorker(IConfiguration configuration, IHttpC
             }
         }
     }
+
+    /// <summary>
+    /// Accepts the origin of a self-hosted Bot API server, such as <c>http://bot-api:8081</c>. The SDK appends
+    /// <c>/bot{token}</c> to it, so a path, query, fragment, or user info is refused instead of silently dropped.
+    /// </summary>
+    private static bool IsApiBaseUrlValid(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.Host.Length != 0 &&
+        uri.UserInfo.Length == 0 && uri.AbsolutePath == "/" && uri.Query.Length == 0 && uri.Fragment.Length == 0;
 
     /// <summary>Checks the token shape locally before using it as part of a Bot API URL.</summary>
     private static bool IsTokenFormatValid(string token)

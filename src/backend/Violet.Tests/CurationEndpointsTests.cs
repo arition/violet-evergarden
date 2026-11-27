@@ -51,9 +51,9 @@ public sealed class CurationEndpointsTests
         Assert.Equal(html, Encoding.UTF8.GetString(await test.ReadBlobAsync(Assert.IsType<string>(savedPage.HtmlSnapshotBlob), BlobEncoding.ZstandardHtml)));
     }
 
-    /// <summary>Favorites and multiple collection memberships change without copying or deleting the capture.</summary>
+    /// <summary>Favorites change without copying or deleting the capture, its tier or its expiry.</summary>
     [Fact]
-    public async Task FavoritesAndCollectionsCanBeChangedIndependently()
+    public async Task FavoritesChangeWithoutTouchingTierOrExpiry()
     {
         await using var test = new CaptureTestHost();
         var (bytes, _) = test.MakePng();
@@ -65,28 +65,6 @@ public sealed class CurationEndpointsTests
         var favorite = await test.ReadAsync<CuratedItem>(HttpMethod.Get, $"{path}/curation", HttpStatusCode.OK);
         Assert.True(favorite.IsFavorite);
         Assert.Equal(originalCuration.ExpiresAt, favorite.ExpiresAt);
-        await test.VerifyAsync(HttpMethod.Post, "/api/collections", HttpStatusCode.BadRequest, new { name = " \t " });
-        var first = await CreateCollectionAsync(test, " Board one ");
-        var second = await CreateCollectionAsync(test, "Board two");
-        Assert.Equal("Board one", first.Name);
-        foreach (var collection in new[] { first, second })
-        {
-            var route = $"/api/collections/{collection.Id}";
-            await test.VerifyAsync(HttpMethod.Put, $"{route}/items/{original.Id}", HttpStatusCode.NoContent);
-            await test.VerifyAsync(HttpMethod.Put, $"{route}/items/{original.Id}", HttpStatusCode.NoContent);
-            var details = await test.ReadAsync<CollectionMembers>(HttpMethod.Get, route, HttpStatusCode.OK);
-            Assert.Equal(original.Id, Assert.Single(details.ItemIds));
-        }
-        var assigned = await test.ReadAsync<CuratedItem>(HttpMethod.Get, $"{path}/curation", HttpStatusCode.OK);
-        Assert.Equal(new[] { first.Id, second.Id }.Order(), assigned.CollectionIds.Order());
-        await test.VerifyAsync(HttpMethod.Delete, $"/api/collections/{first.Id}/items/{original.Id}", HttpStatusCode.NoContent);
-        var remaining = await test.ReadAsync<CuratedItem>(HttpMethod.Get, $"{path}/curation", HttpStatusCode.OK);
-        Assert.Equal(second.Id, Assert.Single(remaining.CollectionIds));
-        await test.VerifyAsync(HttpMethod.Put, $"/api/collections/{second.Id}", HttpStatusCode.NoContent, new { name = "Renamed" });
-        var collections = await test.ReadAsync<CollectionSummary[]>(HttpMethod.Get, "/api/collections", HttpStatusCode.OK);
-        Assert.Contains(new CollectionSummary(second.Id, "Renamed"), collections);
-        await test.VerifyAsync(HttpMethod.Delete, $"/api/collections/{second.Id}", HttpStatusCode.NoContent);
-        await test.VerifyAsync(HttpMethod.Get, $"/api/collections/{second.Id}", HttpStatusCode.NotFound);
         await test.VerifyAsync(HttpMethod.Put, $"{path}/favorite", HttpStatusCode.NoContent, new { isFavorite = false });
         var updated = await test.ReadAsync<CuratedItem>(HttpMethod.Get, $"{path}/curation", HttpStatusCode.OK);
         Assert.False(updated.IsFavorite);
@@ -122,14 +100,6 @@ public sealed class CurationEndpointsTests
         Assert.Equal(new[] { new TagAssignment(first.Id, first.Name, "manual"), new TagAssignment(second.Id, second.Name, "manual") }, updated.Tags);
     }
 
-    /// <summary>Creates a collection over HTTP and registers it for cleanup.</summary>
-    private static async Task<CollectionSummary> CreateCollectionAsync(CaptureTestHost test, string name)
-    {
-        var collection = await test.ReadAsync<CollectionSummary>(HttpMethod.Post, "/api/collections", HttpStatusCode.Created, new { name });
-        test.TrackCollection(collection.Id);
-        return collection;
-    }
-
     /// <summary>Retention fields returned by capture.</summary>
     private sealed record CapturedItem(Guid Id, DateTimeOffset? ExpiresAt);
 
@@ -138,10 +108,4 @@ public sealed class CurationEndpointsTests
 
     /// <summary>A tag and the source of its assignment.</summary>
     private sealed record TagAssignment(Guid Id, string Name, string Source);
-
-    /// <summary>The owner-facing collection identity and label.</summary>
-    private sealed record CollectionSummary(Guid Id, string Name);
-
-    /// <summary>The member identities returned by the collection detail endpoint.</summary>
-    private sealed record CollectionMembers(Guid[] ItemIds);
 }

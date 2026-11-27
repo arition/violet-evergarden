@@ -11,6 +11,7 @@ import {
 } from '@lucide/vue'
 import { computed, nextTick, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import ItemCollections from '@/components/item/ItemCollections.vue'
 import ItemTags from '@/components/item/ItemTags.vue'
 import MarkdownReader from '@/components/item/MarkdownReader.vue'
 import ScreenshotViewer from '@/components/item/ScreenshotViewer.vue'
@@ -149,7 +150,7 @@ const viewModes = computed<ItemViewMode[]>(() => {
 </script>
 
 <template>
-  <!-- One capture: its details, preview, reader text, archived snapshot and screenshot, tier and tags. Search hits link here for their source page. -->
+  <!-- One capture: its details, preview, reader text, archived snapshot and screenshot, tier, tags and collections. Search hits link here for their source page. -->
   <div class="flex min-h-dvh flex-col">
     <WorkspaceHeader />
     <main class="mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-6 px-4 py-6 lg:px-8">
@@ -290,6 +291,13 @@ const viewModes = computed<ItemViewMode[]>(() => {
         <ItemTags
           :item-id="item.id"
           :tags="item.tags"
+          @changed="load({ quiet: true })"
+          @session-ended="returnToSignIn"
+        />
+
+        <ItemCollections
+          :item-id="item.id"
+          :collections="item.collections"
           @changed="load({ quiet: true })"
           @session-ended="returnToSignIn"
         />

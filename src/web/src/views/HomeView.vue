@@ -237,6 +237,8 @@ const failureMessage = computed(() =>
             :facets="facets"
             :status="facetsStatus"
             @retry="loadFacets"
+            @collections-changed="loadFacets"
+            @session-ended="returnToSignIn"
           />
         </div>
       </aside>

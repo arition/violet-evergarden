@@ -20,7 +20,6 @@ internal sealed class CaptureTestHost : IAsyncDisposable
     private readonly WebApplicationFactory<Program> factory;
     private readonly HttpClient client;
     private readonly List<string> hashes = [];
-    private readonly List<Guid> collectionIds = [];
     private readonly Dictionary<string, SystemSetting> settings = [];
 
     /// <summary>Starts an opt-in local host against the explicitly selected test database.</summary>
@@ -68,9 +67,6 @@ internal sealed class CaptureTestHost : IAsyncDisposable
         Assert.True(status == response.StatusCode, $"Expected {status}; received {response.StatusCode}: {await response.Content.ReadAsStringAsync(Token)}");
         return Assert.IsType<T>(await response.Content.ReadFromJsonAsync<T>(Token));
     }
-
-    /// <summary>Registers a created collection for cleanup.</summary>
-    internal void TrackCollection(Guid id) => collectionIds.Add(id);
 
     /// <summary>Sends an HTTP request with an optional JSON body.</summary>
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? value)
@@ -144,7 +140,6 @@ internal sealed class CaptureTestHost : IAsyncDisposable
         {
             await db.Items.Where(item => item.CanonicalUrl!.StartsWith(BaseUrl)).ExecuteDeleteAsync();
             await db.Assets.Where(asset => hashes.Contains(asset.Sha256)).ExecuteDeleteAsync();
-            await db.Collections.Where(collection => collectionIds.Contains(collection.Id)).ExecuteDeleteAsync();
             await db.Tags.Where(tag => tag.Name.StartsWith(BaseUrl)).ExecuteDeleteAsync();
             var keys = settings.Keys.ToArray();
             await db.SystemSettings.Where(setting => keys.Contains(setting.Key)).ExecuteDeleteAsync();

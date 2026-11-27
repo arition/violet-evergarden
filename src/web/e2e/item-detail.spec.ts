@@ -3,8 +3,14 @@
 import { expect, test } from '@playwright/test'
 import type { Page, Request } from '@playwright/test'
 import { mockAuthApi } from './authApiMock.ts'
-import { mockItemDetail, mockLibraryApi, mockLibraryItem, thumbnailPng } from './libraryApiMock.ts'
-import type { MockLibraryItemDetail } from './libraryApiMock.ts'
+import {
+  mockCollectionsApi,
+  mockItemDetail,
+  mockLibraryApi,
+  mockLibraryItem,
+  thumbnailPng,
+} from './libraryApiMock.ts'
+import type { MockLibraryFacet, MockLibraryItemDetail } from './libraryApiMock.ts'
 
 const itemId = '00000000-0000-4000-8000-000000000042'
 const harborTag = { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', name: 'harbor' }
@@ -47,9 +53,14 @@ const archivedHtml = `<!doctype html><html><body>
 
 /**
  * Serves one item through the detail and curation routes, recording every write. The item
- * changes the way the backend would after a promotion or tag change.
+ * changes the way the backend would after a promotion, tag or collection change; collection
+ * names come from `collections`.
  */
-async function mockItemRoutes(page: Page, initial: MockLibraryItemDetail) {
+async function mockItemRoutes(
+  page: Page,
+  initial: MockLibraryItemDetail,
+  collections: MockLibraryFacet[] = [],
+) {
   let item = initial
   const writes: { method: string; path: string; origin: string | undefined; body: unknown }[] = []
   await page.route(/\/api\/library\/items\/[^/?]+(\/.*)?$/, async (route) => {
@@ -74,6 +85,16 @@ async function mockItemRoutes(page: Page, initial: MockLibraryItemDetail) {
       item = { ...item, tier: 'Vault', expiresAt: null }
     } else if (path.endsWith(`/tags/ai/${harborTag.id}/accept`)) {
       item = { ...item, tags: [{ ...harborTag, source: 'manual' }] }
+    } else if (path.endsWith('/collections')) {
+      const memberIds = new Set(item.collections.map((collection) => collection.id))
+      for (const id of body.addTo) memberIds.add(id)
+      for (const id of body.removeFrom) memberIds.delete(id)
+      item = {
+        ...item,
+        collections: collections
+          .filter((collection) => memberIds.has(collection.id))
+          .map(({ id, name }) => ({ id, name })),
+      }
     } else if (path.endsWith('/tags/manual')) {
       item = {
         ...item,
@@ -222,6 +243,53 @@ test.describe('item detail', () => {
       },
     ])
     expect(foreign).toEqual([])
+  })
+
+  test('adds the item to two collections at once and takes it out of one', async ({ page }) => {
+    const boards = { id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', name: 'Boards', itemCount: 4 }
+    const shelf = { id: 'ffffffff-ffff-4fff-8fff-ffffffffffff', name: 'Shelf', itemCount: 0 }
+    await mockAuthApi(page, { 'GET /api/auth/session': { status: 204 } })
+    await mockLibraryApi(page)
+    const { collections } = await mockCollectionsApi(page, [boards, shelf])
+    const writes = await mockItemRoutes(page, tideTables, collections)
+
+    await page.goto(`/items/${itemId}`)
+    const main = page.getByRole('main')
+    await expect(main.getByText('Not in any collection yet.')).toBeVisible()
+
+    await main.getByRole('button', { name: 'Choose Collections' }).click()
+    const picker = page.getByRole('dialog', { name: 'Choose collections' })
+    await picker.getByRole('checkbox', { name: /Boards/ }).check()
+    // Space toggles the focused checkbox, as it does for a native one.
+    await picker.getByRole('checkbox', { name: /Shelf/ }).focus()
+    await page.keyboard.press('Space')
+    await expect(picker.getByRole('checkbox', { name: /Shelf/ })).toBeChecked()
+    await picker.getByRole('button', { name: 'Save Collections' }).click()
+    await expect(picker).toHaveCount(0)
+
+    const memberships = main.getByRole('list', { name: 'Collections' })
+    await expect(memberships.getByRole('listitem')).toHaveText(['Boards', 'Shelf'])
+    await expect(memberships.getByRole('link', { name: 'Shelf' })).toHaveAttribute(
+      'href',
+      `/?collection=${shelf.id}`,
+    )
+
+    await main.getByRole('button', { name: 'Remove from Boards' }).click()
+    await expect(memberships.getByRole('listitem')).toHaveText(['Shelf'])
+    await expect(main.getByRole('heading', { level: 2, name: 'Collections' })).toBeFocused()
+
+    expect(writes.map(({ method, path, body }) => ({ method, path, body }))).toEqual([
+      {
+        method: 'POST',
+        path: `/api/library/items/${itemId}/collections`,
+        body: { addTo: [boards.id, shelf.id], removeFrom: [] },
+      },
+      {
+        method: 'POST',
+        path: `/api/library/items/${itemId}/collections`,
+        body: { addTo: [], removeFrom: [boards.id] },
+      },
+    ])
   })
 
   test('shows the stored screenshot from the same origin', async ({ page }) => {

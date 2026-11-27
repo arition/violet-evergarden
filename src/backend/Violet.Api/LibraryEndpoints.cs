@@ -4,7 +4,7 @@ using Violet.Infrastructure.Library;
 
 namespace Violet.Api;
 
-/// <summary>Maps the read-only library listing, single-item reads, and the collection and tag summary inside the owner workspace.</summary>
+/// <summary>Maps the read-only library listing, single-item reads, the collection list, and the collection and tag summary inside the owner workspace.</summary>
 internal static class LibraryEndpoints
 {
     /// <summary>Relies on the workspace filter for the origin check, live session and deadline.</summary>
@@ -15,6 +15,8 @@ internal static class LibraryEndpoints
             await library.FindAsync(id, context.RequestAborted) is { } item ? Results.Ok(item) : Results.NotFound());
         routes.MapGet("/library/facets", async (HttpContext context, LibraryBrowser library) =>
             Results.Ok(await library.ReadFacetsAsync(context.RequestAborted)));
+        routes.MapGet("/library/collections", async (HttpContext context, LibraryBrowser library) =>
+            Results.Ok(await library.ListCollectionsAsync(context.RequestAborted)));
     }
 
     /// <summary>Validates every query value before reading a page. An unknown collection or tag yields an empty page.</summary>

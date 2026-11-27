@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import type { DOMWrapper } from '@vue/test-utils'
+import { DOMWrapper } from '@vue/test-utils'
 import type { LibraryFacets, LibraryItem, LibraryItemDetail, LibraryPage } from '@/lib/libraryApi'
 import type { ImageSearchHit, SearchHit } from '@/lib/searchApi'
 import type { RecordedRequest, StubReply } from '@/test/authApp'
@@ -84,8 +84,8 @@ export function libraryItem(overrides: Partial<LibraryItem> = {}): LibraryItem {
 }
 
 /**
- * Turns a listed item into the single-item read, with no reader text, archived outputs or tags
- * unless `overrides` adds them.
+ * Turns a listed item into the single-item read, with no reader text, archived outputs, tags or
+ * collections unless `overrides` adds them.
  */
 export function detailOf(
   item: LibraryItem,
@@ -97,6 +97,7 @@ export function detailOf(
     hasHtmlSnapshot: false,
     hasVisualSnapshot: false,
     tags: [],
+    collections: [],
     ...overrides,
   }
 }
@@ -173,6 +174,15 @@ export function stubObjectUrls() {
   }
 }
 
+/** Requests with one method and path, in order. */
+export function requestsTo(
+  requests: RecordedRequest[],
+  method: string,
+  path: string,
+): RecordedRequest[] {
+  return requests.filter((request) => request.method === method && request.path === path)
+}
+
 /** Reads the query string of a recorded API request as an object. */
 export function queryOf(request: RecordedRequest): Record<string, string> {
   return Object.fromEntries(new URL(request.url).searchParams)
@@ -190,6 +200,13 @@ export function deferredReply() {
 /** Anything that can search its own subtree: the whole app or one part of it. */
 export interface Searchable {
   findAll(selector: string): DOMWrapper<Element>[]
+}
+
+/** Finds the open dialog, which renders in a portal outside the app's root element. */
+export function openDialog(role: 'dialog' | 'alertdialog' = 'dialog'): DOMWrapper<Element> {
+  const dialog = document.body.querySelector(`[role="${role}"]`)
+  if (dialog === null) throw new Error(`No open ${role}`)
+  return new DOMWrapper(dialog)
 }
 
 /** Finds a `<button>` whose visible text starts with `name` (or equals `name` when `exact` is set). */
