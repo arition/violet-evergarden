@@ -1,6 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Processing;
 using Violet.Infrastructure.BlobStorage;
 using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Ingestion;
@@ -32,12 +30,9 @@ public sealed class LocalEnrichmentPass(VioletDbContext db, ContentAddressedBlob
         {
             throw new InvalidDataException("Stored image length does not match the asset.");
         }
-        bytes.Position = 0;
         // Ingest already verified the original dimensions and bounded the total decoded pixels.
-        Size? targetSize = Math.Max(asset.Width, asset.Height) > RapidOcr.MaxImageEdge
-            ? new Size(RapidOcr.MaxImageEdge, RapidOcr.MaxImageEdge) : null;
-        using var image = await ImageDerivativePipeline.LoadFirstFrameAsync(bytes, cancellationToken, targetSize);
-        image.Mutate(operation => operation.AutoOrient());
+        var original = bytes.ToArray();
+        var image = RasterCodec.Decode(original, RapidOcr.MaxImageEdge);
         var enriched = await models.EnrichAsync(image, cancellationToken);
         asset.OcrText = enriched.OcrText;
         asset.LocalSiglipVec = enriched.Embedding;

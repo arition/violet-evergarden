@@ -8,10 +8,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Ingestion;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Search;
@@ -51,17 +48,15 @@ public sealed class ImageSearchTests(ITestOutputHelper output)
         await using var scope = app.Services.CreateAsyncScope();
         var capture = scope.ServiceProvider.GetRequiredService<CaptureService>();
         var apple = await ReadFixtureAsync("apple.png", token);
-        var recompressed = await RecompressAsync(apple, 8, token);
-        using var cropped = Image.Load<Rgba32>(apple);
-        cropped.Mutate(operation => operation.Crop(new Rectangle(38, 28, 158, 176)).Flip(FlipMode.Horizontal));
-        using var cropBytes = new MemoryStream();
-        await cropped.SaveAsPngAsync(cropBytes, token);
+        var recompressed = Recompress(apple, 8);
+        var cropped = TestRasters.Decode(apple).Crop(new PixelRegion(38, 28, 38 + 158, 28 + 176));
+        var cropBytes = TestRasters.Png(TestRasters.Mirror(cropped));
         var sourcePage = (await capture.SaveWebpageAsync(new WebpageCaptureRequest("Stream", SourceUrl, null, null,
             "Orchard", null, [new(null, apple, "Embedded", null), new(null, apple, "Viewport", null),
                 new(null, recompressed, "Embedded", null)], null, null), token)).Id;
         var original = await SaveImageAsync(capture, "Stream", "original", apple, token, SourceUrl);
         var near = await SaveImageAsync(capture, "Vault", "recompressed", recompressed, token);
-        var broader = await SaveImageAsync(capture, "Stream", "closeup", cropBytes.ToArray(), token, "https://uncaptured.test/fruit");
+        var broader = await SaveImageAsync(capture, "Stream", "closeup", cropBytes, token, "https://uncaptured.test/fruit");
         var distractor = await SaveImageAsync(capture, "Stream", "unrelated", await ReadFixtureAsync("catalogue.png", token), token);
         await using var db = database.CreateContext();
         using var localDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -112,7 +107,7 @@ public sealed class ImageSearchTests(ITestOutputHelper output)
 
         // A novel upload must not add a capture, a shared asset, a job, or a file.
         var filesBefore = Directory.GetFiles(blobs.Path, "*", SearchOption.AllDirectories).Order().ToArray();
-        var ephemeral = await RecompressAsync(apple, 73, token);
+        var ephemeral = Recompress(apple, 73);
         var jobCount = await db.EnrichmentJobs.CountAsync(token);
         Assert.Equal("NearDuplicate", (await ReadHitsAsync(UploadAsync(client, session, ephemeral, "image/jpeg")))[0].MatchKind);
         Assert.Equal((5, 4, jobCount), (await db.Items.CountAsync(token), await db.Assets.CountAsync(token), await db.EnrichmentJobs.CountAsync(token)));
@@ -141,7 +136,7 @@ public sealed class ImageSearchTests(ITestOutputHelper output)
         var capture = scope.ServiceProvider.GetRequiredService<CaptureService>();
         var bytes = await ReadFixtureAsync("apple.png", token);
         var original = await SaveImageAsync(capture, "Stream", "original", bytes, token);
-        var recompressed = await SaveImageAsync(capture, "Vault", "recompressed", await RecompressAsync(bytes, 65, token), token);
+        var recompressed = await SaveImageAsync(capture, "Vault", "recompressed", Recompress(bytes, 65), token);
         await SaveImageAsync(capture, "Vault", "unrelated", await ReadFixtureAsync("car.png", token), token);
 
         var reverse = await ReadHitsAsync(UploadAsync(client, session, bytes));
@@ -183,10 +178,8 @@ public sealed class ImageSearchTests(ITestOutputHelper output)
         await AssertStatusAsync(HttpStatusCode.UnsupportedMediaType, UploadAsync(client, session, image, "image/svg+xml"));
         await AssertStatusAsync(HttpStatusCode.RequestEntityTooLarge, UploadAsync(client, session, new byte[MaxUploadBytes + 1]));
         await AssertStatusAsync(HttpStatusCode.RequestEntityTooLarge, UploadAsync(client, session, new byte[MaxUploadBytes + 1], isStreamed: true));
-        using var tooManyPixels = new Image<Rgba32>(3000, 2800);
-        using var png = new MemoryStream();
-        await tooManyPixels.SaveAsPngAsync(png, token);
-        await AssertStatusAsync(HttpStatusCode.BadRequest, UploadAsync(client, session, png.ToArray()));
+        var tooManyPixels = TestRasters.Png(TestRasters.Solid(3000, 2800, 0, 0, 0));
+        await AssertStatusAsync(HttpStatusCode.BadRequest, UploadAsync(client, session, tooManyPixels));
         Assert.Empty(await ReadHitsAsync(UploadAsync(client, session, image, isStreamed: true)));
 
         await AssertStatusAsync(HttpStatusCode.NoContent, owner.PostAsync("/logout"));
@@ -220,13 +213,7 @@ public sealed class ImageSearchTests(ITestOutputHelper output)
             null, bytes, $"https://media.test/{name}", null, sourcePageUrl, null, null), token)).Id;
 
     /// <summary>Produces distinct encoded bytes for the same image.</summary>
-    private static async Task<byte[]> RecompressAsync(byte[] bytes, int quality, CancellationToken token)
-    {
-        using var image = Image.Load<Rgba32>(bytes);
-        using var jpeg = new MemoryStream();
-        await image.SaveAsJpegAsync(jpeg, new JpegEncoder { Quality = quality }, token);
-        return jpeg.ToArray();
-    }
+    private static byte[] Recompress(byte[] bytes, int quality) => TestRasters.Jpeg(TestRasters.Decode(bytes), quality);
 
     /// <summary>Posts a raw image as a browser would, with optional transport or credential changes for negative tests.</summary>
     private static async Task<HttpResponseMessage> UploadAsync(HttpClient client, string? session, byte[] bytes, string type = "image/png",

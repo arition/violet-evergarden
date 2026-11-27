@@ -9,7 +9,7 @@ dotnet test
 
 `Violet.Core` has no external dependencies. `Violet.Infrastructure` holds the EF Core schema, migrations, blob storage, image processing, capture, curation, and retention services. `Violet.Api` hosts ASP.NET Core. The default test run exercises the API in memory and on ephemeral loopback ports, and skips the opt-in PostgreSQL tests.
 
-ImageSharp warns if no Six Labors license key is configured for a Debug build. For Release builds, [configure a valid key](https://docs.sixlabors.com/articles/imagesharp/index.html#how-to-use-the-license-file) for `Violet.Infrastructure` before building.
+Image decoding and encoding use [NetVips](https://github.com/kleisauke/net-vips) (MIT) with the libvips binaries from the `NetVips.Native` packages (libvips is LGPL-3.0-or-later; each package lists its bundled libraries in `THIRD-PARTY-NOTICES.md`). The binaries cover Windows, macOS, and glibc or musl Linux on x86-64 and ARM64; no system libvips is needed. `RasterCodec` blocks every libvips loader except JPEG, PNG, WebP, and GIF, picks the loader from the file signature, fails on decoder errors, and disables the libvips operation cache. Resizing for thumbnails, perceptual hashes, and model inputs runs in managed code with fixed bicubic, triangle, box, and Lanczos3 filters so stored hashes stay stable across platforms. Debug and Release builds need no license key.
 
 ## Apply migrations
 

@@ -283,7 +283,7 @@ public sealed class HybridSearchTests(ITestOutputHelper output)
         using var client = CreateReadClient(app);
         var (session, bearer) = await SignInAndPairAsync(owner);
         var token = TestCancellation;
-        var original = await CreatePngAsync(token);
+        var original = CreatePng();
         var image = await CaptureImageAsync(client, bearer, "https://library.test/linocut.png", "Stream", original, token);
         var hit = Assert.Single(await SearchAsync(client, session, "linocut"));
         Assert.Equal(image, hit.Id);

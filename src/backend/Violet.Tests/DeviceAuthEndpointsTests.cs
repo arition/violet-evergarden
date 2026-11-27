@@ -7,8 +7,6 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 using Xunit;
 using static Violet.Tests.OwnerAuthTestHost;
 
@@ -106,11 +104,9 @@ public sealed class DeviceAuthEndpointsTests
         await AssertStatusAsync(HttpStatusCode.OK, SendAsync(extension, HttpMethod.Post, Preflight, new { }, bearer: firstToken, origin: ExtensionOrigin));
         await AssertStatusAsync(HttpStatusCode.OK, SendAsync(extension, HttpMethod.Post, Preflight, new { }, bearer: secondToken));
 
-        using var pixels = new Image<Rgba32>(12, 12, new Rgba32(148, 0, 211));
-        using var png = new MemoryStream();
-        await pixels.SaveAsPngAsync(png, TestCancellation);
+        var png = TestRasters.Png(TestRasters.Solid(12, 12, 148, 0, 211));
         var webpage = new { tier = "Stream", url = "https://example.test/paired-capture", readableMarkdown = "Paired content" };
-        var image = new { tier = "Vault", url = "https://example.test/capture.png", bytes = png.ToArray() };
+        var image = new { tier = "Vault", url = "https://example.test/capture.png", bytes = png };
         await AssertStatusAsync(HttpStatusCode.OK, SendAsync(extension, HttpMethod.Post, "/api/ingest/webpage", webpage, bearer: firstToken));
         await AssertStatusAsync(HttpStatusCode.OK, SendAsync(extension, HttpMethod.Post, "/api/ingest/image", image, bearer: secondToken));
         await AssertStatusAsync(HttpStatusCode.NotFound, SendAsync(extension, HttpMethod.Post, "/api/ingest/url", webpage, bearer: firstToken));

@@ -1,15 +1,29 @@
 name: violet-evergarden
 
+x-app-image: &app-image
+  image: ${VIOLET_APP_IMAGE:?Set VIOLET_APP_IMAGE to the app image}
+  # Least privilege for the API and the migration job: non-root, no capabilities, read-only root filesystem.
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
 services:
   app:
-    image: ${VIOLET_APP_IMAGE:?Set VIOLET_APP_IMAGE to the app image}
+    <<: *app-image
+    build:
+      context: ..
+      dockerfile: deploy/app.Dockerfile
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     environment:
       ASPNETCORE_HTTP_PORTS: "8080"
-      ConnectionStrings__Violet: Host=postgres;Database=violet;Username=violet
+      ConnectionStrings__Violet: Host=postgres;Database=violet;Username=violet;GSS Encryption Mode=Disable
       PGPASSWORD: ${VIOLET_POSTGRES_PASSWORD:?Set VIOLET_POSTGRES_PASSWORD}
     ports:
       - "127.0.0.1:${VIOLET_HTTP_PORT:-8080}:8080"
@@ -21,6 +35,23 @@ services:
           create_host_path: false
     networks:
       - default
+      - database
+
+  # One-off job that applies EF Core migrations with the bundle built into the app image:
+  #   docker compose run --rm migrate
+  migrate:
+    <<: *app-image
+    profiles:
+      - migrate
+    entrypoint: ["/app/efbundle"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ConnectionStrings__Violet: Host=postgres;Database=violet;Username=violet;GSS Encryption Mode=Disable
+      PGPASSWORD: ${VIOLET_POSTGRES_PASSWORD:?Set VIOLET_POSTGRES_PASSWORD}
+    networks:
       - database
 
   postgres:

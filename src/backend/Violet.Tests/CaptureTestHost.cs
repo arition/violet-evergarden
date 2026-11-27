@@ -6,9 +6,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.PixelFormats;
 using Violet.Infrastructure.BlobStorage;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Persistence.Entities;
@@ -111,24 +108,10 @@ internal sealed class CaptureTestHost : IAsyncDisposable
     }
 
     /// <summary>Creates an image whose pixels and digest are private to this test.</summary>
-    internal async Task<(byte[] Bytes, string Sha256)> MakePngAsync()
+    internal (byte[] Bytes, string Sha256) MakePng()
     {
-        using var image = new Image<Rgba32>(48, 24);
         var salt = RandomNumberGenerator.GetBytes(48);
-        image.ProcessPixelRows(accessor =>
-        {
-            for (var y = 0; y < accessor.Height; y++)
-            {
-                var row = accessor.GetRowSpan(y);
-                for (var x = 0; x < row.Length; x++)
-                {
-                    row[x] = new Rgba32(salt[x], (byte)(y * 10), salt[(x + y) % salt.Length]);
-                }
-            }
-        });
-        using var stream = new MemoryStream();
-        await image.SaveAsync(stream, new PngEncoder(), Token);
-        var bytes = stream.ToArray();
+        var bytes = TestRasters.Png(TestRasters.Create(48, 24, (x, y) => (salt[x], (byte)(y * 10), salt[(x + y) % salt.Length])));
         var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
         hashes.Add(hash);
         return (bytes, hash);

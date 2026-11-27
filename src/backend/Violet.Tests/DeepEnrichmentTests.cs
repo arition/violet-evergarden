@@ -60,7 +60,7 @@ public sealed class DeepEnrichmentTests
         using var client = CreateReadClient(app);
         var (_, bearer) = await SignInAndPairAsync(owner);
         await using var db = database.CreateContext();
-        var bytes = await CreatePngAsync(token);
+        var bytes = CreatePng();
         const string imageUrl = "https://capture.invalid/pixel.png";
         var image = await CaptureImageAsync(client, bearer, imageUrl, "Stream", bytes, token);
         await using var scope = app.Services.CreateAsyncScope();
@@ -148,7 +148,7 @@ public sealed class DeepEnrichmentTests
         using var owner = new Browser(app);
         using var client = CreateReadClient(app);
         var (_, bearer) = await SignInAndPairAsync(owner);
-        var image = await CaptureImageAsync(client, bearer, "https://switch.invalid/picture", "Vault", await CreatePngAsync(token), token);
+        var image = await CaptureImageAsync(client, bearer, "https://switch.invalid/picture", "Vault", CreatePng(), token);
         var page = await CaptureWebpageAsync(client, bearer, "https://switch.invalid/page", "Vault", token);
         Guid[] itemIds = [image, page];
         await using var db = database.CreateContext();
@@ -247,7 +247,7 @@ public sealed class DeepEnrichmentTests
         var item = (await capture.SaveWebpageAsync(new WebpageCaptureRequest("Vault", url, null, null, null, "# Original", null,
             "<!DOCTYPE html><html><body>Fixture</body></html>", null), token)).Id;
         await firstStarted.Task.WaitAsync(token);
-        var primary = new PageImageInput(null, await CreatePngAsync(token), "Primary", null);
+        var primary = new PageImageInput(null, CreatePng(), "Primary", null);
         Assert.Equal(item, (await capture.SaveWebpageAsync(new WebpageCaptureRequest("Stream", url, null, null, null, "# Passive update",
             [primary], null, null), token)).Id);
         await using var db = database.CreateContext();
@@ -283,7 +283,7 @@ public sealed class DeepEnrichmentTests
         using var owner = new Browser(app);
         using var client = CreateReadClient(app);
         var (_, bearer) = await SignInAndPairAsync(owner);
-        var image = await CaptureImageAsync(client, bearer, "https://bad-dimension.invalid/image", "Vault", await CreatePngAsync(token), token);
+        var image = await CaptureImageAsync(client, bearer, "https://bad-dimension.invalid/image", "Vault", CreatePng(), token);
         await using var db = database.CreateContext();
         EnrichmentJob job;
         do

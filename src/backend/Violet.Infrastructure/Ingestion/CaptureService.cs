@@ -108,7 +108,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
                 {
                     try
                     {
-                        visual = await CaptureMediaStore.PrepareVisualSnapshotAsync(screenshot, cancellationToken);
+                        visual = CaptureMediaStore.PrepareVisualSnapshot(screenshot, cancellationToken);
                     }
                     catch (CaptureRejectedException) when (isServerCapture)
                     {
@@ -207,7 +207,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
     public Task<CaptureResult> SaveUploadedImageAsync(byte[] bytes, string? mimeType, CancellationToken cancellationToken)
     {
         CaptureInput.ValidateImageSize(bytes);
-        if (ImageDerivativePipeline.DetectRasterMimeType(bytes) is not { } format ||
+        if (RasterCodec.DetectMimeType(bytes) is not { } format ||
             (mimeType is not null && !string.Equals(format, mimeType, StringComparison.OrdinalIgnoreCase)))
         {
             throw new CaptureRejectedException("The image must be a JPEG, PNG, WebP, or GIF and match any declared media type.");

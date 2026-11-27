@@ -124,7 +124,7 @@ public sealed class EnrichmentWorkerTests
         using var owner = new Browser(app);
         using var client = CreateReadClient(app);
         var (_, bearer) = await SignInAndPairAsync(owner);
-        var bytes = await CreatePngAsync(TestCancellation);
+        var bytes = CreatePng();
         const string firstUrl = "https://dedup.test/one.png";
         var first = await CaptureImageAsync(client, bearer, firstUrl, "Stream", bytes, TestCancellation);
         var second = await CaptureImageAsync(client, bearer, "https://dedup.test/two.png", "Vault", bytes, TestCancellation);

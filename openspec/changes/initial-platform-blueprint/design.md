@@ -68,7 +68,7 @@ Three constraints shape every technical boundary:
   ```text
   Ingest --> [Sync] Save Metadata/Blobs + Update Postgres FTS (tsvector)
                 |
-                +--> [Queue 1: Fast Local CPU Pass (.NET ImageSharp + ONNX Runtime)]
+                +--> [Queue 1: Fast Local CPU Pass (.NET NetVips + ONNX Runtime)]
                 |      - Generate WebP thumbnails + 64-bit DCT pHash
                 |      - Run quantized RapidOCR ONNX -> append to ocr_text & FTS
                 |      - Run quantized SigLIP-base ONNX vision encoder -> assets.local_siglip_vec (768d)

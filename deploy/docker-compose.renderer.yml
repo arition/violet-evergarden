@@ -5,6 +5,9 @@ services:
 
   renderer:
     image: ${VIOLET_RENDERER_IMAGE:?Set VIOLET_RENDERER_IMAGE to the renderer image}
+    build:
+      context: ..
+      dockerfile: deploy/renderer.Dockerfile
     environment:
       RENDERER_HOST: 0.0.0.0
     init: true
@@ -12,3 +15,14 @@ services:
     mem_limit: 1g
     cpus: 2.0
     pids_limit: 192
+    read_only: true
+    tmpfs:
+      - /tmp
+    # The image runs as an unprivileged user. Chromium's namespace sandbox calls chroot inside its own user
+    # namespace, which the container's seccomp profile permits only while CAP_SYS_CHROOT is in the bounding set.
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_CHROOT
+    security_opt:
+      - no-new-privileges:true

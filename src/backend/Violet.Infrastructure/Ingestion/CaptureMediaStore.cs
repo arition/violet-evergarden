@@ -1,6 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats;
 using Violet.Infrastructure.BlobStorage;
 using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Persistence;
@@ -9,11 +7,9 @@ using Violet.Infrastructure.Persistence.Entities;
 namespace Violet.Infrastructure.Ingestion;
 
 /// <summary>Validates media and attaches only files covered by the capture's blob reference locks.</summary>
-public sealed class CaptureMediaStore(VioletDbContext db, BlobReferenceStore references, ContentAddressedBlobStore blobs,
-    ImageDerivativePipeline imaging)
+public sealed class CaptureMediaStore(VioletDbContext db, BlobReferenceStore references, ContentAddressedBlobStore blobs)
 {
     private const long MaxImagePixels = 32_000_000;
-    private static readonly DecoderOptions FirstFrameOptions = new() { MaxFrames = 1 };
 
     /// <summary>Checks if each digest names a reusable image asset. This is a hint, not a reservation.</summary>
     internal async Task<PreflightImage[]> PreflightAsync(string[] hashes, CancellationToken cancellationToken)
@@ -48,20 +44,20 @@ public sealed class CaptureMediaStore(VioletDbContext db, BlobReferenceStore ref
     }
 
     /// <summary>Validates a PNG or WebP screenshot before archiving its original bytes.</summary>
-    internal static async Task<SnapshotUpload> PrepareVisualSnapshotAsync(byte[] bytes, CancellationToken cancellationToken)
+    internal static SnapshotUpload PrepareVisualSnapshot(byte[] bytes, CancellationToken cancellationToken)
     {
         CaptureInput.ValidateImageSize(bytes);
-        using var source = new MemoryStream(bytes, writable: false);
         try
         {
-            var imageInfo = await IdentifyImageAsync(source, cancellationToken);
-            if (imageInfo.Metadata.DecodedImageFormat?.DefaultMimeType is not ("image/png" or "image/webp"))
+            var imageInfo = IdentifyImage(bytes);
+            if (imageInfo.MimeType is not (RasterCodec.PngMimeType or RasterCodec.WebpMimeType))
             {
                 throw new CaptureRejectedException("visualSnapshot must be a PNG or WebP image.");
             }
-            using var decoded = await Image.LoadAsync(FirstFrameOptions, source, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            RasterCodec.Verify(bytes, imageInfo.MimeType);
         }
-        catch (Exception exception) when (IsImageDecodeError(exception))
+        catch (InvalidDataException)
         {
             throw new CaptureRejectedException("visualSnapshot is not a decodable image.");
         }
@@ -81,7 +77,7 @@ public sealed class CaptureMediaStore(VioletDbContext db, BlobReferenceStore ref
         {
             if (bytes is not null && !existingBySha256.ContainsKey(hash))
             {
-                preparedBySha256.Add(hash, await PrepareImageAsync(bytes, cancellationToken));
+                preparedBySha256.Add(hash, PrepareImage(bytes, cancellationToken));
             }
         }
 
@@ -122,7 +118,7 @@ public sealed class CaptureMediaStore(VioletDbContext db, BlobReferenceStore ref
                     throw new CaptureRejectedException("An image reference is unavailable. Try again with its bytes.", isConflict: true);
                 }
                 // The last reference was reaped while we waited. Reuse the locks if they cover the regenerated preview.
-                var upload = await PrepareImageAsync(bytes, cancellationToken);
+                var upload = PrepareImage(bytes, cancellationToken);
                 if (!lockedDigests.Contains(upload.ThumbnailSha256))
                 {
                     throw new CaptureRejectedException("An image changed during capture. Run preflight and try again.", isConflict: true);
@@ -172,36 +168,30 @@ public sealed class CaptureMediaStore(VioletDbContext db, BlobReferenceStore ref
     }
 
     /// <summary>Validates a new image and computes its derivative digest before taking the blob locks.</summary>
-    private async Task<PreparedImage> PrepareImageAsync(byte[] bytes, CancellationToken cancellationToken)
+    private static PreparedImage PrepareImage(byte[] bytes, CancellationToken cancellationToken)
     {
-        using var source = new MemoryStream(bytes, writable: false);
         try
         {
-            await IdentifyImageAsync(source, cancellationToken);
-            var derivatives = await imaging.CreateAsync(source, cancellationToken: cancellationToken);
+            var info = IdentifyImage(bytes);
+            var derivatives = ImageDerivativePipeline.Create(bytes, cancellationToken: cancellationToken, mimeType: info.MimeType);
             return new PreparedImage(bytes, derivatives, CaptureInput.ComputeSha256(derivatives.ThumbnailWebp));
         }
-        catch (Exception exception) when (IsImageDecodeError(exception))
+        catch (InvalidDataException)
         {
             throw new CaptureRejectedException("The uploaded bytes are not a decodable image.");
         }
     }
 
     /// <summary>Checks the declared pixel count before a decoder allocates space for pixels.</summary>
-    private static async Task<ImageInfo> IdentifyImageAsync(Stream source, CancellationToken cancellationToken)
+    private static RasterInfo IdentifyImage(byte[] bytes)
     {
-        var info = await Image.IdentifyAsync(FirstFrameOptions, source, cancellationToken);
+        var info = RasterCodec.Identify(bytes);
         if (info.Width <= 0 || info.Height <= 0 || (long)info.Width * info.Height > MaxImagePixels)
         {
             throw new CaptureRejectedException($"An image must contain at most {MaxImagePixels:N0} pixels.");
         }
-        source.Position = 0;
         return info;
     }
-
-    /// <summary>Distinguishes a rejected image from cancellation or an infrastructure failure.</summary>
-    private static bool IsImageDecodeError(Exception exception) => exception is UnknownImageFormatException or InvalidImageContentException
-        or InvalidDataException or EndOfStreamException or NotSupportedException;
 
     /// <summary>Writes the validated original and WebP preview under their expected digests.</summary>
     private async Task<Guid> WriteImageAsync(string sha256, PreparedImage upload, CancellationToken cancellationToken)

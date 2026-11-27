@@ -65,7 +65,7 @@ public sealed class BareUrlCaptureEndpointsTests
             services.AddSingleton(_ => new RendererClient("http://renderer:3000", renderer!));
         });
         await host.SetSettingAsync("visual_snapshots_enabled", true);
-        var png = await host.MakePngAsync();
+        var png = host.MakePng();
         var available = true;
         var wantsVisual = new List<bool>();
         renderer = new UrlCaptureFixture(request =>
@@ -112,7 +112,7 @@ public sealed class BareUrlCaptureEndpointsTests
     {
         UrlCaptureFixture? renderer = null;
         await using var host = new CaptureTestHost(services => services.AddSingleton(_ => new RendererClient("http://renderer:3000", renderer!)));
-        var png = await host.MakePngAsync();
+        var png = host.MakePng();
         var available = false;
         renderer = new UrlCaptureFixture(request =>
         {

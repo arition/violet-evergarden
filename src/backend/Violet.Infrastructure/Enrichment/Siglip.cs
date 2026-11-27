@@ -1,9 +1,7 @@
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.Tokenizers;
 using Pgvector;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Persistence;
 
 namespace Violet.Infrastructure.Enrichment;
@@ -16,9 +14,9 @@ internal sealed class Siglip(OnnxCpuModel vision, OnnxCpuModel text, SentencePie
     private const int EndOrPadToken = 1;
 
     /// <summary>Resizes to the model's square input and encodes normalized RGB pixels.</summary>
-    internal Vector EncodeImage(Image<Rgba32> image, CancellationToken cancellationToken)
+    internal Vector EncodeImage(RgbaImage image, CancellationToken cancellationToken)
     {
-        using var resized = image.Clone(operation => operation.Resize(ImageSize, ImageSize, KnownResamplers.Bicubic));
+        var resized = image.Resize(ImageSize, ImageSize, ResamplingKernel.Bicubic);
         return vision.Run(LocalImageTensor.Create(resized, ImageSize, useBgr: false), [1, 3, ImageSize, ImageSize],
             ReadVector, cancellationToken);
     }

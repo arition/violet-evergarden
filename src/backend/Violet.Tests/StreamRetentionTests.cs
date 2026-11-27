@@ -39,7 +39,7 @@ public sealed class StreamRetentionTests
         // Exercise PrimaryAssetId on its own; the Vault case above uses only an ItemAsset link.
         await test.Db.ItemAssets.Where(link => link.ItemId == active.Id).ExecuteDeleteAsync(test.Token);
 
-        var (screenshot, screenshotHash) = await test.MakePngAsync();
+        var (screenshot, screenshotHash) = test.MakePng();
         var expiredWithScreenshot = await test.PostAsync<CapturedItem>("image",
             new { tier = "Stream", url = $"{test.BaseUrl}/screenshot-stream", bytes = screenshot });
         var screenshotAsset = await test.Db.Assets.SingleAsync(asset => asset.Sha256 == screenshotHash, test.Token);
@@ -125,7 +125,7 @@ public sealed class StreamRetentionTests
     public async Task ConcurrentCaptureCanPublishSameBytesWhileExpiredItemIsReaped()
     {
         await using var test = new CaptureTestHost();
-        var (bytes, hash) = await test.MakePngAsync();
+        var (bytes, hash) = test.MakePng();
         var expired = await test.PostAsync<CapturedItem>("image", new { tier = "Stream", url = $"{test.BaseUrl}/old", bytes });
         var thumbnail = await test.Db.Assets.Where(asset => asset.Sha256 == hash).Select(asset => asset.ThumbnailBlob).SingleAsync(test.Token);
         await ExpireAsync(test, [expired.Id]);
@@ -232,7 +232,7 @@ public sealed class StreamRetentionTests
     public async Task ConcurrentCapturePreservesSharedBlobsDuringExplicitItemDeletion()
     {
         await using var test = new CaptureTestHost();
-        var (bytes, hash) = await test.MakePngAsync();
+        var (bytes, hash) = test.MakePng();
         var existing = await test.PostAsync<CapturedItem>("image", new { tier = "Vault", url = $"{test.BaseUrl}/to-delete", bytes });
         var thumbnail = await test.Db.Assets.Where(asset => asset.Sha256 == hash).Select(asset => asset.ThumbnailBlob).SingleAsync(test.Token);
         await using var blocker = PostgresTestDatabase.CreateContext();
@@ -297,7 +297,7 @@ public sealed class StreamRetentionTests
     /// <summary>Creates a Stream image with its own digest and capture identity.</summary>
     private static async Task<(CapturedItem Item, string Hash)> CaptureImageAsync(CaptureTestHost test, string name)
     {
-        var (bytes, hash) = await test.MakePngAsync();
+        var (bytes, hash) = test.MakePng();
         return (await test.PostAsync<CapturedItem>("image", new { tier = "Stream", url = $"{test.BaseUrl}/{name}", bytes }), hash);
     }
 

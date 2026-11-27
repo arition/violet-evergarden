@@ -4,7 +4,6 @@ using Violet.Infrastructure.Authentication;
 using Violet.Infrastructure.BlobStorage;
 using Violet.Infrastructure.Curation;
 using Violet.Infrastructure.Enrichment;
-using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Ingestion;
 using Violet.Infrastructure.Library;
 using Violet.Infrastructure.Persistence;
@@ -16,6 +15,7 @@ using Violet.Infrastructure.UrlCapture;
 var builder = WebApplication.CreateBuilder(args);
 // The built-in request start and finish messages include the full query string.
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+builder.Services.AddHealthChecks();
 builder.Services.AddDbContext<VioletDbContext>(options => options.UseNpgsql(
     builder.Configuration.GetConnectionString("Violet"), postgres => postgres.UseVector()));
 builder.Services.AddSingleton(services => new OwnerBootstrapAccess(services.GetRequiredService<IConfiguration>()));
@@ -26,7 +26,6 @@ builder.Services.AddSingleton<SignedResourceLinks>();
 builder.Services.AddSingleton(services => new ContentAddressedBlobStore(
     services.GetRequiredService<IConfiguration>()["Ingestion:BlobRoot"] is { } root && Path.IsPathFullyQualified(root)
         ? root : throw new InvalidOperationException("Set Ingestion:BlobRoot to an absolute path to a trusted blob directory.")));
-builder.Services.AddSingleton<ImageDerivativePipeline>();
 builder.Services.AddScoped<BlobReferenceStore>();
 builder.Services.AddScoped<CaptureMediaStore>();
 builder.Services.AddScoped<CaptureService>();
@@ -65,6 +64,9 @@ app.MapSignedResourceReads();
 app.MapWorkspaceReads();
 app.MapLocalDevelopmentEndpoints();
 app.MapDeviceCapture();
+// Liveness only. Database startup and migrations are checked separately by Compose.
+app.MapHealthChecks("/api/health");
+app.UseSpa();
 app.Run();
 
 /// <summary>

@@ -3,10 +3,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.Formats.Webp;
-using SixLabors.ImageSharp.PixelFormats;
 using Violet.Infrastructure.BlobStorage;
 using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Persistence;
@@ -100,9 +96,7 @@ public sealed class BlobReferenceStoreTests
         using var directory = new TestBlobDirectory();
         var blobs = directory.OpenStore();
         var references = new BlobReferenceStore(db, blobs);
-        using var original = new Image<Rgba32>(96, 48, new Rgba32(70, 110, 180));
-        using var originalBytes = new MemoryStream();
-        await original.SaveAsync(originalBytes, new PngEncoder(), cancellationToken);
+        using var originalBytes = new MemoryStream(TestRasters.Png(TestRasters.Solid(96, 48, 70, 110, 180)));
         var digest = ComputeSha256(originalBytes.ToArray());
         originalBytes.Position = 0;
         var derivatives = await new ImageDerivativePipeline().CreateAsync(originalBytes, maxThumbnailEdge: 48, cancellationToken);
@@ -156,9 +150,7 @@ public sealed class BlobReferenceStoreTests
             using var preview = new MemoryStream();
             await blobs.CopyToAsync(thumbnailDigest, preview, cancellationToken: cancellationToken);
             preview.Position = 0;
-            using var restored = await Image.LoadAsync(preview, cancellationToken);
-            Assert.Equal(WebpFormat.Instance, restored.Metadata.DecodedImageFormat);
-            Assert.Equal((48, 24), (restored.Width, restored.Height));
+            Assert.Equal(new RasterInfo("image/webp", 48, 24), TestRasters.Identify(preview.ToArray()));
 
             await DeleteRowsAsync(db, assetId, second.Id, cancellationToken);
             Assert.True(await references.DeleteIfUnreferencedAsync(digest, cancellationToken));

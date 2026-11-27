@@ -1,0 +1,21 @@
+Local CPU inference models bundled with the Violet Evergarden app image
+
+Each source is published under the Apache License, Version 2.0. A copy of the license is in
+LICENSE-Apache-2.0.txt next to this file.
+
+rapidocr-det-int8.onnx, rapidocr-rec-int8.onnx
+  Source: RapidOCR ONNX Runtime 1.4.4 (https://pypi.org/project/rapidocr-onnxruntime/1.4.4/),
+  files rapidocr_onnxruntime/models/ch_PP-OCRv4_det_infer.onnx and ch_PP-OCRv4_rec_infer.onnx.
+  Wheel SHA-256: 971d7d5f223a7a808662229df1ef69893809d8457d834e6373d3854bc1782cbf
+  Changes: convolution and matrix multiplication weights were dynamically quantized to 8 bits.
+
+siglip-vision-int8.onnx, siglip-text-int8.onnx
+  Source: onnx-community/siglip-base-patch16-224-ONNX at revision 9f0328bdd0eb4f62d0f6c10625f43d882b32102b,
+  file onnx/model_int8.onnx (https://huggingface.co/onnx-community/siglip-base-patch16-224-ONNX).
+  SHA-256: 6f4f2d66dac783d6a72204961df627789fc559c98ab76f8ea36c4f6b1ba89058
+  Changes: the image and text embedding subgraphs were extracted into separate files. Weights are unchanged.
+
+tokenizer.json
+  Source: google/siglip-base-patch16-224 at revision 7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed
+  (https://huggingface.co/google/siglip-base-patch16-224). Unchanged.
+  SHA-256: c6e405cb7c670d56636a9402c81023a55bc6c3c53d89cf02b92f5c5005bfe920

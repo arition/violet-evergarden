@@ -3,8 +3,6 @@ using Microsoft.ML.OnnxRuntime;
 using Npgsql;
 using NpgsqlTypes;
 using Pgvector;
-using SixLabors.ImageSharp.Formats;
-using SixLabors.ImageSharp.Memory;
 using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Imaging;
 using Violet.Infrastructure.Ingestion;
@@ -25,8 +23,6 @@ public sealed class ImageSearch(VioletDbContext db, LocalEnrichmentModels models
     private const int VisualCandidateLimit = 200;
     private const int ResultLimit = 50;
     private static readonly TimeSpan InferenceBudget = TimeSpan.FromSeconds(2);
-    private static readonly DecoderOptions QueryDecoder =
-        ImageDerivativePipeline.CreateBoundedRasterDecoder(allocationLimitMegabytes: 64, accumulativeLimitMegabytes: 128);
 
     /// <summary>Looks up the primary asset or an explicitly linked asset without reopening the stored original.</summary>
     public async Task<ImageSearchHit[]?> FindSimilarAsync(Guid itemId, Guid? assetId, WorkspaceFilter filter,
@@ -50,19 +46,18 @@ public sealed class ImageSearch(VioletDbContext db, LocalEnrichmentModels models
             throw new InvalidDataException("The query image must be nonempty and at most 8 MiB.");
         }
         // Telegram photos may arrive without a declared raster type. Web uploads still validate their Content-Type.
-        mimeType ??= ImageDerivativePipeline.DetectRasterMimeType(bytes.AsSpan(0, length)) ??
+        mimeType ??= RasterCodec.DetectMimeType(bytes.AsSpan(0, length)) ??
             throw new InvalidDataException("The query image must be JPEG, PNG, WebP, or GIF.");
-        var querySignals = await ExtractUploadSignalsAsync(bytes, length, mimeType, cancellationToken);
+        var querySignals = ExtractUploadSignals(bytes, length, mimeType, cancellationToken);
         return await FindAsync(querySignals, filter, excludedItemId: null, cancellationToken);
     }
 
     /// <summary>Validates dimensions before allocating pixels and reuses the ingest hash and vision model.</summary>
-    private async Task<ImageSearchSignals> ExtractUploadSignalsAsync(byte[] bytes, int length, string mimeType,
-        CancellationToken cancellationToken)
+    private ImageSearchSignals ExtractUploadSignals(byte[] bytes, int length, string mimeType, CancellationToken cancellationToken)
     {
-        using var source = new MemoryStream(bytes, 0, length, writable: false);
-        using var image = await ImageDerivativePipeline.DecodeValidatedFirstFrameAsync(
-            source, QueryDecoder, mimeType, MaxQueryPixels, MaxQueryEdge, cancellationToken);
+        var image = ImageDerivativePipeline.DecodeValidatedFirstFrame(
+            length == bytes.Length ? bytes : bytes[..length], mimeType, MaxQueryPixels, MaxQueryEdge);
+        cancellationToken.ThrowIfCancellationRequested();
         var sha256 = CaptureInput.ComputeSha256(bytes.AsSpan(0, length));
         var phash64 = ImageDerivativePipeline.CalculatePerceptualHash(image);
         cancellationToken.ThrowIfCancellationRequested();
@@ -77,7 +72,7 @@ public sealed class ImageSearch(VioletDbContext db, LocalEnrichmentModels models
         {
             return new ImageSearchSignals(sha256, phash64, null);
         }
-        catch (Exception exception) when (exception is OnnxRuntimeException or InvalidDataException or InvalidMemoryOperationException)
+        catch (Exception exception) when (exception is OnnxRuntimeException or InvalidDataException)
         {
             return new ImageSearchSignals(sha256, phash64, null);
         }

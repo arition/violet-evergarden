@@ -41,7 +41,7 @@ public sealed class CurationEndpointsTests
         Assert.Equal(isVisualEnabledAtPromotion, await test.Db.VaultSnapshotRequests.AnyAsync(request => request.ItemId == stream.Id, test.Token));
         if (isVisualEnabledAtPromotion)
         {
-            var (screenshot, hash) = await test.MakePngAsync();
+            var (screenshot, hash) = test.MakePng();
             Assert.Equal(stream.Id, (await test.PostAsync<CapturedItem>("webpage", new { tier = "Vault", url, visualSnapshot = screenshot })).Id);
             Assert.Equal(screenshot, await test.ReadBlobAsync(hash));
         }
@@ -56,7 +56,7 @@ public sealed class CurationEndpointsTests
     public async Task FavoritesAndCollectionsCanBeChangedIndependently()
     {
         await using var test = new CaptureTestHost();
-        var (bytes, _) = await test.MakePngAsync();
+        var (bytes, _) = test.MakePng();
         var original = await test.PostAsync<CapturedItem>("image", new { tier = "Stream", url = $"{test.BaseUrl}/image", bytes });
         var path = $"/api/items/{original.Id}";
         var originalCuration = await test.ReadAsync<CuratedItem>(HttpMethod.Get, $"{path}/curation", HttpStatusCode.OK);

@@ -3,8 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.Tokenizers;
 using Pgvector;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using Violet.Infrastructure.Imaging;
 
 namespace Violet.Infrastructure.Enrichment;
 
@@ -18,7 +17,7 @@ public sealed class LocalEnrichmentModels(string? directory, ILogger<LocalEnrich
     internal bool IsReady => models.Value is not null;
 
     /// <summary>Extracts text and a visual embedding without making a network request.</summary>
-    internal Task<(string OcrText, Vector Embedding)> EnrichAsync(Image<Rgba32> image, CancellationToken cancellationToken) =>
+    internal Task<(string OcrText, Vector Embedding)> EnrichAsync(RgbaImage image, CancellationToken cancellationToken) =>
         RunSerializedAsync(loaded =>
             (loaded.Ocr.ExtractText(image, cancellationToken), loaded.Siglip.EncodeImage(image, cancellationToken)), cancellationToken);
 
@@ -31,7 +30,7 @@ public sealed class LocalEnrichmentModels(string? directory, ILogger<LocalEnrich
         TryEncode(siglip => siglip.EncodeText(query, cancellationToken), cancellationToken);
 
     /// <summary>Uses the indexing vision tower without waiting for a busy inference slot.</summary>
-    internal Vector? TryEncodeImage(Image<Rgba32> image, CancellationToken cancellationToken) =>
+    internal Vector? TryEncodeImage(RgbaImage image, CancellationToken cancellationToken) =>
         TryEncode(siglip => siglip.EncodeImage(image, cancellationToken), cancellationToken);
 
     /// <summary>Shares the ready SigLIP sessions without loading models on the request path.</summary>

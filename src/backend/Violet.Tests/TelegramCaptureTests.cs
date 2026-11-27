@@ -11,8 +11,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 using Violet.Api;
 using Violet.Infrastructure.Ingestion;
 using Violet.Infrastructure.Persistence.Entities;
@@ -40,8 +38,8 @@ public sealed class TelegramCaptureTests
         const string forwarded = "https://publication.test/forwarded";
         const string captioned = "https://publication.test/captioned";
         const string prefix = "📎 Read this: ";
-        var jpeg = await RasterAsync(jpeg: true);
-        var png = await RasterAsync(jpeg: false);
+        var jpeg = CreateRaster(isJpeg: true);
+        var png = CreateRaster(isJpeg: false);
         using var telegram = new TelegramFixture([
             Message(1, new { text = bare }),
             Message(2, new { text = prefix + embedded + " for details", entities = new[] { new { type = "url", offset = prefix.Length, length = embedded.Length } } }),
@@ -114,7 +112,7 @@ public sealed class TelegramCaptureTests
     public async Task MissingSigningKeyOmitsSignedButtonsWithoutBlockingCapture()
     {
         const string page = "https://publication.test/unsigned";
-        var png = await RasterAsync(jpeg: false);
+        var png = CreateRaster(isJpeg: false);
         using var telegram = new TelegramFixture([Message(1, new { text = page }), Message(2, new { document = Document("image", null) })],
             _ => FileReply("documents/image.png"), _ => StreamWithoutLength(png));
         using var origin = new UrlCaptureFixture(_ => new HttpResponseMessage(HttpStatusCode.OK)
@@ -140,7 +138,7 @@ public sealed class TelegramCaptureTests
     public async Task UnauthorizedAndInvalidPayloadsDoNotReachStorageOrLeakBotDetails()
     {
         const string privateDescription = "private-description-marker";
-        var png = await RasterAsync(jpeg: false);
+        var png = CreateRaster(isJpeg: false);
         using var telegram = new TelegramFixture([
             Message(1, new { document = Document("unauthorized", "image/png"), forward_origin = ForwardedFrom(OwnerId) }, OtherId),
             Message(2, new { text = "/unknown https://publication.test/ignored" }),
@@ -333,19 +331,10 @@ public sealed class TelegramCaptureTests
     private static HttpResponseMessage JsonReply(object result) => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { ok = true, result }) };
 
     /// <summary>Creates a small synthetic raster in the format sent by the test.</summary>
-    internal static async Task<byte[]> RasterAsync(bool jpeg)
+    internal static byte[] CreateRaster(bool isJpeg)
     {
-        using var image = new Image<Rgba32>(24, 12, new Rgba32(40, 70, 110));
-        using var stream = new MemoryStream();
-        if (jpeg)
-        {
-            await image.SaveAsJpegAsync(stream, TestCancellation);
-        }
-        else
-        {
-            await image.SaveAsPngAsync(stream, TestCancellation);
-        }
-        return stream.ToArray();
+        var image = TestRasters.Solid(24, 12, 40, 70, 110);
+        return isJpeg ? TestRasters.Jpeg(image) : TestRasters.Png(image);
     }
 
     /// <summary>Serves scripted Bot API batches and records outgoing messages and callback acknowledgements.</summary>

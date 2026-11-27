@@ -1,9 +1,6 @@
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Pgvector;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.Processing;
 using Violet.Infrastructure.BlobStorage;
 using Violet.Infrastructure.Curation;
 using Violet.Infrastructure.Imaging;
@@ -19,6 +16,7 @@ public sealed class DeepEnrichmentPass(VioletDbContext db, ContentAddressedBlobS
 {
     private const int VisionImageEdge = 1024;
     private const int MaxVisionImageBytes = 2 * 1024 * 1024;
+    private const int VisionJpegQuality = 85;
     private const int ChunkBytes = 2000;
     private const int MaxMarkdownChunks = 16;
     private const int MaxCaptionChunks = 6;
@@ -187,21 +185,15 @@ public sealed class DeepEnrichmentPass(VioletDbContext db, ContentAddressedBlobS
         {
             throw new InvalidDataException("Stored image length does not match the asset.");
         }
-        original.Position = 0;
-        Size? targetSize = Math.Max(asset.Width, asset.Height) > VisionImageEdge ? new Size(VisionImageEdge, VisionImageEdge) : null;
-        using var image = await ImageDerivativePipeline.LoadFirstFrameAsync(original, cancellationToken, targetSize);
-        image.Mutate(operation => operation.AutoOrient().BackgroundColor(Color.White));
-        if (Math.Max(image.Width, image.Height) > VisionImageEdge)
-        {
-            image.Mutate(operation => operation.Resize(new ResizeOptions { Size = new Size(VisionImageEdge), Mode = ResizeMode.Max }));
-        }
-        using var jpeg = new MemoryStream();
-        await image.SaveAsync(jpeg, new JpegEncoder { Quality = 85, SkipMetadata = true }, cancellationToken);
+        var bytes = original.ToArray();
+        var image = RasterCodec.Decode(bytes, VisionImageEdge);
+        cancellationToken.ThrowIfCancellationRequested();
+        var jpeg = RasterCodec.EncodeJpegOnWhite(image, VisionJpegQuality);
         if (jpeg.Length > MaxVisionImageBytes)
         {
             throw new InvalidDataException("Vision input exceeded the image size limit.");
         }
-        return jpeg.ToArray();
+        return jpeg;
     }
 
     /// <summary>Splits at UTF-8 byte and rune boundaries, preferring a nearby word or line break.</summary>

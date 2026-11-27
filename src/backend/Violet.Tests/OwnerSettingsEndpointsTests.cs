@@ -107,7 +107,7 @@ public sealed class OwnerSettingsEndpointsTests
         using var owner = new Browser(app);
         using var client = CreateReadClient(app);
         var (session, bearer) = await SignInAndPairAsync(owner);
-        var png = await CreatePngAsync(token);
+        var png = CreatePng();
 
         await AssertStatusAsync(HttpStatusCode.BadRequest, SendAsync(client, HttpMethod.Post, SaveImagePath, session, content: Image(png, "image/jpeg")));
         await AssertStatusAsync(HttpStatusCode.UnsupportedMediaType, SendAsync(client, HttpMethod.Post, SaveImagePath, session,

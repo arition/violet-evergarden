@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -30,7 +31,7 @@ public sealed class TelegramRecallTests
     public async Task SearchRecallsPageAndImageWithSignedResources()
     {
         const string snapshot = "<html><body><p>Quince trees in the orchard.</p></body></html>";
-        var bytes = await RasterAsync(jpeg: false);
+        var bytes = CreateRaster(isJpeg: false);
         await using var model = await DeepEnrichmentTests.MockModel.StartAsync((_, _) =>
             throw new InvalidOperationException("Default recall must not send queries to external providers."), TestCancellation);
         var providerUrl = new UriBuilder(model.BaseUrl) { Host = "127.0.0.1" }.Uri.AbsoluteUri;
@@ -109,15 +110,17 @@ public sealed class TelegramRecallTests
         await Assert.ThrowsAnyAsync<IOException>(() => blobs.VerifyAsync(snapshotDigest, BlobEncoding.ZstandardHtml, TestCancellation));
         using var deletedSnapshot = await client.GetAsync(pageLinks["View Snapshot"], TestCancellation);
         Assert.Equal(HttpStatusCode.NotFound, deletedSnapshot.StatusCode);
-        Assert.Empty(model.Requests);
+        // The background worker may embed the Vault page itself; no request may carry a search query.
+        Assert.DoesNotContain(model.Requests, request => request.Payload.TryGetProperty("input", out var input) &&
+            input.ValueKind == JsonValueKind.Array && input.EnumerateArray().Any(text => text.GetString() is "quince" or "absentword" || text.GetString()!.StartsWith("qqq", StringComparison.Ordinal)));
     }
 
     /// <summary>Searches both photo request shapes and never stores a novel or duplicate query image, even on failure.</summary>
     [Fact]
     public async Task SimilarUsesCaptionAndReplyImagesWithoutPersistingQueries()
     {
-        var png = await RasterAsync(jpeg: false);
-        var jpeg = await RasterAsync(jpeg: true);
+        var png = CreateRaster(isJpeg: false);
+        var jpeg = CreateRaster(isJpeg: true);
         using var telegram = new TelegramFixture(getFile: fileId => fileId switch
         {
             "novel" => FileReply("photos/query.jpg", jpeg.Length),
@@ -170,7 +173,7 @@ public sealed class TelegramRecallTests
     public async Task CallbacksFindSimilarTagAndDeleteWithScopeExpiryAndReplayChecks()
     {
         var clock = new AuthClock();
-        var bytes = await RasterAsync(jpeg: false);
+        var bytes = CreateRaster(isJpeg: false);
         using var telegram = new TelegramFixture();
         var originRequests = 0;
         using var origin = new UrlCaptureFixture(_ =>

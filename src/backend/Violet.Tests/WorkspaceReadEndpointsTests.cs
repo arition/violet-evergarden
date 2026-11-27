@@ -9,9 +9,6 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Webp;
-using SixLabors.ImageSharp.PixelFormats;
 using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Persistence.Entities;
@@ -85,7 +82,7 @@ public sealed class WorkspaceReadEndpointsTests(ITestOutputHelper output)
         using var invalidQuery = await GetAsync(client, SearchPath + "?q=atlas&q=other", session, timeout.Token);
         Assert.Equal(HttpStatusCode.BadRequest, invalidQuery.StatusCode);
 
-        var image = await CaptureImageAsync(client, bearer, "https://recall.test/linocut.png", "Stream", await CreatePngAsync(timeout.Token), timeout.Token);
+        var image = await CaptureImageAsync(client, bearer, "https://recall.test/linocut.png", "Stream", CreatePng(), timeout.Token);
         Assert.Equal($"event: item-captured\ndata: {{\"itemId\":\"{image:D}\"}}", await ReadFrameAsync(stream, timeout.Token));
         var asset = await local.Started.Task.WaitAsync(timeout.Token);
         stopwatch.Restart();
@@ -190,14 +187,8 @@ public sealed class WorkspaceReadEndpointsTests(ITestOutputHelper output)
         using var client = CreateReadClient(app);
         var (session, bearer) = await SignInAndPairAsync(owner);
         var token = TestCancellation;
-        var png = await CreatePngAsync(token);
-        byte[] webp;
-        using (var image = new Image<Rgba32>(4, 4, new Rgba32(20, 90, 140)))
-        using (var encoded = new MemoryStream())
-        {
-            await image.SaveAsWebpAsync(encoded, token);
-            webp = encoded.ToArray();
-        }
+        var png = CreatePng();
+        var webp = TestRasters.Webp(TestRasters.Solid(4, 4, 20, 90, 140));
         var store = blobs.OpenStore();
         async Task<string> StoreAsync(byte[] bytes)
         {
@@ -357,13 +348,7 @@ public sealed class WorkspaceReadEndpointsTests(ITestOutputHelper output)
     }
 
     /// <summary>Creates a raster upload for real image capture.</summary>
-    internal static async Task<byte[]> CreatePngAsync(CancellationToken cancellationToken)
-    {
-        using var image = new Image<Rgba32>(12, 12, new Rgba32(90, 41, 95));
-        using var png = new MemoryStream();
-        await image.SaveAsPngAsync(png, cancellationToken);
-        return png.ToArray();
-    }
+    internal static byte[] CreatePng() => TestRasters.Png(TestRasters.Solid(12, 12, 90, 41, 95));
 
     /// <summary>Uploads an image using only the scoped capture bearer.</summary>
     internal static async Task<Guid> CaptureImageAsync(HttpClient client, string bearer, string url, string tier, byte[] bytes,

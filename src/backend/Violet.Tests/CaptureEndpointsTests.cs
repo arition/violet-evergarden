@@ -2,8 +2,6 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Webp;
 using Violet.Infrastructure.BlobStorage;
 using Violet.Infrastructure.Persistence.Entities;
 using Xunit;
@@ -23,7 +21,7 @@ public sealed class CaptureEndpointsTests
     public async Task PreflightReusesImageBytesAndLinksBothPageArrivalOrders()
     {
         await using var test = new CaptureTestHost();
-        var (bytes, hash) = await test.MakePngAsync();
+        var (bytes, hash) = test.MakePng();
         var pageUrl = $"{test.BaseUrl}/article";
         var otherPage = $"{test.BaseUrl}/later-page";
         var imageUrl = $"{test.BaseUrl}/image.png";
@@ -94,8 +92,7 @@ public sealed class CaptureEndpointsTests
         Assert.NotNull(asset.Phash64);
         Assert.Equal(2, test.Files().Length);
         Assert.Equal(bytes, await test.ReadBlobAsync(hash));
-        using var thumbnail = Image.Load(await test.ReadBlobAsync(Assert.IsType<string>(asset.ThumbnailBlob)));
-        Assert.Equal(WebpFormat.Instance, thumbnail.Metadata.DecodedImageFormat);
+        Assert.Equal("image/webp", TestRasters.Identify(await test.ReadBlobAsync(Assert.IsType<string>(asset.ThumbnailBlob))).MimeType);
         var item = await test.ItemAsync(first.Id);
         Assert.Equal((pageUrl, referrer, "example.test", "Observed image"), (item.SourcePageUrl, item.ReferrerUrl, item.Domain, item.Title));
         Assert.Equal(asset.Id, item.PrimaryAssetId);
@@ -136,7 +133,7 @@ public sealed class CaptureEndpointsTests
 
         await test.ExpectAsync("webpage", new { tier = "Vault", url }, HttpStatusCode.BadRequest);
         await test.ExpectAsync("webpage", new { tier = "Vault", url, htmlSnapshot = "not HTML" }, HttpStatusCode.BadRequest);
-        var (screenshot, _) = await test.MakePngAsync();
+        var (screenshot, _) = test.MakePng();
         await test.ExpectAsync("webpage", new { tier = "Vault", url, htmlSnapshot = html, visualSnapshot = screenshot }, HttpStatusCode.Conflict);
         Assert.Equal(StorageTier.Stream, (await test.ItemAsync(stream.Id)).Tier);
         Assert.Empty(test.Files());
@@ -177,8 +174,8 @@ public sealed class CaptureEndpointsTests
         const string firstHtml = "<!doctype html><html><body>Original</body></html>";
         const string updatedHtml = "<!doctype html><html><body>Updated</body></html>";
         var url = $"{test.BaseUrl}/snapshots";
-        var (firstVisual, firstHash) = await test.MakePngAsync();
-        var (secondVisual, secondHash) = await test.MakePngAsync();
+        var (firstVisual, firstHash) = test.MakePng();
+        var (secondVisual, secondHash) = test.MakePng();
         await test.ExpectAsync("webpage", new { tier = "Vault", url, htmlSnapshot = firstHtml }, HttpStatusCode.Conflict);
         await test.ExpectAsync("webpage", new
         {
@@ -289,7 +286,7 @@ public sealed class CaptureEndpointsTests
     public async Task RejectsUnvalidatedUploadsAndRechecksStoredBlobsAtCapture()
     {
         await using var test = new CaptureTestHost();
-        var (bytes, hash) = await test.MakePngAsync();
+        var (bytes, hash) = test.MakePng();
         var url = $"{test.BaseUrl}/invalid";
         var invalid = "not an image"u8.ToArray();
         var invalidHash = ComputeSha256(invalid);
@@ -317,7 +314,7 @@ public sealed class CaptureEndpointsTests
     public async Task ConcurrentCapturesConvergeOnSharedAssetAndItem()
     {
         await using var test = new CaptureTestHost();
-        var (bytes, hash) = await test.MakePngAsync();
+        var (bytes, hash) = test.MakePng();
         var url = $"{test.BaseUrl}/race";
         var page = new { tier = "Stream", url, images = new[] { new { bytes, role = "Primary" } } };
         var results = await Task.WhenAll(test.PostAsync<CaptureResponse>("webpage", page), test.PostAsync<CaptureResponse>("webpage", page),

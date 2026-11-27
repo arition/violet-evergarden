@@ -1,8 +1,6 @@
 using System.Text;
 using Microsoft.ML.OnnxRuntime;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using Violet.Infrastructure.Imaging;
 
 namespace Violet.Infrastructure.Enrichment;
 
@@ -24,12 +22,12 @@ internal sealed class RapidOcr(OnnxCpuModel detector, OnnxCpuModel recognizer)
     private readonly string[] alphabet = ["", .. recognizer.Metadata["character"].Split('\n'), " "];
 
     /// <summary>Runs DB text detection, then reads the largest text regions in approximate reading order.</summary>
-    internal string ExtractText(Image<Rgba32> image, CancellationToken cancellationToken)
+    internal string ExtractText(RgbaImage image, CancellationToken cancellationToken)
     {
         // The detector downsamples by 32. Round up so that small inputs still reach every layer.
         var width = RoundUp(image.Width, 32);
         var height = RoundUp(image.Height, 32);
-        using var resized = image.Clone(operation => operation.Resize(width, height, KnownResamplers.Triangle));
+        var resized = image.Resize(width, height, ResamplingKernel.Triangle);
         var regions = detector.Run(LocalImageTensor.Create(resized, width, useBgr: true), [1, 3, height, width],
             output => FindTextRegions(output, width, height, cancellationToken), cancellationToken);
         var lines = new List<string>(regions.Length);
@@ -46,7 +44,7 @@ internal sealed class RapidOcr(OnnxCpuModel detector, OnnxCpuModel recognizer)
     }
 
     /// <summary>Finds connected regions on the DB probability map and expands them to include the full glyphs.</summary>
-    private static Rectangle[] FindTextRegions(OrtValue output, int width, int height, CancellationToken cancellationToken)
+    private static PixelRegion[] FindTextRegions(OrtValue output, int width, int height, CancellationToken cancellationToken)
     {
         var probabilities = output.GetTensorDataAsSpan<float>();
         if (probabilities.Length != width * height)
@@ -60,7 +58,7 @@ internal sealed class RapidOcr(OnnxCpuModel detector, OnnxCpuModel recognizer)
             remaining[index] = probabilities[index] >= PixelThreshold;
         }
         var queue = new int[remaining.Length];
-        var regions = new PriorityQueue<Rectangle, int>();
+        var regions = new PriorityQueue<PixelRegion, int>();
         for (var y = 0; y < height; y++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -110,7 +108,7 @@ internal sealed class RapidOcr(OnnxCpuModel detector, OnnxCpuModel recognizer)
                     continue;
                 }
                 var padding = (int)Math.Ceiling(BoxUnclipFactor * boxWidth * boxHeight / (boxWidth + boxHeight));
-                var box = Rectangle.FromLTRB(Math.Max(0, left - padding), Math.Max(0, top - padding),
+                var box = new PixelRegion(Math.Max(0, left - padding), Math.Max(0, top - padding),
                     Math.Min(width, right + padding + 1), Math.Min(height, bottom + padding + 1));
                 regions.Enqueue(box, count);
                 if (regions.Count > MaxRegions)
@@ -124,21 +122,18 @@ internal sealed class RapidOcr(OnnxCpuModel detector, OnnxCpuModel recognizer)
     }
 
     /// <summary>Resizes one region and zero-pads the normalized tensor to the recognizer's input width.</summary>
-    private string Recognize(Image<Rgba32> image, Rectangle region, CancellationToken cancellationToken)
+    private string Recognize(RgbaImage image, PixelRegion region, CancellationToken cancellationToken)
     {
         var shouldRotate = region.Height > region.Width * VerticalAspectRatio;
         var aspectRatio = shouldRotate ? (double)region.Height / region.Width : (double)region.Width / region.Height;
         var width = Math.Clamp((int)Math.Ceiling(LineHeight * aspectRatio), 1, MaxLineWidth);
         var tensorWidth = Math.Max(MinLineWidth, RoundUp(width, 8));
-        using var crop = image.Clone(operation =>
+        var crop = image.Crop(region);
+        if (shouldRotate)
         {
-            operation.Crop(region);
-            if (shouldRotate)
-            {
-                operation.Rotate(RotateMode.Rotate270);
-            }
-            operation.Resize(width, LineHeight, KnownResamplers.Triangle);
-        });
+            crop = crop.RotateCounterclockwise();
+        }
+        crop = crop.Resize(width, LineHeight, ResamplingKernel.Triangle);
         return recognizer.Run(LocalImageTensor.Create(crop, tensorWidth, useBgr: true), [1, 3, LineHeight, tensorWidth],
             DecodeLine, cancellationToken);
     }
