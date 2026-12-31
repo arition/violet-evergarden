@@ -4,9 +4,11 @@ Violet Evergarden is a self-hosted web and image archive for a single owner. See
 
 ## Packages
 
-Push a Git tag such as `v1.2.3` or run [Package](.github/workflows/package.yml) from the Actions tab. Download the Chrome, Edge, and Firefox ZIPs from the run’s **Artifacts** section.
+Push the release commit to `main` first, then push a Git tag such as `v1.2.3`. Download the Chrome, Edge, and Firefox ZIPs from the [Package](.github/workflows/package.yml) run’s **Artifacts** section.
 
-Each run publishes Linux x86-64 images to GitHub Container Registry with the tag `sha-<full commit SHA>`. A `v*` tag push also tags both images with the Git tag. For example, to use the images from `v1.2.3`, set these values in `deploy/.env` and skip the local build:
+To rebuild an existing tag without moving it, run `gh workflow run package.yml --ref main -f tag=v1.2.3`. This uses the workflow from `main` and builds the code at `v1.2.3`. In the Actions tab, choose **Run workflow** on `main` and enter the tag. Leave the tag blank to build the selected branch instead.
+
+Each run publishes Linux x86-64 images to GitHub Container Registry with the tag `sha-<full commit SHA>`. Builds of `v*` tags also publish both images with the Git tag. For example, to use the images from `v1.2.3`, set these values in `deploy/.env` and skip the local build:
 
 ```dotenv
 VIOLET_APP_IMAGE=ghcr.io/arition/violet-evergarden/app:v1.2.3
