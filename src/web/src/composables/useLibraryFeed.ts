@@ -1,6 +1,6 @@
 import { onScopeDispose, shallowRef, watch } from 'vue'
 import type { Ref } from 'vue'
-import { fetchLibraryPage, mergeFirstPage } from '@/lib/libraryApi'
+import { compareLibraryOrder, fetchLibraryPage, refreshLibraryPages } from '@/lib/libraryApi'
 import type { LibraryItem, LibraryPage } from '@/lib/libraryApi'
 import type { LibraryFilters } from '@/lib/libraryView'
 import { isAbortError } from '@/lib/ownerApi'
@@ -29,19 +29,17 @@ export function useLibraryFeed(filters: Ref<LibraryFilters>, onUnauthorized: () 
   /** IDs a refresh added since the last filter change, so the view can animate only those. */
   const arrivedIds = shallowRef<ReadonlySet<string>>(new Set())
 
-  let generation = 0
   let controller = new AbortController()
   let queue: Promise<void> = Promise.resolve()
   let isRefreshWaiting = false
 
   /** Queues `task` behind the current filter's requests. It is skipped if the filter changes first. */
   function enqueue(task: (signal: AbortSignal) => Promise<void>): Promise<void> {
-    const taskGeneration = generation
     const signal = controller.signal
     queue = queue
-      .then(() => (taskGeneration === generation ? task(signal) : undefined))
+      .then(() => (signal.aborted ? undefined : task(signal)))
       .catch((caught: unknown) => {
-        if (taskGeneration !== generation || isAbortError(caught)) return
+        if (signal.aborted || isAbortError(caught)) return
         error.value = 'unreachable'
         if (items.value.length === 0) status.value = 'error'
       })
@@ -50,14 +48,19 @@ export function useLibraryFeed(filters: Ref<LibraryFilters>, onUnauthorized: () 
 
   /** Requests a page and returns it, or records why it could not be shown. */
   async function requestPage(cursor: string | null, signal: AbortSignal) {
-    const taskGeneration = generation
+    if (signal.aborted) return null
     const response: OwnerApiResponse<LibraryPage> = await fetchLibraryPage(
       filters.value,
       cursor,
       signal,
     )
-    if (taskGeneration !== generation) return null
-    if (response.status === 200 && response.body !== null && Array.isArray(response.body.items)) {
+    if (signal.aborted) return null
+    if (
+      response.status === 200 &&
+      response.body !== null &&
+      Array.isArray(response.body.items) &&
+      (response.body.nextCursor === null || response.body.nextCursor !== cursor)
+    ) {
       error.value = null
       return response.body
     }
@@ -72,7 +75,6 @@ export function useLibraryFeed(filters: Ref<LibraryFilters>, onUnauthorized: () 
 
   /** Starts over for the current filter. Also used to retry after a failed first page. */
   function reload() {
-    generation += 1
     controller.abort()
     controller = new AbortController()
     queue = Promise.resolve()
@@ -85,6 +87,7 @@ export function useLibraryFeed(filters: Ref<LibraryFilters>, onUnauthorized: () 
     isLoadingMore.value = false
     return enqueue(async (signal) => {
       const page = await requestPage(null, signal)
+      if (signal.aborted) return
       if (page === null) {
         status.value = 'error'
         return
@@ -103,18 +106,20 @@ export function useLibraryFeed(filters: Ref<LibraryFilters>, onUnauthorized: () 
     isLoadingMore.value = true
     return enqueue(async (signal) => {
       try {
+        // A refresh ahead of this request may already have reached the end.
+        if (nextCursor.value === null) return
         const page = await requestPage(nextCursor.value, signal)
-        if (page === null) return
+        if (page === null || signal.aborted) return
         const shownIds = new Set(items.value.map((item) => item.id))
         items.value = [...items.value, ...page.items.filter((item) => !shownIds.has(item.id))]
         nextCursor.value = page.nextCursor
       } finally {
-        isLoadingMore.value = false
+        if (!signal.aborted) isLoadingMore.value = false
       }
     })
   }
 
-  /** Re-reads the first page after a live update and merges it with the pages already shown. */
+  /** Rechecks the loaded range after a live update or reconnect. */
   function refresh() {
     if (status.value === 'error') {
       return reload()
@@ -127,16 +132,25 @@ export function useLibraryFeed(filters: Ref<LibraryFilters>, onUnauthorized: () 
     return enqueue(async (signal) => {
       isRefreshWaiting = false
       if (status.value !== 'ready') return
-      const page = await requestPage(null, signal)
-      if (page === null) return
+      const refreshed = await refreshLibraryPages(
+        { items: items.value, nextCursor: nextCursor.value },
+        (cursor) => requestPage(cursor, signal),
+      )
+      if (refreshed === null || signal.aborted) return
       const shownIds = new Set(items.value.map((item) => item.id))
-      const merged = mergeFirstPage({ items: items.value, nextCursor: nextCursor.value }, page)
-      const added = merged.items.filter((item) => !shownIds.has(item.id)).map((item) => item.id)
+      // If the last item left the filter, its replacements from the next page aren't arrivals.
+      const boundary = nextCursor.value === null ? undefined : items.value.at(-1)
+      const added = refreshed.items
+        .filter(
+          (item) =>
+            !shownIds.has(item.id) && (!boundary || compareLibraryOrder(item, boundary) < 0),
+        )
+        .map((item) => item.id)
       if (added.length > 0) {
         arrivedIds.value = new Set([...arrivedIds.value, ...added])
       }
-      items.value = merged.items
-      nextCursor.value = merged.nextCursor
+      items.value = refreshed.items
+      nextCursor.value = refreshed.nextCursor
     })
   }
 
@@ -148,10 +162,7 @@ export function useLibraryFeed(filters: Ref<LibraryFilters>, onUnauthorized: () 
     () => void reload(),
     { immediate: true },
   )
-  onScopeDispose(() => {
-    generation += 1
-    controller.abort()
-  })
+  onScopeDispose(() => controller.abort())
 
   return { items, nextCursor, status, error, isLoadingMore, arrivedIds, reload, loadMore, refresh }
 }

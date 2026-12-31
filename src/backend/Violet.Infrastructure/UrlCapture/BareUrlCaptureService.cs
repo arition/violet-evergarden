@@ -52,7 +52,7 @@ public sealed class BareUrlCaptureService
         (this.db, this.captures, this.media, this.fetcher, this.renderer) = (db, captures, media, fetcher, renderer);
 
     /// <summary>Attempts rendering first, falling back to HTTP extraction when no missing screenshot is required.</summary>
-    public async Task<CaptureResult> SaveAsync(string? rawUrl, CancellationToken cancellationToken)
+    public async Task<CaptureResult> SaveAsync(string? rawUrl, CancellationToken cancellationToken, Guid? captureId = null)
     {
         var url = PublicHttpFetcher.RequirePublicUrl(rawUrl);
         if (!await CaptureSlots.WaitAsync(0, cancellationToken))
@@ -77,7 +77,7 @@ public sealed class BareUrlCaptureService
             var page = rendered?.Document ?? await fetcher.GetAsync(url, PublicHttpFetcher.MaxDocumentBytes, captureToken);
             var archive = await PageArchive.CreateAsync(page, fetcher, captureToken);
             return await captures.SaveServerWebpageAsync(new WebpageCaptureRequest(nameof(StorageTier.Vault), url.AbsoluteUri,
-                null, null, archive.Title, archive.ReadableText, null, archive.Html, rendered?.VisualSnapshot), captureToken);
+                null, null, archive.Title, archive.ReadableText, null, archive.Html, rendered?.VisualSnapshot, CaptureId: captureId), captureToken);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

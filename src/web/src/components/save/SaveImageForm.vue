@@ -83,13 +83,15 @@ async function save() {
     return
   }
   if (isSaving.value) return
+  savedItemId.value = null
   errorMessage.value = ''
   isSaving.value = true
   try {
     const response = await saveImageToVault(chosen)
     if (response.status === 200 && response.body !== null) {
       savedItemId.value = response.body.id
-      image.value = null
+      // Keep a replacement chosen, pasted or dropped during the upload.
+      if (image.value === chosen) image.value = null
       return
     }
     if (response.status === 401) {

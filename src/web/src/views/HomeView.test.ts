@@ -236,6 +236,7 @@ describe('HomeView', () => {
     const { requests } = stubLibrary((request) => {
       const { cursor } = queryOf(request)
       if (cursor === 'after-older') return pageReply(oldest)
+      if (cursor === 'after-arrival') return pageReply([older[1]!, ...oldest])
       if (stage === 'initial') return pageReply(older, 'after-older')
       // The refreshed first page holds the arrival and one older item, so its cursor stops earlier.
       const latestArrival =
@@ -256,8 +257,8 @@ describe('HomeView', () => {
     await vi.waitFor(() => expect(cardHeadings(wrapper)[0]).toBe('Just captured'))
     await flushPromises()
     expect(cardHeadings(wrapper)).toEqual(['Just captured', 'Older A', 'Older B', 'Oldest'])
-    // Both notices share one refresh.
-    expect(itemRequests(requests)).toHaveLength(3)
+    // Both notices share one refresh, so only two reads start at the newest item.
+    expect(itemRequests(requests).filter((request) => !queryOf(request).cursor)).toHaveLength(2)
     expect(wrapper.get('main [role="status"]').text()).toBe('1 item just arrived')
     expect(wrapper.text()).toContain('No preview yet')
     expect(wrapper.text()).toContain('You’ve reached the oldest item.')
@@ -333,10 +334,22 @@ describe('HomeView', () => {
   it('reconnects the live stream when the session is still active', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      stubLibrary(pageReply([]))
-      const { router } = await mountAppAt('/')
+      const newest = libraryItem({ tier: 'Stream', title: 'Newest' })
+      const promoted = libraryItem({ tier: 'Stream', title: 'Promoted while offline' })
+      const oldest = libraryItem({ tier: 'Stream', title: 'Oldest' })
+      let streamItems = [promoted, oldest]
+      stubLibrary((request) =>
+        queryOf(request).cursor === 'after-newest'
+          ? pageReply(streamItems)
+          : pageReply([newest], 'after-newest'),
+      )
+      const { wrapper, router } = await mountAppAt('/?tier=Stream')
       await flushPromises()
       const first = FakeEventSource.latest
+      first.open()
+      await button(wrapper, 'Load More').trigger('click')
+      await flushPromises()
+      expect(cardHeadings(wrapper)).toEqual(['Newest', 'Promoted while offline', 'Oldest'])
 
       first.fail(false)
       first.fail(false)
@@ -348,6 +361,12 @@ describe('HomeView', () => {
       expect(FakeEventSource.instances).toHaveLength(2)
       expect(FakeEventSource.latest.url).toBe('/api/events/stream')
       expect(router.currentRoute.value.name).toBe('home')
+
+      streamItems = [oldest]
+      FakeEventSource.latest.open()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await flushPromises()
+      expect(cardHeadings(wrapper)).toEqual(['Newest', 'Oldest'])
     } finally {
       vi.useRealTimers()
     }

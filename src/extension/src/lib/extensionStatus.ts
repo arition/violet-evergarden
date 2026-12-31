@@ -16,7 +16,7 @@ export interface OutboxLimits {
 }
 
 /**
- * Why the server refused a capture for good: `invalid` (400), `conflict` (409),
+ * Why the server refused a capture: `invalid` (400), `conflict` (409),
  * `too-large` (413) or `unsupported` (415).
  */
 export type QuarantineReason = 'invalid' | 'conflict' | 'too-large' | 'unsupported'

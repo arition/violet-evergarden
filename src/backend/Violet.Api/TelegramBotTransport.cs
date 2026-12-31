@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using Telegram.Bot;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.ReplyMarkups;
@@ -11,6 +13,13 @@ internal sealed class TelegramBotTransport(HttpClient http, TelegramBotClient bo
     private const int MaxFileIdChars = 1024;
     private const int MaxFilePathChars = 1024;
     private const int ReadChunkBytes = 64 * 1024;
+
+    /// <summary>Identifies a delivery across restarts. Telegram assigns message IDs within a chat, not globally.</summary>
+    internal Guid CaptureId(Message message)
+    {
+        var key = FormattableString.Invariant($"telegram:{options.BotId}:{message.Chat.Id}:{message.Id}");
+        return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
+    }
 
     /// <summary>Checks that the reply or callback references a message from this bot.</summary>
     internal bool IsBotMessage(Message message) => message is { Id: > 0, SenderChat: null, SenderBusinessBot: null, From: { IsBot: true } from } &&

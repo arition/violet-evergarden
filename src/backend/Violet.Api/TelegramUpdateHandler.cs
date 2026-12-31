@@ -1,5 +1,3 @@
-using System.Data.Common;
-using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Violet.Infrastructure.Search;
 
@@ -7,7 +5,7 @@ namespace Violet.Api;
 
 /// <summary>Routes authorized messages to recall, tag replies, or ordinary Vault capture.</summary>
 internal sealed class TelegramUpdateHandler(TelegramCaptureHandler capture, TelegramItemReplies replies, TelegramItemActions actions,
-    HybridSearch hybrid, ImageSearch images) : ITelegramUpdateHandler
+    HybridSearch hybrid, ImageSearch images, TelegramUpdateAttempt attempt) : ITelegramUpdateHandler
 {
     private static readonly TimeSpan RecallTimeout = TimeSpan.FromSeconds(20);
     private const string SimilarUsage = "Send a photo with the caption /similar, or reply /similar to an image.";
@@ -34,30 +32,23 @@ internal sealed class TelegramUpdateHandler(TelegramCaptureHandler capture, Tele
         var arguments = text[commandEnd..].Trim();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(RecallTimeout);
-        try
+        attempt.Notice = "Could not complete the search.";
+        if (command.SequenceEqual("/search"))
         {
-            if (command.SequenceEqual("/search"))
+            if (!WorkspaceReadEndpoints.IsValidSearchQuery(arguments))
             {
-                if (!WorkspaceReadEndpoints.IsValidSearchQuery(arguments))
-                {
-                    await transport.ReplyAsync(message,
-                        FormattableString.Invariant($"Use /search followed by a query of up to {WorkspaceReadEndpoints.MaxQueryChars} characters."),
-                        null, deadline.Token);
-                    return;
-                }
-                var hits = await hybrid.FindAsync(arguments.ToString(), deadline.Token);
-                await replies.SendResultsAsync(message, message.From!.Id, hits.Select(hit => new TelegramItemHit(hit.Id, hit.Kind, hit.Tier,
-                    hit.Title, hit.CanonicalUrl, hit.SourcePageUrl, hit.Preview?.AssetId)), "No matching items.", transport, deadline.Token);
+                await transport.ReplyAsync(message,
+                    FormattableString.Invariant($"Use /search followed by a query of up to {WorkspaceReadEndpoints.MaxQueryChars} characters."),
+                    null, deadline.Token);
+                return;
             }
-            else if (command.SequenceEqual("/similar"))
-            {
-                await FindUploadedAsync(message, arguments.IsEmpty, transport, deadline.Token);
-            }
+            var hits = await hybrid.FindAsync(arguments.ToString(), deadline.Token);
+            await replies.SendResultsAsync(message, message.From!.Id, hits.Select(hit => new TelegramItemHit(hit.Id, hit.Kind, hit.Tier,
+                hit.Title, hit.CanonicalUrl, hit.SourcePageUrl, hit.Preview?.AssetId)), "No matching items.", transport, deadline.Token);
         }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is
-            (ApiRequestException or RequestException or HttpRequestException or InvalidDataException or IOException or DbException or OperationCanceledException))
+        else if (command.SequenceEqual("/similar"))
         {
-            await transport.ReplyAsync(message, "Could not complete the search.", null, cancellationToken);
+            await FindUploadedAsync(message, arguments.IsEmpty, transport, deadline.Token);
         }
     }
 

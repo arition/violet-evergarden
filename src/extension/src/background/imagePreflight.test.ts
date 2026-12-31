@@ -55,7 +55,7 @@ describe('preflight before image upload', () => {
     await service.deliverNow()
 
     expect(imageUploads()).toEqual([{ sha256: storedHash, hasBytes: false }])
-    expect(harness.server.acceptedCaptures).toEqual([
+    expect(harness.server.acceptedCaptures).toMatchObject([
       { ...viewportImage(storedHash).request, bytes: null },
     ])
     const preflight = harness.server.requests.find(
@@ -70,7 +70,7 @@ describe('preflight before image upload', () => {
     await service.deliverNow()
 
     expect(imageUploads()).toEqual([{ sha256: newHash, hasBytes: true }])
-    expect(harness.server.acceptedCaptures).toEqual([viewportImage(newHash).request])
+    expect(harness.server.acceptedCaptures).toMatchObject([viewportImage(newHash).request])
   })
 
   it.each([
@@ -97,7 +97,9 @@ describe('preflight before image upload', () => {
       { sha256: storedHash, hasBytes: false },
       { sha256: storedHash, hasBytes: true },
     ])
-    expect(harness.server.acceptedCaptures).toEqual([viewportImage(storedHash).request])
+    expect(harness.server.acceptedCaptures).toMatchObject([viewportImage(storedHash).request])
+    const [reference, full] = harness.captureRequests()
+    expect(reference?.body).toEqual({ ...(full?.body as object), bytes: null })
     const status = await service.status()
     expect(status.outbox).toMatchObject({ entryCount: 0, quarantined: [] })
   })
@@ -116,7 +118,7 @@ describe('preflight before image upload', () => {
     harness.server.preflightMode = 'online'
     await service.deliverNow()
 
-    expect(harness.server.acceptedCaptures).toEqual([
+    expect(harness.server.acceptedCaptures).toMatchObject([
       webpageCapture(1).request,
       { ...viewportImage(storedHash, 2).request, bytes: null },
       viewportImage(newHash, 3).request,

@@ -113,6 +113,41 @@ describe('ItemView', () => {
     expect(wrapper.find('[role="tablist"]').exists()).toBe(false)
   })
 
+  it('favorites a capture and keeps newer notes when a save finishes', async () => {
+    const pending = deferredReply()
+    const detail = archivedPage({ notes: 'Low tide' })
+    const { requests } = stubItem({
+      [`GET ${itemPath}`]: { status: 200, json: detail },
+      [`PUT ${itemPath}/favorite`]: () => {
+        detail.isFavorite = true
+        return { status: 204 }
+      },
+      [`PUT ${itemPath}/notes`]: () => pending.reply,
+    })
+    const { wrapper } = await mountAppAt(`/items/${page.id}`)
+    await flushPromises()
+    const favorite = buttonNamed(wrapper, 'Favorite')
+    await favorite.trigger('click')
+    await flushPromises()
+    expect(favorite.attributes('aria-pressed')).toBe('true')
+    expect(requestsTo(requests, 'PUT', `${itemPath}/favorite`)[0]?.body).toEqual({
+      isFavorite: true,
+    })
+
+    const notes = wrapper.get<HTMLTextAreaElement>('textarea[name="notes"]')
+    expect(notes.element.value).toBe('Low tide')
+    await notes.setValue('High tide')
+    await buttonNamed(wrapper, 'Save Notes').trigger('click')
+    await notes.setValue('High tide at noon')
+    detail.notes = 'High tide'
+    pending.release({ status: 204 })
+    await flushPromises()
+    expect(requestsTo(requests, 'PUT', `${itemPath}/notes`)[0]?.body).toEqual({
+      notes: 'High tide',
+    })
+    expect(notes.element.value).toBe('High tide at noon')
+  })
+
   it('links back to the library view the owner came from', async () => {
     stubItem({
       'GET /api/library/facets': facetsReply(),
@@ -538,11 +573,12 @@ describe('ItemView', () => {
       expect(document.activeElement?.textContent?.trim()).toBe('Collections')
     })
 
-    it('adds the item to several collections and takes it out of another in one change', async () => {
+    it('changes only chosen memberships, keeping collections missing from the picker', async () => {
+      const omitted = { id: '22222222-2222-4222-8222-222222222222', name: 'Zines' }
       const { requests } = stubItem({
         [`GET ${itemPath}`]: [
-          { status: 200, json: { ...page, collections: [trips] } },
-          { status: 200, json: { ...page, collections: [boards, shelf] } },
+          { status: 200, json: { ...page, collections: [trips, omitted] } },
+          { status: 200, json: { ...page, collections: [boards, shelf, omitted] } },
         ],
         'GET /api/library/collections': {
           status: 200,
@@ -583,7 +619,7 @@ describe('ItemView', () => {
         listNamed(wrapper, 'Collections')
           .findAll('li')
           .map((chip) => chip.text()),
-      ).toEqual(['Boards', 'Shelf'])
+      ).toEqual(['Boards', 'Shelf', 'Zines'])
       expect(wrapper.findAll('[role="status"]').map((status) => status.text())).toContain(
         'Item added to 2 collections and removed from 1 collection.',
       )

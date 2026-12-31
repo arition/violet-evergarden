@@ -6,9 +6,10 @@ import { checkServerIdentity, type PeerCertificate } from 'node:tls'
 import ipaddr from 'ipaddr.js'
 
 export const maxDocumentBytes = 1024 * 1024
+/** Includes the document, subresources and every redirect in a single capture. */
+export const maxRequests = 64
 const maxAssetBytes = 2 * 1024 * 1024
 const maxTotalBytes = 12 * 1024 * 1024
-const maxRequests = 64
 const maxRedirects = 4
 
 /** A top-level navigation blocked by URL or address policy, not a temporary renderer error. */

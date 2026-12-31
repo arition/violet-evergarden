@@ -8,7 +8,8 @@ import type { BackgroundService } from '@/background/backgroundService'
 import { encodeBase64 } from '@/lib/base64'
 import type { ImageCaptureRequest, WebpageCaptureRequest } from '@/lib/captureContract'
 import type { PassiveContentRequest } from '@/lib/passiveObservation'
-import { BackgroundHarness } from '@/test/backgroundHarness'
+import { BackgroundHarness, otherServerOrigin } from '@/test/backgroundHarness'
+import { fixtureManualToken } from '@/test/fakeVioletServer'
 import { PassivePageHarness, settleBackground } from '@/test/passivePageHarness'
 
 const articleUrl = 'https://news.example.com/articles/1?topic=cats&access_token=abc#comments'
@@ -354,7 +355,7 @@ describe('observer message binding', () => {
 
   const hello: PassiveContentRequest = { type: 'passive/hello', url: articleUrl }
 
-  it('refuses requests from frames, other extensions, other URLs and other documents', async () => {
+  it('refuses requests from other frames, extensions, URLs, documents and pairings', async () => {
     const tabs = service.passiveTabs
     expect(await tabs.handleRequest(hello, observerSender({ frameId: 3 }))).toEqual({
       capture: 'none',
@@ -394,8 +395,18 @@ describe('observer message binding', () => {
     expect(
       await tabs.handleRequest({ ...capture, sessionId: 'session-unknown' }, observerSender()),
     ).toMatchObject({ capture: 'none', queued: false })
+
+    const paired = await service.handleRequest({
+      type: 'token/save',
+      serverUrl: otherServerOrigin,
+      deviceName: 'Laptop',
+      token: fixtureManualToken,
+    })
+    expect(paired.status.connection?.serverOrigin).toBe(otherServerOrigin)
+    expect((await tabs.handleRequest(capture, observerSender())).queued).toBe(false)
     await settleBackground()
     expect(harness.captureRequests()).toEqual([])
+    expect(harness.captureRequests(harness.otherServer)).toEqual([])
   })
 
   it('refuses captures from an observer the background replaced', async () => {
@@ -441,6 +452,8 @@ describe('viewport image sweeping', () => {
 
     expect(imageCaptures()).toEqual([
       {
+        captureId: expect.any(String),
+        capturedAt: new Date(harness.now).toISOString(),
         tier: 'Stream',
         sha256: await computeSha256(pngBytes),
         bytes: encodeBase64(pngBytes),

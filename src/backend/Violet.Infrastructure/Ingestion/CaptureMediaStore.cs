@@ -66,7 +66,7 @@ public sealed class CaptureMediaStore(VioletDbContext db, BlobReferenceStore ref
 
     /// <summary>Prepares all digests, locks them as one batch, and resolves the saved asset IDs.</summary>
     internal async Task<Dictionary<string, Guid>> AttachAsync(IEnumerable<CaptureImage> images,
-        SnapshotUpload? html, SnapshotUpload? visual, CancellationToken cancellationToken)
+        SnapshotUpload? html, SnapshotUpload? visual, CancellationToken cancellationToken, Guid? previousPrimary = null)
     {
         var uploadsBySha256 = images.GroupBy(image => image.Sha256)
             .ToDictionary(group => group.Key, group => group.Select(image => image.Bytes).FirstOrDefault(bytes => bytes is not null));
@@ -91,6 +91,17 @@ public sealed class CaptureMediaStore(VioletDbContext db, BlobReferenceStore ref
         if (visual is not null)
         {
             lockedDigests.Add(visual.Sha256);
+        }
+        // Lock the outgoing image in the same ordered batch as its replacement, even for swaps between pages.
+        if (previousPrimary is { } assetId)
+        {
+            var previous = await db.Assets.Where(asset => asset.Id == assetId)
+                .Select(asset => new { asset.Sha256, asset.ThumbnailBlob }).SingleAsync(cancellationToken);
+            lockedDigests.Add(previous.Sha256);
+            if (previous.ThumbnailBlob is { } preview)
+            {
+                lockedDigests.Add(preview);
+            }
         }
         await references.LockReferencesAsync(lockedDigests, cancellationToken);
 

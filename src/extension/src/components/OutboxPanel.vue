@@ -31,6 +31,9 @@ const isFull = computed(
     outbox.value.entryCount >= outbox.value.limits.maxEntries ||
     outbox.value.usedBytes >= outbox.value.limits.maxTotalBytes,
 )
+const hasConflicts = computed(() =>
+  outbox.value.quarantined.some((group) => group.reason === 'conflict'),
+)
 const refusedCount = computed(() =>
   outbox.value.quarantined.reduce((total, group) => total + group.count, 0),
 )
@@ -100,9 +103,21 @@ async function allowAccess() {
         </li>
       </ul>
       <p class="text-sm text-pretty text-neutral-600 dark:text-neutral-400">
-        These captures are kept out of sending. Discard them to free space.
+        These captures won’t retry automatically. Discard them to free space.
+      </p>
+      <p v-if="hasConflicts" class="text-sm text-pretty">
+        In Violet’s capture settings, turn on “Save a full-page screenshot with Vault pages” if you
+        saved a screenshot, or turn it off if you didn’t. Then retry. The extension keeps the
+        original captures unchanged.
       </p>
       <div class="flex flex-wrap gap-2">
+        <ActionButton
+          v-if="connection && hasConflicts"
+          :disabled="isBusy"
+          @click="act({ type: 'outbox/retry-conflicts', serverOrigin: connection.serverOrigin })"
+        >
+          Retry conflicts
+        </ActionButton>
         <ConfirmButton
           :title="`Discard ${formatCaptureCount(refusedCount)}?`"
           description="The server refused these captures. Discarding deletes them from this browser for good."

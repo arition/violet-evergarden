@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser'
 import type { ConnectionIssueView, ConnectionView } from '@/lib/extensionStatus'
 import { isDeviceToken } from '@/lib/pairingInput'
+import type { OutboxBinding } from './captureOutbox'
 
 /**
  * The paired server and the Device Token the background uses for capture requests.
@@ -28,6 +29,7 @@ export interface DeviceConnection {
 
 const connectionKey = 'violet:deviceConnection'
 const issueKey = 'violet:connectionIssue'
+const visualSettingKey = 'violet:visualSnapshots'
 
 /**
  * Restricts `browser.storage.local` to trusted extension contexts where supported (Chrome/Edge
@@ -52,10 +54,60 @@ export async function loadConnection(): Promise<DeviceConnection | null> {
   return isDeviceConnection(stored) ? stored : null
 }
 
-/** Stores a new connection and clears any earlier connection problem. */
-export async function saveConnection(connection: DeviceConnection) {
-  await browser.storage.local.set({ [connectionKey]: connection })
+/** Identifies a pairing without keeping its token in observer sessions or the outbox. */
+export function bindingOf(connection: DeviceConnection): OutboxBinding {
+  return { serverOrigin: connection.serverOrigin, pairingId: connection.pairingId }
+}
+
+/** Stores a new connection and any screenshot policy learned while verifying its token. */
+export async function saveConnection(
+  connection: DeviceConnection,
+  visualSnapshotsEnabled?: boolean,
+) {
+  await browser.storage.local.set({
+    [connectionKey]: connection,
+    [visualSettingKey]:
+      typeof visualSnapshotsEnabled === 'boolean'
+        ? { pairingId: connection.pairingId, enabled: visualSnapshotsEnabled }
+        : null,
+  })
   await browser.storage.local.remove(issueKey)
+}
+
+/** Only use an offline screenshot policy reported for this pairing. */
+export async function cachedVisualSnapshotSetting(
+  connection: DeviceConnection,
+): Promise<boolean | null> {
+  const stored: unknown = (await browser.storage.local.get(visualSettingKey))[visualSettingKey]
+  if (typeof stored === 'object' && stored !== null) {
+    const record = stored as { pairingId?: unknown; enabled?: unknown }
+    if (record.pairingId === connection.pairingId && typeof record.enabled === 'boolean') {
+      return record.enabled
+    }
+  }
+  return null
+}
+
+/** Cache policy changes from page and image preflights, ignoring replies from an old pairing. */
+export async function rememberVisualSnapshotSetting(
+  connection: DeviceConnection,
+  enabled: boolean,
+) {
+  try {
+    if (
+      typeof enabled !== 'boolean' ||
+      (await cachedVisualSnapshotSetting(connection)) === enabled
+    ) {
+      return
+    }
+    if ((await loadConnection())?.pairingId === connection.pairingId) {
+      await browser.storage.local.set({
+        [visualSettingKey]: { pairingId: connection.pairingId, enabled },
+      })
+    }
+  } catch {
+    // A full cache must not block an upload or change the policy for this online save.
+  }
 }
 
 /** Forgets the token, for example when the owner disconnects. */

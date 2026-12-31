@@ -6,6 +6,7 @@ import {
   type PublicLoad,
   type PublicResponse,
   maxDocumentBytes,
+  maxRequests,
   parsePublicUrl,
 } from './public-http.js'
 
@@ -49,6 +50,7 @@ export async function renderPage(
   await new Promise<void>((resolve, reject) =>
     sink.listen(0, '127.0.0.1', resolve).once('error', reject),
   )
+  const closed = new AbortController()
   let browser: Browser | undefined
   let blockedNavigation: DestinationRejected | undefined
   const stopBrowser = () => {
@@ -80,7 +82,7 @@ export async function renderPage(
     await context.routeWebSocket('**/*', (socket) => socket.close())
     const page = await context.newPage()
     let hasDeliveredNavigation = false
-    let activeAssets = 0
+    const serveAsset = createAssetHandler(load, AbortSignal.any([signal, closed.signal]))
     await context.route('**/*', async (route) => {
       let isMainNavigation = false
       try {
@@ -100,16 +102,11 @@ export async function renderPage(
           await fulfill(route, document)
           return
         }
-        if (!resourceTypes.has(request.resourceType()) || activeAssets >= maxAssetConcurrency) {
+        if (!resourceTypes.has(request.resourceType())) {
           await route.abort()
           return
         }
-        activeAssets++
-        try {
-          await fulfill(route, await load(target, false, signal))
-        } finally {
-          activeAssets--
-        }
+        await serveAsset(route, target)
       } catch (error) {
         if (isMainNavigation && error instanceof DestinationRejected) blockedNavigation = error
         // A blocked dependency does not block the snapshot. Never continue the browser's request.
@@ -165,9 +162,43 @@ export async function renderPage(
   } catch (error) {
     throw blockedNavigation ?? error
   } finally {
+    closed.abort()
     signal.removeEventListener('abort', stopBrowser)
     await browser?.close().catch(() => {})
     await new Promise<void>((resolve) => sink.close(() => resolve()))
+  }
+}
+
+/** Queues supported requests for one capture and holds each slot until Chromium gets the response. */
+function createAssetHandler(load: PublicLoad, signal: AbortSignal) {
+  // The document took at least one request. The transport also counts any redirects.
+  let remainingAssets = maxRequests - 1
+  let active = 0
+  const waiting: { resolve: () => void; reject: (reason: unknown) => void }[] = []
+  signal.addEventListener(
+    'abort',
+    () => {
+      for (const waiter of waiting.splice(0)) waiter.reject(signal.reason)
+    },
+    { once: true },
+  )
+
+  return async (route: Route, target: URL): Promise<void> => {
+    signal.throwIfAborted()
+    if (remainingAssets <= 0) return route.abort()
+    remainingAssets--
+    if (active < maxAssetConcurrency) active++
+    else await new Promise<void>((resolve, reject) => waiting.push({ resolve, reject }))
+
+    try {
+      signal.throwIfAborted()
+      await fulfill(route, await load(target, false, signal))
+    } finally {
+      // Hand the slot directly to the oldest waiter so a new request can't take it first.
+      const next = waiting.shift()
+      if (next) next.resolve()
+      else active--
+    }
   }
 }
 

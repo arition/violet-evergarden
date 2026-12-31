@@ -52,15 +52,17 @@ public sealed class CaptureEndpointsTests
         Assert.Equal(new ImagePresence(hash, true), Assert.Single(preflight.Images));
         Assert.Equal(new UrlPresence(pageUrl, true), Assert.Single(preflight.Urls));
 
-        var first = await test.PostAsync<CaptureResponse>("image", new
+        var observation = new
         {
+            captureId = Guid.NewGuid(),
             tier = "Stream",
             sha256 = hash,
             url = imageUrl,
             sourcePageUrl = checkedUrl,
             referrerUrl = referrer,
             title = "Observed image",
-        });
+        };
+        var first = await test.PostAsync<CaptureResponse>("image", observation);
         var second = await test.PostAsync<CaptureResponse>("image", new
         {
             tier = "Stream",
@@ -83,6 +85,8 @@ public sealed class CaptureEndpointsTests
         });
         Assert.NotEqual(first.Id, second.Id);
         Assert.Equal(new CaptureResponse(first.Id, "Vault", null), promoted);
+        // An old retry still gets its original Stream receipt without undoing the promotion.
+        Assert.Equal(first, await test.PostAsync<CaptureResponse>("image", observation));
         var job = await test.Db.EnrichmentJobs.SingleAsync(job => job.ItemId == first.Id, test.Token);
         Assert.Equal((EnrichmentPass.Deep, EnrichmentJobState.Pending), (job.Pass, job.State));
         Assert.False(await test.Db.VaultSnapshotRequests.AnyAsync(request => request.ItemId == first.Id, test.Token));
@@ -185,13 +189,17 @@ public sealed class CaptureEndpointsTests
             visualSnapshot = "not an image"u8.ToArray(),
         }, HttpStatusCode.BadRequest);
         Assert.Empty(test.Files());
-        var first = await test.PostAsync<CaptureResponse>("webpage", new
+        var original = new
         {
+            captureId = Guid.NewGuid(),
+            capturedAt = DateTime.UtcNow.Date.AddDays(-4),
             tier = "Vault",
             url,
+            notes = "First draft",
             htmlSnapshot = firstHtml,
             visualSnapshot = firstVisual,
-        });
+        };
+        var first = await test.PostAsync<CaptureResponse>("webpage", original);
         var second = await test.PostAsync<CaptureResponse>("webpage", new
         {
             tier = "Vault",
@@ -209,6 +217,7 @@ public sealed class CaptureEndpointsTests
         {
             tier = "Vault",
             url,
+            notes = "Final draft",
             htmlSnapshot = updatedHtml,
             visualSnapshot = secondVisual,
         });
@@ -217,10 +226,51 @@ public sealed class CaptureEndpointsTests
         Assert.Equal(firstHtml, Encoding.UTF8.GetString(await test.ReadBlobAsync(Assert.IsType<string>(secondItem.HtmlSnapshotBlob), BlobEncoding.ZstandardHtml)));
         await test.SetSettingAsync("visual_snapshots_enabled", false);
         Assert.Equal(first, await test.PostAsync<CaptureResponse>("webpage", new { tier = "Vault", url }));
+        // The original response was lost. A retry must neither reapply that save nor fail the new screenshot policy.
+        Assert.Equal(first, await test.PostAsync<CaptureResponse>("webpage", original));
         var updatedItem = await test.ItemAsync(first.Id);
+        Assert.Equal(original.capturedAt, updatedItem.CapturedAt.UtcDateTime);
+        Assert.Equal("Final draft", updatedItem.Notes);
         Assert.Equal(secondHash, updatedItem.VisualSnapshotBlob);
         Assert.Equal(secondVisual, await test.ReadBlobAsync(secondHash));
         Assert.Equal(updatedHtml, Encoding.UTF8.GetString(await test.ReadBlobAsync(Assert.IsType<string>(updatedItem.HtmlSnapshotBlob), BlobEncoding.ZstandardHtml)));
+    }
+
+    /// <summary>Changing the cover retires its suggestions and files, but keeps the owner's tags.</summary>
+    [Fact]
+    public async Task ReplacingPrimaryImageRetiresOnlyItsUnsharedContent()
+    {
+        await using var test = new CaptureTestHost();
+        var url = $"{test.BaseUrl}/cover";
+        var (original, hash) = test.MakePng();
+        var (replacement, _) = test.MakePng();
+        var manual = $"{test.BaseUrl}/manual";
+        var saved = await test.PostAsync<CaptureResponse>("webpage", new
+        {
+            tier = "Vault",
+            url,
+            htmlSnapshot = "<!doctype html><html><body>Cover</body></html>",
+            tags = new[] { manual },
+            images = new[] { new { bytes = original, role = "Primary" } },
+        });
+        var suggested = new Tag { Id = Guid.NewGuid(), Name = $"{test.BaseUrl}/suggestion" };
+        test.Db.AddRange(suggested, new ItemTag { ItemId = saved.Id, TagId = suggested.Id, Source = TagSource.Ai });
+        await test.Db.SaveChangesAsync(test.Token);
+
+        await test.PostAsync<CaptureResponse>("webpage", new
+        {
+            tier = "Vault",
+            url,
+            images = new[] { new { bytes = replacement, role = "Primary" } },
+        });
+        var result = await test.PostAsync<PreflightResponse>("preflight", new { sha256Hashes = new[] { hash } });
+        Assert.False(Assert.Single(result.Images).Present);
+        Assert.DoesNotContain(test.Files(), file => Path.GetFileName(file) == hash);
+        var tags = await (from link in test.Db.ItemTags
+                          join tag in test.Db.Tags on link.TagId equals tag.Id
+                          where link.ItemId == saved.Id
+                          select tag.Name).ToArrayAsync(test.Token);
+        Assert.Equal([manual], tags);
     }
 
     /// <summary>Owner tags and notes ride only on Vault saves, commit with the capture, and never remove other tags.</summary>

@@ -18,9 +18,7 @@ internal static class DevelopmentCurationEndpoints
             await curation.GetItemAsync(itemId, cancellationToken) is { } item ? Results.Ok(item) : Results.NotFound());
         items.MapPut("/promote", async (Guid itemId, CurationService curation, CancellationToken cancellationToken) =>
             NoContentOrNotFound(await curation.PromoteAsync(itemId, cancellationToken)));
-        items.MapPut("/favorite", async (Guid itemId, FavoriteRequest request, CurationService curation, CancellationToken cancellationToken) =>
-            request.IsFavorite is { } isFavorite ? NoContentOrNotFound(await curation.SetFavoriteAsync(itemId, isFavorite, cancellationToken)) :
-                Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: "isFavorite is required."));
+        items.MapPut("/favorite", SetFavoriteAsync);
         items.MapPost("/tags/manual", async (Guid itemId, NameRequest request, CurationService curation, CancellationToken cancellationToken) =>
             NormalizeName(request.Name) is { } name ? NoContentOrNotFound(await curation.AddManualTagAsync(itemId, name, cancellationToken)) : InvalidName());
         items.MapPut("/tags/ai/{tagId:guid}/accept", async (Guid itemId, Guid tagId, CurationService curation, CancellationToken cancellationToken) =>
@@ -29,7 +27,4 @@ internal static class DevelopmentCurationEndpoints
             ParseTagSource(source) is { } tagSource
                 ? NoContentOrNotFound(await curation.RemoveTagAsync(itemId, tagId, tagSource, cancellationToken)) : InvalidTagSource());
     }
-
-    /// <summary>The owner's new favorite setting.</summary>
-    private sealed record FavoriteRequest(bool? IsFavorite);
 }

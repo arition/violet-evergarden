@@ -3,7 +3,7 @@ import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mountAppAt, sessionActive, stubAuthApi, stubSecureContext } from '@/test/authApp'
 import type { StubRoutes } from '@/test/authApp'
-import { buttonNamed, linkStartingWith, stubObjectUrls } from '@/test/libraryApp'
+import { buttonNamed, deferredReply, linkStartingWith, stubObjectUrls } from '@/test/libraryApp'
 
 const savedId = '00000000-0000-4000-8000-0000000000aa'
 
@@ -122,6 +122,35 @@ describe('DirectSaveView', () => {
       `/items/${savedId}`,
     )
     expect(section.find('img').exists()).toBe(false)
+  })
+
+  it('keeps the next address and image when earlier saves finish', async () => {
+    const pageSave = deferredReply()
+    const imageSave = deferredReply()
+    stubSave({
+      'POST /api/library/save/url': () => pageSave.reply,
+      'POST /api/library/save/image': () => imageSave.reply,
+    })
+    const { wrapper } = await mountAppAt('/save')
+    await flushPromises()
+    const page = sectionNamed(wrapper, 'Save a webpage')
+    const image = sectionNamed(wrapper, 'Save an image')
+    const address = page.get<HTMLInputElement>('input[type="url"]')
+    await address.setValue('https://example.org/first')
+    await page.get('form').trigger('submit')
+    await chooseFiles(wrapper, [new File(['a'], 'first.png', { type: 'image/png' })])
+    await image.get('form').trigger('submit')
+
+    await address.setValue('https://example.org/next')
+    await chooseFiles(wrapper, [new File(['b'], 'next.png', { type: 'image/png' })])
+    pageSave.release({ status: 200, json: { id: savedId } })
+    imageSave.release({ status: 200, json: { id: savedId } })
+    await flushPromises()
+
+    expect(page.text()).toContain('Page saved to Vault.')
+    expect(image.text()).toContain('Image saved to Vault.')
+    expect(address.element.value).toBe('https://example.org/next')
+    expect(image.get('figcaption').text()).toBe('next.png')
   })
 
   it('checks the image type, size and count before uploading', async () => {

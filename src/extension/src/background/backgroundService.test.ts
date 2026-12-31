@@ -127,6 +127,30 @@ describe('device pairing', () => {
     expect((await service.status()).connection?.serverOrigin).toBe(origin)
   })
 
+  it('ignores a late approval after the owner cancels and starts another pairing', async () => {
+    const { service } = await harness.start()
+    const request = { type: 'pairing/start', serverUrl: origin, deviceName: 'Laptop' } as const
+    await service.handleRequest(request)
+    harness.server.isApproved = true
+    harness.now += 5_000
+    const exchange = harness.server.fetch
+    vi.spyOn(harness.server, 'fetch').mockImplementationOnce(async (...args) => {
+      const approval = await exchange(...args)
+      await service.handleRequest({ type: 'pairing/cancel' })
+      await service.handleRequest({ ...request, serverUrl: otherOrigin })
+      return approval
+    })
+
+    const reply = await service.handleRequest({ type: 'pairing/poll' })
+
+    expect(reply.status.connection).toBeNull()
+    expect(reply.status.pairing?.serverOrigin).toBe(otherOrigin)
+    harness.otherServer.isApproved = true
+    harness.now += 5_000
+    const next = await service.handleRequest({ type: 'pairing/poll' })
+    expect(next.status.connection?.serverOrigin).toBe(otherOrigin)
+  })
+
   it('reports a pairing that expired before approval', async () => {
     const { service } = await harness.start()
     await service.handleRequest({
@@ -176,12 +200,13 @@ describe('device pairing', () => {
     expect(rejected.problem).toBe('token-rejected')
     expect(rejected.status.connection).toBeNull()
 
-    const accepted = await service.handleRequest({
+    const request = {
       type: 'token/save',
       serverUrl: origin,
       deviceName: 'Laptop',
       token: ` ${fixtureManualToken} `,
-    })
+    } as const
+    const accepted = await service.handleRequest(request)
 
     expect(accepted.problem).toBeNull()
     expect(accepted.status.connection).toMatchObject({ serverOrigin: origin, deviceName: 'Laptop' })
@@ -191,6 +216,15 @@ describe('device pairing', () => {
       body: {},
     })
     expect(JSON.stringify(accepted)).not.toContain(fixtureManualToken)
+
+    // A successful verification cannot undo a disconnect in another settings tab.
+    const verify = harness.server.fetch
+    vi.spyOn(harness.server, 'fetch').mockImplementationOnce(async (...args) => {
+      const response = await verify(...args)
+      await service.handleRequest({ type: 'disconnect' })
+      return response
+    })
+    expect((await service.handleRequest(request)).status.connection).toBeNull()
   })
 
   it('accepts requests only from the extension’s own pages', () => {
@@ -214,6 +248,7 @@ describe('offline outbox delivery', () => {
     await harness.pair(first.service)
     harness.server.captureMode = 'offline'
 
+    const capturedAt = new Date(harness.now).toISOString()
     await first.service.queueCapture(webpageCapture(1))
     await first.service.queueCapture(imageCapture(2))
     await first.service.queueCapture(webpageCapture(3))
@@ -241,11 +276,17 @@ describe('offline outbox delivery', () => {
     harness.now = alarm?.scheduledTime ?? harness.now
     await second.service.handleAlarm(alarm?.name ?? '')
 
+    const captureId = expect.any(String)
     expect(harness.server.acceptedCaptures).toEqual([
-      webpageCapture(1).request,
-      imageCapture(2).request,
-      webpageCapture(3).request,
+      { ...webpageCapture(1).request, captureId, capturedAt },
+      { ...imageCapture(2).request, captureId, capturedAt },
+      { ...webpageCapture(3).request, captureId, capturedAt },
     ])
+    expect(harness.server.acceptedCaptures[0]).toEqual(harness.captureRequests()[0]?.body)
+    const ids = harness.server.acceptedCaptures.map(
+      (capture) => (capture as { captureId: string }).captureId,
+    )
+    expect(new Set(ids).size).toBe(3)
     const delivered = await second.service.status()
     expect(delivered.outbox).toMatchObject({ pending: 0, entryCount: 0 })
     expect(delivered.delivery).toBeNull()
@@ -263,8 +304,13 @@ describe('offline outbox delivery', () => {
     const { service } = await harness.start()
     await harness.pair(service)
     harness.server.captureMode = 'offline'
+    let recoveryAlarm: string | undefined
+    harness.server.duringCapture = async () => {
+      recoveryAlarm = (await fakeBrowser.alarms.getAll())[0]?.name
+    }
     await service.queueCapture(webpageCapture(1))
     await service.resume()
+    expect(recoveryAlarm).toBeDefined()
     const delays: Array<number | null | undefined> = []
     const nextDelay = async () => {
       const status = await service.status()
@@ -274,8 +320,9 @@ describe('offline outbox delivery', () => {
     }
     delays.push(await nextDelay())
 
-    // A retry before the alarm is due does nothing.
+    // Neither a restart nor a stale recovery alarm may bypass backoff.
     await service.resume()
+    await service.handleAlarm(recoveryAlarm!)
     expect(harness.captureRequests()).toHaveLength(1)
 
     await service.deliverNow()
@@ -322,10 +369,11 @@ describe('offline outbox delivery', () => {
     const adopted = await service.handleRequest({ type: 'outbox/adopt-held', serverOrigin: origin })
 
     expect(adopted.problem).toBeNull()
-    expect(harness.server.acceptedCaptures).toEqual([
+    expect(harness.server.acceptedCaptures).toMatchObject([
       webpageCapture(1).request,
       webpageCapture(2).request,
     ])
+    expect(harness.server.acceptedCaptures[0]).toEqual(harness.captureRequests()[0]?.body)
     expect(harness.captureRequests().at(-1)?.authorization).toBe(`Bearer ${fixtureManualToken}`)
   })
 
@@ -379,7 +427,7 @@ describe('offline outbox delivery', () => {
     await service.resume()
 
     const status = await service.status()
-    expect(harness.server.acceptedCaptures).toEqual([webpageCapture(2).request])
+    expect(harness.server.acceptedCaptures).toMatchObject([webpageCapture(2).request])
     expect(status.outbox.quarantined).toEqual([{ reason: 'invalid', count: 1 }])
     expect(status.outbox.pending).toBe(0)
     expect(JSON.stringify(status)).not.toContain('private server detail')
@@ -441,7 +489,7 @@ describe('offline outbox delivery', () => {
     harness.grantedOrigins.add(`${origin}/*`)
     await service.deliverNow()
 
-    expect(harness.server.acceptedCaptures).toEqual([webpageCapture(1).request])
+    expect(harness.server.acceptedCaptures).toMatchObject([webpageCapture(1).request])
   })
 
   it('refuses captures while no server is connected', async () => {

@@ -21,6 +21,16 @@ export function promoteToVault(itemId: string): Promise<OwnerApiResponse> {
   return callOwnerApi(`${itemPath(itemId)}/promote`, { method: 'PUT' })
 }
 
+/** Protects a Stream item from expiry or restores its original expiry date. */
+export function setFavorite(itemId: string, isFavorite: boolean): Promise<OwnerApiResponse> {
+  return callOwnerApi(`${itemPath(itemId)}/favorite`, { method: 'PUT', json: { isFavorite } })
+}
+
+/** Replaces the owner's plain-text notes. A blank value clears them. */
+export function setItemNotes(itemId: string, notes: string): Promise<OwnerApiResponse> {
+  return callOwnerApi(`${itemPath(itemId)}/notes`, { method: 'PUT', json: { notes } })
+}
+
 /** Adds a manual tag. An AI tag with the same name stays separate until it is accepted. */
 export function addManualTag(itemId: string, name: string): Promise<OwnerApiResponse> {
   return callOwnerApi(`${itemPath(itemId)}/tags/manual`, { method: 'POST', json: { name } })
@@ -44,9 +54,25 @@ export function removeTag(
   })
 }
 
-/** Lists every collection by name with its item count, up to 200. */
-export function fetchCollections(signal?: AbortSignal): Promise<OwnerApiResponse<LibraryFacet[]>> {
-  return callOwnerApi<LibraryFacet[]>(collectionsPath, { signal })
+/** Reads the collection picker in 200-row pages. A failed read never replaces the list with a partial result. */
+export async function fetchCollections(
+  signal?: AbortSignal,
+): Promise<OwnerApiResponse<LibraryFacet[]>> {
+  const collections = new Map<string, LibraryFacet>()
+  const pageSize = 200
+  for (let offset = 0; ; offset += pageSize) {
+    const response = await callOwnerApi<LibraryFacet[]>(
+      offset === 0 ? collectionsPath : `${collectionsPath}?offset=${offset}`,
+      { signal },
+    )
+    if (response.status !== 200 || !Array.isArray(response.body)) return response
+    const previousSize = collections.size
+    for (const collection of response.body) collections.set(collection.id, collection)
+    // Deduplicate overlapping pages and stop if an older server ignores the offset.
+    if (response.body.length < pageSize || collections.size === previousSize) {
+      return { ...response, body: [...collections.values()] }
+    }
+  }
 }
 
 /** Creates an empty collection. `201` carries the new collection; `400` means the name was rejected. */

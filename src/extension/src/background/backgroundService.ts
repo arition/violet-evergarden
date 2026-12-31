@@ -18,8 +18,10 @@ import type { PassiveCaptureDecision, PassiveCaptureSettings } from '@/lib/passi
 import { parseServerOrigin } from '@/lib/serverOrigin'
 import type { ServerOrigin } from '@/lib/serverOrigin'
 import { hasWebsiteAccess } from '@/lib/websiteAccess'
+import { isBoundTo } from './captureOutbox'
 import type { CaptureOutbox, EnqueueResult, OutboxBinding } from './captureOutbox'
 import {
+  bindingOf,
   clearConnection,
   loadConnection,
   loadConnectionIssue,
@@ -93,14 +95,17 @@ export class BackgroundService {
 
   /**
    * Stores a capture in the outbox under the current pairing, then starts delivery. Without a
-   * connection the capture is refused, since there is no server it could be bound to.
+   * connection the capture is refused. The pairing must match the click or observer session.
    */
-  async queueCapture(capture: QueuedCapture): Promise<QueueCaptureResult> {
+  async queueCapture(
+    capture: QueuedCapture,
+    expected?: OutboxBinding,
+  ): Promise<QueueCaptureResult> {
     const connection = await loadConnection()
-    if (connection === null) {
+    if (connection === null || (expected !== undefined && !isBoundTo(connection, expected))) {
       return { ok: false, reason: 'not-connected' }
     }
-    const result = await this.outbox.enqueue(bindingOf(connection), capture)
+    const result = await this.outbox.enqueue(bindingOf(connection), capture, this.now())
     if (result.ok) {
       void this.courier.deliver()
     }
@@ -144,7 +149,7 @@ export class BackgroundService {
   /** Handles the outbox retry and pairing poll alarms. */
   async handleAlarm(name: string) {
     if (name === outboxRetryAlarm) {
-      await this.deliverNow()
+      await this.resume()
     } else if (name === pairingPollAlarm) {
       await this.pollPairing()
     }
@@ -187,16 +192,6 @@ export class BackgroundService {
     switch (request.type) {
       case 'status':
         return succeeded
-      case 'pairing/start': {
-        const server = await this.permittedServer(request.serverUrl)
-        if ('problem' in server) {
-          return server
-        }
-        const result = await startPairing(server, request.deviceName, this.now())
-        return result.ok
-          ? succeeded
-          : { problem: result.problem, retryAfterSeconds: result.retryAfterSeconds }
-      }
       case 'pairing/poll':
         return this.pollPairing()
       case 'pairing/open-approval': {
@@ -210,26 +205,36 @@ export class BackgroundService {
       case 'pairing/cancel':
         await cancelPairing()
         return succeeded
+      case 'pairing/start':
       case 'token/save': {
+        // Reserve this attempt before even the permission check can race a disconnect.
+        const run = await cancelPairing()
         const server = await this.permittedServer(request.serverUrl)
         if ('problem' in server) {
           return server
         }
         const previous = await loadConnection()
-        const result = await saveManualToken(
-          server,
-          request.deviceName,
-          request.token,
-          this.now(),
-          this.createPairingId(),
-        )
+        const result =
+          request.type === 'pairing/start'
+            ? await startPairing(run, server, request.deviceName, this.now())
+            : await saveManualToken(
+                run,
+                server,
+                request.deviceName,
+                request.token,
+                this.now(),
+                this.createPairingId(),
+              )
         if (!result.ok) {
           return { problem: result.problem, retryAfterSeconds: result.retryAfterSeconds }
         }
-        await this.connected(previous, result.connection)
+        if (result.connection !== undefined) {
+          await this.connected(previous, result.connection)
+        }
         return succeeded
       }
       case 'disconnect': {
+        await cancelPairing()
         const previous = await loadConnection()
         await clearConnection()
         await clearDeliveryStatus()
@@ -242,13 +247,18 @@ export class BackgroundService {
       case 'outbox/deliver':
         await this.deliverNow()
         return succeeded
+      case 'outbox/retry-conflicts':
       case 'outbox/adopt-held': {
         const connection = await loadConnection()
-        // Only captures queued for this exact origin can move to the current pairing.
+        // Ignore actions from a settings page that still shows a different server.
         if (connection === null || connection.serverOrigin !== request.serverOrigin) {
           return { problem: 'not-connected', retryAfterSeconds: null }
         }
-        if ((await this.outbox.adoptHeld(bindingOf(connection))) > 0) {
+        if (request.type === 'outbox/retry-conflicts') {
+          if ((await this.outbox.retryConflicts(bindingOf(connection))) > 0) {
+            await this.resume()
+          }
+        } else if ((await this.outbox.adoptHeld(bindingOf(connection))) > 0) {
           await this.deliverNow()
         }
         return succeeded
@@ -336,15 +346,12 @@ export class BackgroundService {
   }
 
   /** Resets delivery for the new pairing and drops access to a server the extension left. */
-  private async connected(
-    previous: DeviceConnection | null,
-    connection: DeviceConnection | undefined,
-  ) {
+  private async connected(previous: DeviceConnection | null, connection: DeviceConnection) {
     await clearDeliveryStatus()
-    if (previous !== null && connection !== undefined) {
+    if (previous !== null) {
       await removeHostPermission(previous.serverOrigin, connection.serverOrigin)
     }
-    await this.passiveTabs.refreshAll()
+    await this.passiveTabs.restartForPairing()
     void this.courier.deliver()
   }
 
@@ -368,11 +375,6 @@ interface RequestOutcome {
 }
 
 const succeeded: RequestOutcome = { problem: null, retryAfterSeconds: null }
-
-/** The outbox binding for a connection: its server origin and local pairing ID. */
-function bindingOf(connection: DeviceConnection): OutboxBinding {
-  return { serverOrigin: connection.serverOrigin, pairingId: connection.pairingId }
-}
 
 /**
  * Gives back the optional host permission for a server the extension no longer uses, unless

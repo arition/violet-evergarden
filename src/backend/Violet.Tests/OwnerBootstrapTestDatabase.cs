@@ -11,6 +11,8 @@ internal sealed class OwnerBootstrapTestDatabase(string database, string schema)
     /// <summary>Schema-scoped connection string passed to each API host under test.</summary>
     internal string ConnectionString { get; } = new NpgsqlConnectionStringBuilder(database)
     {
+        // Each schema has a distinct connection string. Its pool would outlive the test and exhaust PostgreSQL's slots.
+        Pooling = false,
         ApplicationName = schema,
         SearchPath = $"{schema},public",
     }.ConnectionString;

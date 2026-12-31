@@ -7,7 +7,8 @@ import { encodeBase64 } from '@/lib/base64'
 import type { ImageCaptureRequest, WebpageCaptureRequest } from '@/lib/captureContract'
 import { saveImageMenuId } from '@/lib/vaultCapture'
 import type { VaultPageSaveRequest } from '@/lib/vaultCapture'
-import { BackgroundHarness } from '@/test/backgroundHarness'
+import { BackgroundHarness, otherServerOrigin, serverOrigin } from '@/test/backgroundHarness'
+import { fixtureManualToken } from '@/test/fakeVioletServer'
 import { fakeScreenshotBytes, VaultPageHarness } from '@/test/vaultPageHarness'
 import { showImageSaveResult } from './vaultCapture'
 
@@ -160,6 +161,29 @@ describe('Save to Vault from the popup', () => {
     expect(capture?.visualSnapshot).toBe(encodeBase64(fakeScreenshotBytes))
   })
 
+  it('refuses a save if the browser changes servers while taking the screenshot', async () => {
+    harness.server.visualSnapshotsEnabled = true
+    await harness.pair(service)
+    await page.openTab()
+    harness.grantedOrigins.add(`${otherServerOrigin}/*`)
+    page.afterCapture = async () => {
+      await service.handleRequest({
+        type: 'token/save',
+        serverUrl: otherServerOrigin,
+        deviceName: 'Laptop',
+        token: fixtureManualToken,
+      })
+    }
+
+    expect(await service.vault.savePage(saveRequest())).toEqual({
+      ok: false,
+      problem: 'not-connected',
+    })
+    await service.resume()
+    expect((await service.status()).outbox.entryCount).toBe(0)
+    expect(harness.captureRequests(harness.otherServer)).toEqual([])
+  })
+
   it('fails rather than saving a partial screenshot', async () => {
     harness.server.visualSnapshotsEnabled = true
     await harness.pair(service)
@@ -230,6 +254,18 @@ describe('Save to Vault from the popup', () => {
     harness.server.captureMode = 'offline'
     expect(await service.vault.savePage(saveRequest())).toEqual({ ok: true, withScreenshot: true })
     expect((await service.status()).outbox.pending).toBe(1)
+
+    // A new pairing uses its own token verification answer, even before the first online save.
+    harness.server.preflightMode = 'online'
+    const verified = await service.handleRequest({
+      type: 'token/save',
+      serverUrl: serverOrigin,
+      deviceName: 'Laptop',
+      token: fixtureManualToken,
+    })
+    expect(verified.problem).toBeNull()
+    harness.server.preflightMode = 'offline'
+    expect(await service.vault.savePage(saveRequest())).toEqual({ ok: true, withScreenshot: true })
   })
 })
 

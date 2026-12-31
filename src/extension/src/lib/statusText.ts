@@ -62,7 +62,7 @@ export function describeDelivery(delivery: DeliveryStatus): string {
 export function describeVaultProblem(problem: VaultSaveProblem): string {
   switch (problem) {
     case 'not-connected':
-      return 'Pair this browser with your server in settings first.'
+      return 'Check the server connection in settings, then try saving again.'
     case 'private-tab':
       return 'Pages in private windows aren’t saved.'
     case 'unsupported-page':
@@ -96,7 +96,7 @@ export function describeQuarantine(reason: QuarantineReason): string {
     case 'invalid':
       return 'The server found the capture invalid'
     case 'conflict':
-      return 'The capture conflicted with what the server already has'
+      return 'The server reported a conflict'
     case 'too-large':
       return 'The capture was too large for the server'
     case 'unsupported':

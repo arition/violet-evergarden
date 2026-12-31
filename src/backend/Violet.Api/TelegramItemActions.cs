@@ -1,4 +1,3 @@
-using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.ReplyMarkups;
@@ -11,7 +10,7 @@ namespace Violet.Api;
 
 /// <summary>Handles scoped inline actions and the owner replies they request.</summary>
 internal sealed class TelegramItemActions(TelegramActionState state, VioletDbContext db, CurationService curation,
-    ItemDeletion deletion, ImageSearch images, TelegramItemReplies replies)
+    ItemDeletion deletion, ImageSearch images, TelegramItemReplies replies, TelegramUpdateAttempt attempt, ILogger<TelegramItemActions> logger)
 {
     private const string TagPromptPrefix = "Reply with one tag for: ";
     private const string StaleAction = "This action is no longer available.";
@@ -42,36 +41,38 @@ internal sealed class TelegramItemActions(TelegramActionState state, VioletDbCon
         }
 
         // Answer before looking up the item so the Telegram client's progress indicator clears promptly.
-        await transport.AnswerAsync(callback, null, cancellationToken);
+        try
+        {
+            await transport.AnswerAsync(callback, null, cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("Telegram could not dismiss the button indicator. Continuing with the requested action.");
+        }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(ActionTimeout);
         var token = deadline.Token;
-        try
+        attempt.Notice = "Could not complete the action. Try again.";
+        switch (action.Kind)
         {
-            switch (action.Kind)
-            {
-                case TelegramButtonKind.FindSimilar:
-                    var hits = await images.FindSimilarAsync(action.ItemId, action.AssetId, WorkspaceFilter.All, token);
-                    if (hits is null)
-                    {
-                        await transport.ReplyAsync(message, "The image is no longer available.", null, token);
-                        return;
-                    }
-                    await replies.SendSimilarResultsAsync(message, callback.From.Id, hits, transport, token);
-                    break;
-                case TelegramButtonKind.ConfirmDelete:
-                    var wasRemoved = await deletion.DeleteAsync(action.ItemId, token);
-                    state.RemoveButton(id);
-                    await transport.ReplyAsync(message, wasRemoved ? "Item deleted." : MissingItem, null, cancellationToken);
-                    break;
-                default:
-                    await SendPromptAsync(message, callback.From.Id, id, action, transport, token);
-                    break;
-            }
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is DbException or OperationCanceledException)
-        {
-            await transport.ReplyAsync(message, "Could not complete the action. Try again.", null, cancellationToken);
+            case TelegramButtonKind.FindSimilar:
+                var hits = await images.FindSimilarAsync(action.ItemId, action.AssetId, WorkspaceFilter.All, token);
+                if (hits is null)
+                {
+                    await transport.ReplyAsync(message, "The image is no longer available.", null, token);
+                    return;
+                }
+                await replies.SendSimilarResultsAsync(message, callback.From.Id, hits, transport, token);
+                break;
+            case TelegramButtonKind.ConfirmDelete:
+                var wasRemoved = await deletion.DeleteAsync(action.ItemId, token);
+                state.RemoveButton(id);
+                attempt.Notice = wasRemoved ? "Item deleted." : MissingItem;
+                await transport.ReplyAsync(message, attempt.Notice, null, cancellationToken);
+                break;
+            default:
+                await SendPromptAsync(message, callback.From.Id, id, action, transport, token);
+                break;
         }
     }
 
@@ -95,17 +96,11 @@ internal sealed class TelegramItemActions(TelegramActionState state, VioletDbCon
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(ActionTimeout);
-        try
-        {
-            var wasAdded = await curation.AddManualTagAsync(action.ItemId, tag, deadline.Token);
-            state.RemoveTagPrompt(scope);
-            return wasAdded ? "Tag added." : MissingItem;
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
-            exception is DbException or DbUpdateException or OperationCanceledException)
-        {
-            return "Could not add the tag. Reply with the same tag to retry.";
-        }
+        attempt.Notice = "Could not add the tag. Reply with the same tag to retry.";
+        var wasAdded = await curation.AddManualTagAsync(action.ItemId, tag, deadline.Token);
+        state.RemoveTagPrompt(scope);
+        attempt.Notice = wasAdded ? "Tag added." : MissingItem;
+        return attempt.Notice;
     }
 
     /// <summary>Creates a separate send-and-bind step for each mutation so the first tap cannot change the library.</summary>

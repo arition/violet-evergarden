@@ -15,8 +15,19 @@ internal static class LibraryEndpoints
             await library.FindAsync(id, context.RequestAborted) is { } item ? Results.Ok(item) : Results.NotFound());
         routes.MapGet("/library/facets", async (HttpContext context, LibraryBrowser library) =>
             Results.Ok(await library.ReadFacetsAsync(context.RequestAborted)));
-        routes.MapGet("/library/collections", async (HttpContext context, LibraryBrowser library) =>
-            Results.Ok(await library.ListCollectionsAsync(context.RequestAborted)));
+        routes.MapGet("/library/collections", ListCollectionsAsync);
+    }
+
+    /// <summary>Reads a page of collections without changing the array returned to existing clients.</summary>
+    private static async Task<IResult> ListCollectionsAsync(HttpContext context, LibraryBrowser library)
+    {
+        var offsets = context.Request.Query["offset"];
+        var offset = 0;
+        if (offsets.Count > 1 || offsets.Count == 1 && !int.TryParse(offsets[0], NumberStyles.None, CultureInfo.InvariantCulture, out offset))
+        {
+            return Invalid("offset must be a single non-negative whole number.");
+        }
+        return Results.Ok(await library.ListCollectionsAsync(offset, context.RequestAborted));
     }
 
     /// <summary>Validates every query value before reading a page. An unknown collection or tag yields an empty page.</summary>

@@ -72,8 +72,13 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
         bool wasPromoted;
         string? replacedHtml = null;
         string? replacedVisual = null;
+        string[] removedAssets = [];
         await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
+            if (await LockDeliveryAsync(request.CaptureId, cancellationToken) is { } delivered)
+            {
+                return delivered;
+            }
             await LockCaptureAsync(GetPageLockIdentity(canonicalUrl), cancellationToken);
             var existing = await ItemWriteLocks.FindWebpageAsync(db, canonicalUrl, cancellationToken);
             var html = request.HtmlSnapshot is { } document ? new SnapshotUpload(CaptureInput.EncodeHtml(document), BlobEncoding.ZstandardHtml) : null;
@@ -120,9 +125,10 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             // Once the page exists, image captures add their own links under the same capture lock.
             var viewports = existing is null ? await FindViewportImagesAsync(canonicalUrl, cancellationToken) : [];
             var observedImages = images.Concat(viewports).ToArray();
-            var assetIds = await media.AttachAsync(observedImages, html, visual, cancellationToken);
+            var outgoing = images.Any(image => image.Role == AssetRole.Primary) ? existing?.PrimaryAssetId : null;
+            var assetIds = await media.AttachAsync(observedImages, html, visual, cancellationToken, outgoing);
             var now = DateTimeOffset.UtcNow;
-            var item = existing ?? CreateItem(ItemKind.Webpage, now);
+            var item = existing ?? CreateItem(ItemKind.Webpage, request.CapturedAt, now);
             var previousMarkdown = item.ReadableMarkdown;
             var previousPrimary = item.PrimaryAssetId;
             var shouldUpdateMetadata = existing is null || existing.Tier == StorageTier.Stream || tier == StorageTier.Vault;
@@ -178,16 +184,28 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
                 }
             }
             await LinkAssetsAsync(item, links, cancellationToken);
+            var primaryChanged = item.PrimaryAssetId != previousPrimary;
+            if (primaryChanged && previousPrimary is not null)
+            {
+                // Accepted suggestions have manual provenance and belong to the owner, not the outgoing image.
+                await db.ItemTags.Where(tag => tag.ItemId == item.Id && tag.Source == TagSource.Ai)
+                    .ExecuteDeleteAsync(cancellationToken);
+                item.DeepVisionInput = null;
+            }
             var shouldRefreshDeep = existing is not null && tier == StorageTier.Vault &&
-                (item.ReadableMarkdown != previousMarkdown || item.PrimaryAssetId != previousPrimary);
-            await SaveWithEnrichmentAsync(item, [.. assetIds.Values], cancellationToken, shouldRefreshDeep);
+                (item.ReadableMarkdown != previousMarkdown || primaryChanged);
+            await SaveWithEnrichmentAsync(item, request.CaptureId, [.. assetIds.Values], cancellationToken, shouldRefreshDeep);
+            if (primaryChanged && previousPrimary is { } oldAssetId)
+            {
+                removedAssets = await references.RemoveOrphanedAssetsAsync([oldAssetId], cancellationToken);
+            }
             await transaction.CommitAsync(cancellationToken);
             result = ToResult(item);
         }
 
         PublishCapture(result.Id, wasPromoted);
         // A rollback could restore a replaced reference. Only ask for cleanup after disposing the committed transaction.
-        foreach (var digest in new[] { replacedHtml, replacedVisual }.OfType<string>().Distinct())
+        foreach (var digest in new[] { replacedHtml, replacedVisual }.OfType<string>().Concat(removedAssets).Distinct())
         {
             try
             {
@@ -195,7 +213,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DbException or OperationCanceledException)
             {
-                logger.LogWarning(exception, "Could not clean up replaced snapshot {Sha256} after capture committed.", digest);
+                logger.LogWarning(exception, "Could not clean up replaced blob {Sha256} after capture committed.", digest);
             }
         }
         return result;
@@ -204,7 +222,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
     /// <summary>
     /// Saves a directly uploaded JPEG, PNG, WebP, or GIF to Vault without URL context. If supplied, the media type must match the bytes.
     /// </summary>
-    public Task<CaptureResult> SaveUploadedImageAsync(byte[] bytes, string? mimeType, CancellationToken cancellationToken)
+    public Task<CaptureResult> SaveUploadedImageAsync(byte[] bytes, string? mimeType, CancellationToken cancellationToken, Guid? captureId = null)
     {
         CaptureInput.ValidateImageSize(bytes);
         if (RasterCodec.DetectMimeType(bytes) is not { } format ||
@@ -212,7 +230,7 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
         {
             throw new CaptureRejectedException("The image must be a JPEG, PNG, WebP, or GIF and match any declared media type.");
         }
-        return SaveImageAsync(new ImageCaptureRequest(nameof(StorageTier.Vault), null, bytes, null, null, null, null, null), cancellationToken);
+        return SaveImageAsync(new ImageCaptureRequest(nameof(StorageTier.Vault), null, bytes, null, null, null, null, null, captureId), cancellationToken);
     }
 
     /// <summary>Saves a standalone image in its source context and links it to an already captured source page.</summary>
@@ -227,13 +245,17 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
         var image = CaptureInput.ParseImage(request.Sha256, request.Bytes, AssetRole.Primary, request.Url ?? request.CanonicalUrl);
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        if (await LockDeliveryAsync(request.CaptureId, cancellationToken) is { } delivered)
+        {
+            return delivered;
+        }
         // A page and all its observations take the same capture lock, so whichever arrives second can link both.
         await LockCaptureAsync(sourcePageUrl is not null ? GetPageLockIdentity(sourcePageUrl) : $"image:{image.Sha256}:{canonicalUrl}", cancellationToken);
         var parent = sourcePageUrl is not null ? await ItemWriteLocks.FindWebpageAsync(db, sourcePageUrl, cancellationToken) : null;
         var existing = await ItemWriteLocks.FindImageAsync(db, image.Sha256, canonicalUrl, sourcePageUrl, cancellationToken);
         var assetId = (await media.AttachAsync([image], null, null, cancellationToken))[image.Sha256];
         var now = DateTimeOffset.UtcNow;
-        var item = existing ?? CreateItem(ItemKind.Image, now);
+        var item = existing ?? CreateItem(ItemKind.Image, request.CapturedAt, now);
         if (existing is null || existing.Tier == StorageTier.Stream || tier == StorageTier.Vault)
         {
             item.Url = image.SourceUrl ?? item.Url;
@@ -251,15 +273,40 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             await LinkAssetsAsync(parent, new() { [(assetId, AssetRole.Viewport)] = image.SourceUrl }, cancellationToken);
         }
 
-        await SaveWithEnrichmentAsync(item, [assetId], cancellationToken);
+        await SaveWithEnrichmentAsync(item, request.CaptureId, [assetId], cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         PublishCapture(item.Id, wasPromoted);
         return ToResult(item);
     }
 
-    /// <summary>Saves capture metadata (including generated FTS columns) and queues work in the same transaction.</summary>
-    private async Task SaveWithEnrichmentAsync(Item item, Guid[] assetIds, CancellationToken cancellationToken, bool shouldRefreshDeep = false)
+    /// <summary>Serializes retries before checking snapshots, linking assets or publishing events.</summary>
+    private async Task<CaptureResult?> LockDeliveryAsync(Guid? captureId, CancellationToken cancellationToken)
     {
+        if (captureId is not { } id)
+        {
+            return null;
+        }
+        if (id == Guid.Empty)
+        {
+            throw new CaptureRejectedException("captureId must be a non-empty UUID.");
+        }
+        await LockCaptureAsync($"delivery:{id:N}", cancellationToken);
+        return await FindReceiptAsync(id, cancellationToken);
+    }
+
+    /// <summary>Reads the original result even if the owner later promoted or deleted the item.</summary>
+    public Task<CaptureResult?> FindReceiptAsync(Guid captureId, CancellationToken cancellationToken) =>
+        db.CaptureReceipts.Where(receipt => receipt.CaptureId == captureId)
+            .Select(receipt => new CaptureResult(receipt.ItemId, receipt.ExpiresAt == null ? nameof(StorageTier.Vault) : nameof(StorageTier.Stream), receipt.ExpiresAt))
+            .SingleOrDefaultAsync(cancellationToken);
+
+    /// <summary>Commits the receipt, metadata and enrichment work in the same transaction.</summary>
+    private async Task SaveWithEnrichmentAsync(Item item, Guid? captureId, Guid[] assetIds, CancellationToken cancellationToken, bool shouldRefreshDeep = false)
+    {
+        if (captureId is { } id)
+        {
+            db.CaptureReceipts.Add(new CaptureReceipt { CaptureId = id, ItemId = item.Id, ExpiresAt = item.ExpiresAt });
+        }
         await db.SaveChangesAsync(cancellationToken);
         await queue.EnqueueAsync(item.Tier == StorageTier.Vault ? item.Id : null, assetIds, cancellationToken, shouldRefreshDeep);
     }
@@ -338,9 +385,12 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
     }
 
     /// <summary>Creates an item and tracks it as new before associating media.</summary>
-    private Item CreateItem(ItemKind kind, DateTimeOffset now)
+    private Item CreateItem(ItemKind kind, DateTimeOffset? capturedAt, DateTimeOffset now)
     {
-        var item = new Item { Id = Guid.NewGuid(), Kind = kind, CapturedAt = now };
+        // Keep offline saves in capture order, but don't let clock skew put items in the future or extend retention.
+        var timestamp = capturedAt is { } clientTime && clientTime > DateTimeOffset.MinValue && clientTime < now
+            ? clientTime.ToUniversalTime() : now;
+        var item = new Item { Id = Guid.NewGuid(), Kind = kind, CapturedAt = timestamp };
         db.Items.Add(item);
         return item;
     }
@@ -355,7 +405,9 @@ public sealed class CaptureService(VioletDbContext db, CaptureMediaStore media, 
             return;
         }
         var days = CaptureSettings.ParseStreamTtlDays(await ReadSettingAsync(CaptureSettings.StreamTtlKey, cancellationToken));
-        item.ExpiresAt = (item.CapturedAt > now ? item.CapturedAt : now).AddDays(days);
+        // Match PostgreSQL's microsecond precision so the first response and a replay have identical expiry times.
+        var expiry = (item.CapturedAt > now ? item.CapturedAt : now).AddDays(days);
+        item.ExpiresAt = expiry.AddTicks(-(expiry.Ticks % TimeSpan.TicksPerMicrosecond));
     }
 
     /// <summary>Reads only the requested setting without tracking it for writes.</summary>

@@ -138,7 +138,9 @@ internal sealed class CaptureTestHost : IAsyncDisposable
         await using var db = Db;
         using (directory)
         {
-            await db.Items.Where(item => item.CanonicalUrl!.StartsWith(BaseUrl)).ExecuteDeleteAsync();
+            var items = db.Items.Where(item => item.CanonicalUrl!.StartsWith(BaseUrl));
+            await db.CaptureReceipts.Where(receipt => items.Any(item => item.Id == receipt.ItemId)).ExecuteDeleteAsync();
+            await items.ExecuteDeleteAsync();
             await db.Assets.Where(asset => hashes.Contains(asset.Sha256)).ExecuteDeleteAsync();
             await db.Tags.Where(tag => tag.Name.StartsWith(BaseUrl)).ExecuteDeleteAsync();
             var keys = settings.Keys.ToArray();

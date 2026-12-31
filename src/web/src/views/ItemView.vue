@@ -8,10 +8,12 @@ import {
   FileCode,
   FileQuestionMark,
   Image as ImageIcon,
+  Star,
 } from '@lucide/vue'
 import { computed, nextTick, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import ItemCollections from '@/components/item/ItemCollections.vue'
+import ItemNotes from '@/components/item/ItemNotes.vue'
 import ItemTags from '@/components/item/ItemTags.vue'
 import MarkdownReader from '@/components/item/MarkdownReader.vue'
 import ScreenshotViewer from '@/components/item/ScreenshotViewer.vue'
@@ -25,14 +27,14 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { describeAuthFailure, unreachableMessage } from '@/lib/authApi'
-import { promoteToVault } from '@/lib/curationApi'
+import { promoteToVault, setFavorite } from '@/lib/curationApi'
 import { toExternalHref } from '@/lib/externalLink'
 import { fetchLibraryItem } from '@/lib/libraryApi'
 import type { LibraryItemDetail } from '@/lib/libraryApi'
 import { describeItemTitle } from '@/lib/libraryItemText'
 import { readLibraryReturnPath } from '@/lib/libraryView'
 import { isAbortError } from '@/lib/ownerApi'
-import { confirmOwnerSessionOrEnd } from '@/lib/ownerSession'
+import { confirmOwnerSessionOrEnd, describeOwnerFailure } from '@/lib/ownerSession'
 
 /** The ways a captured webpage can be viewed, in tab order. */
 type ItemViewMode = 'reader' | 'snapshot' | 'screenshot'
@@ -44,6 +46,8 @@ const itemId = computed(() => String(route.params.id))
 const item = shallowRef<LibraryItemDetail | null>(null)
 const status = shallowRef<'loading' | 'ready' | 'missing' | 'error'>('loading')
 const failureMessage = shallowRef('')
+const isUpdatingFavorite = shallowRef(false)
+const favoriteError = shallowRef('')
 const isPromoting = shallowRef(false)
 const promotionMessage = shallowRef('')
 const promotionError = shallowRef('')
@@ -66,6 +70,7 @@ async function load(options: { quiet?: boolean } = {}) {
     status.value = 'loading'
     promotionMessage.value = ''
     promotionError.value = ''
+    favoriteError.value = ''
     document.title = 'Item · Violet Evergarden'
   }
   try {
@@ -95,6 +100,33 @@ async function load(options: { quiet?: boolean } = {}) {
 /** Sends the owner to sign in again and brings them back to this item afterwards. */
 function returnToSignIn() {
   void router.replace({ name: 'login', query: { next: route.path } })
+}
+
+/** Change expiry protection without moving the item between Stream and Vault. */
+async function toggleFavorite() {
+  const current = item.value
+  if (!current || isUpdatingFavorite.value) return
+  isUpdatingFavorite.value = true
+  favoriteError.value = ''
+  try {
+    const isFavorite = !current.isFavorite
+    const response = await setFavorite(current.id, isFavorite)
+    if (current.id !== item.value?.id) return
+    if (response.status === 204) {
+      item.value = { ...item.value, isFavorite }
+      // Supersede any older read started by a concurrent notes, tag or collection change.
+      await load({ quiet: true })
+    } else if (response.status === 404) {
+      status.value = 'missing'
+      item.value = null
+    } else {
+      favoriteError.value = (await describeOwnerFailure(response, returnToSignIn)) ?? ''
+    }
+  } catch {
+    if (current.id === item.value?.id) favoriteError.value = unreachableMessage
+  } finally {
+    isUpdatingFavorite.value = false
+  }
 }
 
 /** Moves a Stream capture to Vault, then reads it again to show its new tier and expiry. */
@@ -209,6 +241,16 @@ const viewModes = computed<ItemViewMode[]>(() => {
               <Archive aria-hidden="true" />
               {{ isPromoting ? 'Promoting…' : 'Promote to Vault' }}
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              :aria-pressed="item.isFavorite"
+              :disabled="isUpdatingFavorite"
+              @click="toggleFavorite"
+            >
+              <Star aria-hidden="true" :class="{ 'fill-current': item.isFavorite }" />
+              Favorite
+            </Button>
             <Button v-if="originalHref" as-child variant="outline">
               <a
                 :href="originalHref"
@@ -222,6 +264,9 @@ const viewModes = computed<ItemViewMode[]>(() => {
               </a>
             </Button>
           </div>
+          <p v-if="favoriteError" role="alert" class="text-sm text-destructive">
+            {{ favoriteError }}
+          </p>
           <p
             v-if="promotionMessage"
             ref="promotionNotice"
@@ -291,6 +336,13 @@ const viewModes = computed<ItemViewMode[]>(() => {
         <ItemTags
           :item-id="item.id"
           :tags="item.tags"
+          @changed="load({ quiet: true })"
+          @session-ended="returnToSignIn"
+        />
+
+        <ItemNotes
+          :item-id="item.id"
+          :notes="item.notes ?? ''"
           @changed="load({ quiet: true })"
           @session-ended="returnToSignIn"
         />

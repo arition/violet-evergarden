@@ -33,7 +33,7 @@ Settings opens in a tab, because Firefox closes a popup when a permission prompt
 
 The owner enters the address they use to open Violet, such as `https://violet.example.net`. Plain HTTP, user names, paths, queries and fragments are refused, as the backend accepts device requests only over HTTPS at `OwnerAuth__Origin`. The default device name comes from the target browser, not the user agent.
 
-The background calls `POST /api/auth/devices/pair-request` and opens `/pair#code=<approvalCode>` in a new tab, where the owner signs in and approves. The approval code is also shown in settings with a **Copy** button for pasting. The requester proof stays in `browser.storage.session`, which is kept in memory, and is never put in a URL or shown on a page. While settings is open the background checks `pair-exchange` every five seconds, and an alarm keeps checking every 30 seconds after it closes. It waits longer when the server sends `Retry-After`. A pending request lasts five minutes, the backend's limit, and is lost when the browser restarts.
+The background calls `POST /api/auth/devices/pair-request` and opens `/pair#code=<approvalCode>` in a new tab, where the owner signs in and approves. The approval code is also shown in settings with a **Copy** button for pasting. The requester proof stays in `browser.storage.session`, which is kept in memory, and is never put in a URL or shown on a page. While settings is open the background checks `pair-exchange` every five seconds, and an alarm keeps checking every 30 seconds after it closes. It waits longer when the server sends `Retry-After`. A pending request lasts five minutes, the backend's limit, and is lost when the browser restarts. Cancelling, starting another pairing, saving a manual token or disconnecting invalidates any exchange still in flight. A late reply cannot reconnect the browser or replace the new request.
 
 A token created in Violet's settings can be pasted instead, with a **Show** / **Hide** button to verify it before submitting. The background checks it with an empty `POST /api/ingest/preflight` before saving it.
 
@@ -96,7 +96,7 @@ Pages become `Stream` webpage captures. Images become `Stream` image captures wi
 
 ## Explicit Vault saves
 
-Explicit saves run only from the owner's click, on the tab that click came from. They do not use the passive capture settings, so a page on a `Block Domain`, a sign-in or banking page, or a page on the local network can still be saved on purpose. They are refused, with a message saying why, in private and incognito windows (judged from the browser's own `tabs.Tab` record, as for passive capture), on pages that are not `http:` or `https:` (browser, extension and store pages), and on the paired Violet server's own host. Saves need a paired browser and go through the same outbox, pairing binding and server origin as passive captures.
+Explicit saves run only from the owner's click, on the tab that click came from. They do not use the passive capture settings, so a page on a `Block Domain`, a sign-in or banking page, or a page on the local network can still be saved on purpose. They are refused, with a message saying why, in private and incognito windows (judged from the browser's own `tabs.Tab` record, as for passive capture), on pages that are not `http:` or `https:` (browser, extension and store pages), and on the paired Violet server's own host. A save uses the pairing that was active when it started. If you disconnect or pair again before the page or image is ready to queue, the save fails. Check the connection before saving again.
 
 **Save to Vault** in the popup reads the active tab of the popup's window once, when the popup opens, and shows its title with **Tags** (comma-separated, up to 32 tags of up to 256 characters) and **Notes** (up to 10,000 characters). On save, the background checks that the tab is still active at the address the popup showed, injects the Vault script (`content-scripts/vault.js`) into its top frame and sends it commands. In Chromium the commands go to the exact document the script was injected into. The capture is a `Vault` webpage with:
 
@@ -116,7 +116,7 @@ The HTML archive copies the live page into an inert document, where nothing load
 
 Resources are read the way the page itself could read them, as described under passive observation: same-origin with the page's cookies, cross-origin only through CORS without credentials. A resource the page cannot read, such as an image on a hotlink-protected CDN, is left out of the archive. Each resource may be up to 8 MiB; six are read at a time, up to 600 in total, with 10 seconds each and 45 seconds overall. The archive must fit the backend's 16 MiB: resources that no longer fit are left out, and a page whose markup alone is too large, or that has more than 100,000 elements, is not saved. Open shadow roots, iframes and canvas drawings are not archived.
 
-Before the save, the background asks the server whether screenshots are required with an empty `POST /api/ingest/preflight`, and remembers the answer for the current pairing. If the server cannot be reached, the last answer is used; with none, the page is saved without one, and the server holds it back as a conflict if screenshots turn out to be on. While screenshots are on, a save either carries a full-page screenshot or fails with a message; it never stores a cropped one.
+Before the save, the background asks the server whether screenshots are required with an empty `POST /api/ingest/preflight`, and remembers the answer for the current pairing. Verifying a manual token and checking an image hash also update that setting. If the server cannot be reached, the extension uses the last answer for this pairing. With no answer yet, it saves the page without a screenshot. If the server later requires one, the outbox keeps the page as a conflict. While screenshots are on, a save either carries a full-page screenshot or fails with a message; it never stores a cropped one.
 
 | Browser      | How the screenshot is taken                                                                                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -129,7 +129,9 @@ Pages up to 8,192 by 16,384 CSS pixels are captured, in at most 48 tiles and 90 
 
 ## Offline outbox
 
-Captures are written to IndexedDB (`violet-outbox`) before any upload. The background sends them oldest first to `/api/ingest/webpage` or `/api/ingest/image` with `Authorization: Bearer ve_pat_...`. Sending starts when a capture is queued, when the background starts, when the owner presses **Send now**, and when the retry alarm fires. Only one drain runs at a time.
+The outbox writes each capture to IndexedDB (`violet-outbox`) before upload. It adds a random UUID (`captureId`) and the UTC time it queued the capture (`capturedAt`, in ISO 8601) to the JSON request for both pages and images. Retries and transfers to a new pairing keep both values. Captures already queued by older versions keep their original bodies.
+
+The background sends captures oldest first to `/api/ingest/webpage` or `/api/ingest/image` with `Authorization: Bearer ve_pat_...`. Sending starts when a capture is queued, when the background starts, when the owner presses **Send now**, and when the retry alarm fires. Only one drain runs at a time.
 
 | Limit                    | Value   |
 | ------------------------ | ------- |
@@ -142,11 +144,14 @@ A full outbox refuses new captures and keeps the ones already queued. The 64 MiB
 | Server answer                                 | What the outbox does                                                         |
 | --------------------------------------------- | ---------------------------------------------------------------------------- |
 | `2xx`                                         | Deletes the capture and continues.                                           |
-| `400`, `409`, `413`, `415`                    | Keeps the capture out of sending and continues. The owner can discard it.    |
+| `400`, `413`, `415`                           | Keeps the capture out of sending and continues. The owner can discard it.    |
+| `409`                                         | Keeps the capture until the owner retries conflicts or discards it.          |
 | `401`                                         | Deletes the token and stops. Settings asks the owner to pair again.          |
 | No connection, redirect, `408`, `429`, `5xx`  | Stops and retries after 30 seconds, doubling up to 30 minutes, with jitter.  |
 | Other `4xx`, including `403` and `404`        | Stops and retries on the same schedule. Settings asks the owner to check it. |
 | Browser access to the server origin withdrawn | Stops without retrying until the owner allows access again in settings.      |
+
+For a Vault page conflict, check **Save a full-page screenshot with Vault pages** in Violet’s capture settings. A page saved with a screenshot can conflict if screenshots are now off. A page saved without one can conflict if they are now required. Once the setting matches the saved page, choose **Retry conflicts** under **Offline outbox** in extension settings. This requeues only conflicts for the current connection. It keeps the original archive and screenshot bytes and never takes a new screenshot. **Send now** skips unresolved conflicts. If the server returns another `409`, the capture waits for another explicit retry.
 
 `Retry-After` lengthens the wait when the server asks for more time. Settings shows reasons and counts but never captured content or server error text.
 
@@ -154,4 +159,4 @@ Each capture is bound to the server origin and pairing that were current when it
 
 Image captures keep their bytes in the outbox until the server accepts them. Right before sending one, the background asks `POST /api/ingest/preflight` whether the server already stores that SHA-256. If it does, only the hash is sent. If the server answers `409` because the stored image disappeared in the meantime, the capture is sent again at once with its bytes. If preflight fails or gives any other answer, the bytes are sent.
 
-If the browser stops the background during an upload that the server completed, the capture is sent again on the next attempt. The backend deduplicates webpages by canonical URL and images by content and source.
+Before the first upload in a batch, the background sets a repeating recovery alarm. If the browser stops the worker mid-upload, the alarm wakes it to resume delivery with the same capture IDs. A failed attempt replaces that alarm with the scheduled retry, and an early wake still respects the retry time. When the queue drains, the alarm is cleared.

@@ -18,9 +18,15 @@ export interface PageImageInput {
   sourceUrl?: string | null
 }
 
-/** Body of `POST /api/ingest/webpage`. */
-export interface WebpageCaptureRequest {
+/** The outbox stamps both fields on new requests. Older queued bodies may lack them. */
+interface CaptureRequest {
   tier: CaptureTier
+  captureId?: string
+  capturedAt?: string
+}
+
+/** Body of `POST /api/ingest/webpage`. */
+export interface WebpageCaptureRequest extends CaptureRequest {
   url: string
   canonicalUrl?: string | null
   referrerUrl?: string | null
@@ -38,8 +44,7 @@ export interface WebpageCaptureRequest {
 }
 
 /** Body of `POST /api/ingest/image`. Send `sha256`, `bytes` (Base64) or both. */
-export interface ImageCaptureRequest {
-  tier: CaptureTier
+export interface ImageCaptureRequest extends CaptureRequest {
   sha256?: string | null
   bytes?: string | null
   url?: string | null

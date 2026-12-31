@@ -28,7 +28,8 @@ const input = useTemplateRef<InstanceType<typeof Input>>('input')
 async function save() {
   if (isSaving.value) return
   savedItemId.value = null
-  const problem = checkSaveUrl(address.value)
+  const submittedAddress = address.value
+  const problem = checkSaveUrl(submittedAddress)
   if (problem !== null) {
     errorMessage.value = problem
     await nextTick()
@@ -38,10 +39,11 @@ async function save() {
   errorMessage.value = ''
   isSaving.value = true
   try {
-    const response = await saveUrlToVault(address.value.trim())
+    const response = await saveUrlToVault(submittedAddress.trim())
     if (response.status === 200 && response.body !== null) {
       savedItemId.value = response.body.id
-      address.value = ''
+      // The owner may already be typing the next address.
+      if (address.value === submittedAddress) address.value = ''
       return
     }
     if (response.status === 401) {

@@ -181,6 +181,12 @@ public sealed class TelegramPollingWorkerTests
         await canceled.Task.WaitAsync(deadline.Token);
         await PollingCompletion(host).WaitAsync(deadline.Token);
 
+        Assert.Equal([3, 6], transport.Notices.Select(TelegramCaptureTests.ReplyTo));
+        Assert.All(transport.Notices, notice =>
+        {
+            Assert.Equal(OwnerId, notice.GetProperty("chat_id").ToString());
+            Assert.DoesNotContain(PrivateContent, notice.GetProperty("text").GetString());
+        });
         var requests = transport.Requests.ToArray();
         Assert.Equal(7, requests.Length);
         Assert.All(requests, request =>
@@ -254,12 +260,18 @@ public sealed class TelegramPollingWorkerTests
     {
         private int count;
         public ConcurrentQueue<PollRequest> Requests { get; } = new();
+        public ConcurrentQueue<JsonElement> Notices { get; } = new();
 
         /// <inheritdoc />
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
-            Requests.Enqueue(new PollRequest(request.RequestUri!, request.Method, json.RootElement.Clone(), Stopwatch.GetTimestamp()));
+            if (request.RequestUri!.AbsolutePath == $"/bot{Token}/sendMessage")
+            {
+                Notices.Enqueue(json.RootElement.Clone());
+                return Response($$$$"""{"ok":true,"result":{"message_id":100,"date":1,"chat":{"id":{{{{OwnerId}}}},"type":"private"}}}""");
+            }
+            Requests.Enqueue(new PollRequest(request.RequestUri, request.Method, json.RootElement.Clone(), Stopwatch.GetTimestamp()));
             return await respond(Interlocked.Increment(ref count), cancellationToken);
         }
     }

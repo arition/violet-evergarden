@@ -18,7 +18,8 @@ defineProps<{ item: LibraryItem }>()
     <span>
       Saved <time :datetime="item.capturedAt">{{ formatLibraryDate(item.capturedAt) }}</time>
     </span>
-    <span v-if="item.expiresAt">
+    <span v-if="item.expiresAt && item.isFavorite">Kept while favorited</span>
+    <span v-else-if="item.expiresAt">
       Expires <time :datetime="item.expiresAt">{{ formatLibraryDate(item.expiresAt) }}</time>
     </span>
   </div>

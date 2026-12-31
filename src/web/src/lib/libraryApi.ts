@@ -55,6 +55,8 @@ export interface ItemCollection {
 
 /** One capture as `GET /api/library/items/{id}` reads it for the item view. */
 export interface LibraryItemDetail extends LibraryItem {
+  /** The owner's plain-text notes, if any. */
+  notes?: string | null
   /** The full extracted Markdown. It comes from a captured page, so treat it as untrusted. */
   readableMarkdown: string | null
   /** Whether a single-file HTML snapshot is stored. Only Vault webpages have one. */
@@ -80,7 +82,7 @@ export interface LibraryFacet {
   itemCount: number
 }
 
-/** All collections and the most used tags. */
+/** Up to 200 collections by name and the most used tags. */
 export interface LibraryFacets {
   collections: LibraryFacet[]
   tags: LibraryFacet[]
@@ -144,22 +146,35 @@ function splitTimestamp(value: string): [number, string] {
 }
 
 /**
- * Combines a fresh first page with the pages already shown.
- *
- * The fresh page replaces everything up to its last item, which drops items that left the
- * filter and adds new arrivals. Older items that were already loaded stay, with their cursor,
- * so "load more" continues where it left off and nothing is shown twice or skipped.
+ * Reads a contiguous range through the oldest item on screen. A burst can fill several new
+ * pages, and promotions can change which items match anywhere in the loaded range. Keep the
+ * previous view intact if any request fails.
  */
-export function mergeFirstPage(current: LibraryPage, fresh: LibraryPage): LibraryPage {
-  const last = fresh.items.at(-1)
-  if (fresh.nextCursor === null || last === undefined) {
-    return fresh
-  }
-  const freshIds = new Set(fresh.items.map((item) => item.id))
-  const olderLoaded = current.items.filter(
-    (item) => !freshIds.has(item.id) && compareLibraryOrder(item, last) > 0,
-  )
-  return olderLoaded.length === 0
-    ? fresh
-    : { items: [...fresh.items, ...olderLoaded], nextCursor: current.nextCursor }
+export async function refreshLibraryPages(
+  current: LibraryPage,
+  readPage: (cursor: string | null) => Promise<LibraryPage | null>,
+): Promise<LibraryPage | null> {
+  const oldest = current.items.at(-1)
+  const items: LibraryItem[] = []
+  let cursor: string | null = null
+  do {
+    const page = await readPage(cursor)
+    if (page === null || oldest === undefined) return page
+    const last = page.items.at(-1)
+    if (last === undefined) return { items, nextCursor: null }
+    const order = compareLibraryOrder(last, oldest)
+    if (order > 0 && current.nextCursor !== null) {
+      // Leave older items for Load More. If the old boundary itself left the filter, use
+      // the full fresh page and its cursor so the cursor always follows the last item shown.
+      const boundary = page.items.findIndex((item) => item.id === oldest.id)
+      if (boundary !== -1) {
+        items.push(...page.items.slice(0, boundary + 1))
+        return { items, nextCursor: current.nextCursor }
+      }
+    }
+    items.push(...page.items)
+    cursor = page.nextCursor
+    if (order >= 0) break
+  } while (cursor !== null)
+  return { items, nextCursor: cursor }
 }

@@ -1,58 +1,64 @@
 import { describe, expect, it } from 'vitest'
-import { mergeFirstPage } from '@/lib/libraryApi'
+import { refreshLibraryPages } from '@/lib/libraryApi'
 import { libraryItem } from '@/test/libraryApp'
 
-const titles = (page: { items: { title: string | null }[] }) => page.items.map((item) => item.title)
+describe('refreshLibraryPages', () => {
+  it('keeps the loaded range and its cursor when arrivals fill more than one page', async () => {
+    const arrivals = ['New', 'Also new', 'Between pages'].map((title) => libraryItem({ title }))
+    const shown = [libraryItem({ title: 'A' }), libraryItem({ title: 'B' })]
+    const older = libraryItem({ title: 'Not loaded yet' })
+    const refreshed = await refreshLibraryPages(
+      { items: shown, nextCursor: 'after-b' },
+      async (cursor) => {
+        if (cursor === null) return { items: arrivals.slice(0, 2), nextCursor: 'after-two' }
+        if (cursor === 'after-two') {
+          return { items: [arrivals[2]!, shown[0]!], nextCursor: 'after-a' }
+        }
+        return { items: [shown[1]!, older], nextCursor: null }
+      },
+    )
 
-describe('mergeFirstPage', () => {
-  it('puts arrivals first and keeps older loaded pages with their cursor', () => {
-    const [a, b, c, d] = ['A', 'B', 'C', 'D'].map((title) => libraryItem({ title }))
-    const arrival = libraryItem({ title: 'New', capturedAt: '2030-01-01T00:00:00Z' })
+    expect(refreshed).toEqual({ items: [...arrivals, ...shown], nextCursor: 'after-b' })
+  })
 
-    const merged = mergeFirstPage(
+  it('drops an item that left the filter on a later page even when the first page is unchanged', async () => {
+    const [a, b, c, d, e] = ['A', 'B', 'C', 'D', 'E'].map((title) => libraryItem({ title }))
+    const refreshed = await refreshLibraryPages(
       { items: [a!, b!, c!, d!], nextCursor: 'after-d' },
-      { items: [arrival, a!, b!], nextCursor: 'after-b' },
+      async (cursor) =>
+        cursor === null
+          ? { items: [a!, b!], nextCursor: 'after-b' }
+          : { items: [c!, e!], nextCursor: 'after-e' },
     )
 
-    expect(titles(merged)).toEqual(['New', 'A', 'B', 'C', 'D'])
-    expect(merged.nextCursor).toBe('after-d')
+    expect(refreshed).toEqual({ items: [a, b, c, e], nextCursor: 'after-e' })
   })
 
-  it('drops items that left the filter within the refreshed range', () => {
-    const [a, b, c] = ['A', 'B', 'C'].map((title) => libraryItem({ title }))
-
-    const merged = mergeFirstPage(
-      { items: [a!, b!, c!], nextCursor: 'after-c' },
-      { items: [a!, c!], nextCursor: 'after-c' },
-    )
-
-    expect(titles(merged)).toEqual(['A', 'C'])
-    expect(merged.nextCursor).toBe('after-c')
-  })
-
-  it('uses the fresh page alone when it reaches the end of the library', () => {
+  it('uses the fresh page alone when it reaches the end of the library', async () => {
     const [a, b] = ['A', 'B'].map((title) => libraryItem({ title }))
 
-    expect(
-      mergeFirstPage({ items: [a!, b!], nextCursor: null }, { items: [b!], nextCursor: null }),
-    ).toEqual({
-      items: [b],
-      nextCursor: null,
-    })
+    const refreshed = await refreshLibraryPages(
+      { items: [a!, b!], nextCursor: null },
+      async () => ({ items: [b!], nextCursor: null }),
+    )
+    expect(refreshed).toEqual({ items: [b], nextCursor: null })
   })
 
-  it('orders items captured in the same millisecond by their microseconds', () => {
+  it('orders items captured in the same millisecond by their microseconds', async () => {
     const later = libraryItem({ title: 'Later', capturedAt: '2026-05-01T10:00:00.1234569+00:00' })
     const earlier = libraryItem({
       title: 'Earlier',
       capturedAt: '2026-05-01T10:00:00.1234561+00:00',
     })
 
-    const merged = mergeFirstPage(
+    const refreshed = await refreshLibraryPages(
       { items: [later, earlier], nextCursor: 'after-earlier' },
-      { items: [later], nextCursor: 'after-later' },
+      async (cursor) =>
+        cursor === null
+          ? { items: [later], nextCursor: 'after-later' }
+          : { items: [earlier], nextCursor: 'after-earlier' },
     )
 
-    expect(titles(merged)).toEqual(['Later', 'Earlier'])
+    expect(refreshed).toEqual({ items: [later, earlier], nextCursor: 'after-earlier' })
   })
 })

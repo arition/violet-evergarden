@@ -112,6 +112,31 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.CaptureReceipt", b =>
+                {
+                    b.Property<Guid>("CaptureId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("capture_id");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<DateTimeOffset>("IngestedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ingested_at")
+                        .HasDefaultValueSql("statement_timestamp()");
+
+                    b.Property<Guid>("ItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("item_id");
+
+                    b.HasKey("CaptureId");
+
+                    b.ToTable("capture_receipts", (string)null);
+                });
+
             modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.Collection", b =>
                 {
                     b.Property<Guid>("Id")

@@ -39,6 +39,9 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
     /// <summary>Captured webpages and standalone images (<c>items</c>).</summary>
     public DbSet<Item> Items => Set<Item>();
 
+    /// <summary>Successful outbox deliveries, keyed by the client's capture ID.</summary>
+    internal DbSet<CaptureReceipt> CaptureReceipts => Set<CaptureReceipt>();
+
     /// <summary>Snapshot requests created by Stream-to-Vault promotion (<c>vault_snapshot_requests</c>).</summary>
     public DbSet<VaultSnapshotRequest> VaultSnapshotRequests => Set<VaultSnapshotRequest>();
 
@@ -196,6 +199,14 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
                     coalesce(readable_markdown, '') || ' ' || coalesce(notes, ''))
                 """, stored: true);
         item.HasIndex(SearchVectorPropertyName).HasMethod("gin");
+
+        var receipt = modelBuilder.Entity<CaptureReceipt>();
+        receipt.ToTable("capture_receipts");
+        receipt.HasKey(x => x.CaptureId);
+        receipt.Property(x => x.CaptureId).HasColumnName("capture_id").ValueGeneratedNever();
+        receipt.Property(x => x.ItemId).HasColumnName("item_id");
+        receipt.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+        receipt.Property(x => x.IngestedAt).HasColumnName("ingested_at").HasDefaultValueSql("statement_timestamp()");
 
         var snapshotRequest = modelBuilder.Entity<VaultSnapshotRequest>();
         snapshotRequest.ToTable("vault_snapshot_requests", table =>

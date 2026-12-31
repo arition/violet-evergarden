@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser'
 import { preflightRoute } from '@/lib/captureContract'
+import type { PreflightResult } from '@/lib/captureContract'
 import type { PairingView } from '@/lib/extensionStatus'
 import type { ServerOrigin } from '@/lib/serverOrigin'
 import { isDeviceToken, readDeviceName } from '@/lib/pairingInput'
@@ -42,6 +43,16 @@ export type PairingPollResult =
   | { state: 'none' | 'waiting' | 'expired' | 'redirected' }
   | { state: 'paired'; connection: DeviceConnection }
 
+/**
+ * Each run shares one poll. Replacing the run invalidates late replies, including a waiting
+ * reply that would otherwise put a cancelled proof back into storage.
+ */
+interface PairingRun {
+  poll: Promise<PairingPollResult> | null
+}
+
+let pairingRun: PairingRun = { poll: null }
+
 const pendingPairingKey = 'violet:pendingPairing'
 const pairingTimeoutMs = 15_000
 /** The backend asks extensions to poll the exchange no more than once every five seconds. */
@@ -70,6 +81,7 @@ export function approvalPageUrl(pairing: PairingView): string {
  * extension. Only the approval code goes into the tab's URL.
  */
 export async function startPairing(
+  run: PairingRun,
   server: ServerOrigin,
   deviceNameInput: string,
   now: number,
@@ -78,7 +90,9 @@ export async function startPairing(
   if (deviceName === null) {
     return { ok: false, problem: 'invalid-name', retryAfterSeconds: null }
   }
-  await cancelPairing()
+  if (run !== pairingRun) {
+    return { ok: false, problem: 'expired', retryAfterSeconds: null }
+  }
   const result = await postToServer<unknown>(server.origin, '/api/auth/devices/pair-request', {
     body: JSON.stringify({ name: deviceName }),
     readBody: true,
@@ -94,6 +108,9 @@ export async function startPairing(
       retryAfterSeconds: result.retryAfterSeconds,
     }
   }
+  if (run !== pairingRun) {
+    return { ok: false, problem: 'expired', retryAfterSeconds: null }
+  }
   const challenge = readChallenge(result.body)
   if (challenge === null) {
     return { ok: false, problem: 'refused', retryAfterSeconds: null }
@@ -106,14 +123,17 @@ export async function startPairing(
     expiresAt: challenge.expiresAt,
     nextPollAt: now + pollIntervalMs,
   }
-  await browser.storage.session.set({ [pendingPairingKey]: pending })
   // Chrome fires alarms at most every 30 seconds; settings polls faster while it is open.
-  await browser.alarms.create(pairingPollAlarm, { periodInMinutes: 0.5 })
+  await Promise.all([
+    browser.storage.session.set({ [pendingPairingKey]: pending }),
+    browser.alarms.create(pairingPollAlarm, { periodInMinutes: 0.5 }),
+  ])
+  if (run !== pairingRun) {
+    return { ok: false, problem: 'expired', retryAfterSeconds: null }
+  }
   await browser.tabs.create({ url: approvalPageUrl(pending) })
   return { ok: true }
 }
-
-let runningPoll: Promise<PairingPollResult> | null = null
 
 /**
  * Checks once whether the owner approved the pending pairing, and stores the Device Token when
@@ -124,16 +144,22 @@ export function pollPairing(
   now: number,
   createPairingId: () => string,
 ): Promise<PairingPollResult> {
-  runningPoll ??= exchangeOnce(now, createPairingId).finally(() => {
-    runningPoll = null
+  const run = pairingRun
+  run.poll ??= exchangeOnce(now, createPairingId).finally(() => {
+    run.poll = null
   })
-  return runningPoll
+  return run.poll
 }
 
-/** Drops the pending pairing and its poll alarm. */
+/** Invalidates outstanding requests before clearing the proof and its alarm. */
 export async function cancelPairing() {
-  await browser.storage.session.remove(pendingPairingKey)
-  await browser.alarms.clear(pairingPollAlarm)
+  const run: PairingRun = { poll: null }
+  pairingRun = run
+  await Promise.all([
+    browser.storage.session.remove(pendingPairingKey),
+    browser.alarms.clear(pairingPollAlarm),
+  ])
+  return run
 }
 
 /**
@@ -141,6 +167,7 @@ export async function cancelPairing() {
  * preflight, which sends no capture data and only needs the `capture` scope.
  */
 export async function saveManualToken(
+  run: PairingRun,
   server: ServerOrigin,
   deviceNameInput: string,
   token: string,
@@ -155,7 +182,11 @@ export async function saveManualToken(
   if (!isDeviceToken(trimmedToken)) {
     return { ok: false, problem: 'invalid-token', retryAfterSeconds: null }
   }
-  const result = await postToServer(server.origin, preflightRoute, {
+  if (run !== pairingRun) {
+    return { ok: false, problem: 'expired', retryAfterSeconds: null }
+  }
+  const result = await postToServer<PreflightResult>(server.origin, preflightRoute, {
+    readBody: true,
     body: '{}',
     token: trimmedToken,
     timeoutMs: pairingTimeoutMs,
@@ -181,8 +212,10 @@ export async function saveManualToken(
     token: trimmedToken,
     connectedAt: now,
   }
-  await cancelPairing()
-  await saveConnection(connection)
+  if (run !== pairingRun) {
+    return { ok: false, problem: 'expired', retryAfterSeconds: null }
+  }
+  await saveConnection(connection, result.body?.visualSnapshotsEnabled)
   return { ok: true, connection }
 }
 
@@ -191,7 +224,11 @@ async function exchangeOnce(
   now: number,
   createPairingId: () => string,
 ): Promise<PairingPollResult> {
+  const run = pairingRun
   const pending = await loadPendingPairing()
+  if (run !== pairingRun) {
+    return { state: 'none' }
+  }
   if (pending === null) {
     // Session storage is cleared on browser restart, but the poll alarm can outlive it.
     await browser.alarms.clear(pairingPollAlarm)
@@ -213,6 +250,9 @@ async function exchangeOnce(
       timeoutMs: pairingTimeoutMs,
     },
   )
+  if (run !== pairingRun) {
+    return { state: 'none' }
+  }
   if (result.kind === 'redirected') {
     await cancelPairing()
     return { state: 'redirected' }
@@ -228,7 +268,10 @@ async function exchangeOnce(
         token: grant.token,
         connectedAt: now,
       }
-      await cancelPairing()
+      const completed = await cancelPairing()
+      if (completed !== pairingRun) {
+        return { state: 'none' }
+      }
       await saveConnection(connection)
       return { state: 'paired', connection }
     }

@@ -19,7 +19,7 @@ public sealed class OwnerCurationEndpointsTests
     private static readonly DateTimeOffset Start = new(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
 
     /// <summary>
-    /// Promotion keeps the item and clears its expiry. Manual and AI assignments of the same tag stay separate until the AI one is
+    /// Promotion preserves the favorite and notes and clears expiry. Manual and AI assignments of the same tag stay separate until the AI one is
     /// accepted, and removal touches only the named provenance.
     /// </summary>
     [Fact]
@@ -34,12 +34,23 @@ public sealed class OwnerCurationEndpointsTests
         var (itemId, harbor) = await SeedStreamItemAsync(database);
         var path = $"{ItemsPath}/{itemId}";
 
+        // The notes editor must also accept saves longer than the ordinary 8 KiB curation limit.
+        var notes = new string('深', 10_000);
+        await AssertStatusAsync(HttpStatusCode.NoContent,
+            SendAsync(client, HttpMethod.Put, $"{path}/favorite", session, content: Json(new { isFavorite = true })));
+        await AssertStatusAsync(HttpStatusCode.NoContent,
+            SendAsync(client, HttpMethod.Put, $"{path}/notes", session, content: Json(new { notes })));
         await AssertStatusAsync(HttpStatusCode.NoContent, SendAsync(client, HttpMethod.Put, $"{path}/promote", session));
         await AssertStatusAsync(HttpStatusCode.NoContent, SendAsync(client, HttpMethod.Put, $"{path}/promote", session));
         var promoted = await ReadItemAsync(client, session, itemId);
         Assert.Equal(itemId, promoted.GetProperty("id").GetGuid());
         Assert.Equal("Vault", promoted.GetProperty("tier").GetString());
         Assert.Equal(JsonValueKind.Null, promoted.GetProperty("expiresAt").ValueKind);
+        Assert.True(promoted.GetProperty("isFavorite").GetBoolean());
+        Assert.Equal(notes, promoted.GetProperty("notes").GetString());
+        await AssertStatusAsync(HttpStatusCode.NoContent,
+            SendAsync(client, HttpMethod.Put, $"{path}/notes", session, content: Json(new { notes = "" })));
+        Assert.Equal(JsonValueKind.Null, (await ReadItemAsync(client, session, itemId)).GetProperty("notes").ValueKind);
         await using (var db = database.CreateContext())
         {
             var job = await db.EnrichmentJobs.AsNoTracking().SingleAsync(job => job.ItemId == itemId, TestCancellation);
@@ -112,6 +123,7 @@ public sealed class OwnerCurationEndpointsTests
             Assert.Equal([itemId], await ListIdsAsync(client, session, $"{ItemsPath}?collection={collectionId}"));
         }
         Assert.Equal([("Boards", 1), ("Shelf", 1)], await ListCollectionsAsync(client, session));
+        Assert.Equal([("Shelf", 1)], await ListCollectionsAsync(client, session, "?offset=1"));
         Assert.Equal(storedFiles, ListBlobFiles(blobs));
         Assert.Equal(storedRows, await CountMediaRowsAsync(database));
 
@@ -169,6 +181,8 @@ public sealed class OwnerCurationEndpointsTests
         (HttpMethod Method, string Route, object? Body)[] writes =
         [
             (HttpMethod.Put, $"{path}/promote", null),
+            (HttpMethod.Put, $"{path}/favorite", new { isFavorite = true }),
+            (HttpMethod.Put, $"{path}/notes", new { notes = "At low tide" }),
             (HttpMethod.Post, $"{path}/tags/manual", new { name = "pier" }),
             (HttpMethod.Put, $"{path}/tags/ai/{harbor}/accept", null),
             (HttpMethod.Delete, $"{path}/tags/ai/{harbor}", null),
@@ -258,10 +272,10 @@ public sealed class OwnerCurationEndpointsTests
         return await response.Content.ReadFromJsonAsync<JsonElement>(TestCancellation);
     }
 
-    /// <summary>Lists every collection's name and item count in response order.</summary>
-    private static async Task<(string?, int)[]> ListCollectionsAsync(HttpClient client, string session)
+    /// <summary>Reads the names and counts from one page in response order.</summary>
+    private static async Task<(string?, int)[]> ListCollectionsAsync(HttpClient client, string session, string query = "")
     {
-        using var response = await GetAsync(client, CollectionsPath, session, TestCancellation);
+        using var response = await GetAsync(client, CollectionsPath + query, session, TestCancellation);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var collections = await response.Content.ReadFromJsonAsync<JsonElement>(TestCancellation);
         return [.. collections.EnumerateArray().Select(collection =>

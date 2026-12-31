@@ -45,11 +45,8 @@ public sealed class ItemDeletion(VioletDbContext db, BlobReferenceStore referenc
         await items.ExecuteDeleteAsync(cancellationToken);
 
         var candidateAssetIds = candidateAssets.Select(asset => asset.Id).ToArray();
-        var orphanedAssets = db.Assets.Where(asset => candidateAssetIds.Contains(asset.Id) &&
-            !db.Items.Any(item => item.PrimaryAssetId == asset.Id) && !db.ItemAssets.Any(link => link.AssetId == asset.Id));
-        var removedAssets = await orphanedAssets.Select(asset => new { asset.Sha256, asset.ThumbnailBlob }).ToArrayAsync(cancellationToken);
-        await orphanedAssets.ExecuteDeleteAsync(cancellationToken);
-        return [.. snapshotDigests.Concat(GetAssetDigests(removedAssets.Select(asset => (asset.Sha256, asset.ThumbnailBlob)))).Distinct()];
+        var removed = await references.RemoveOrphanedAssetsAsync(candidateAssetIds, cancellationToken);
+        return [.. snapshotDigests.Concat(removed).Distinct()];
     }
 
     /// <summary>Rechecks each candidate under a fresh digest lock after the metadata transaction commits.</summary>

@@ -122,7 +122,7 @@ const { isPending: isLiveRefreshScheduled, start: startLiveRefresh } = useTimeou
   { immediate: false },
 )
 
-/** Schedules a coalesced refresh of the first page and sidebar counts if none is pending. */
+/** Schedules one refresh of the loaded range and sidebar counts for a burst of events. */
 function scheduleLiveRefresh() {
   if (!isLiveRefreshScheduled.value) {
     startLiveRefresh()

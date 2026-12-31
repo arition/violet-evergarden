@@ -6,7 +6,7 @@ namespace Violet.Api;
 /// <summary>Request shapes, limits and replies shared by the owner and local Development curation routes.</summary>
 internal static class CurationInput
 {
-    /// <summary>Largest curation request body, in bytes.</summary>
+    /// <summary>Default curation request limit, in bytes. Notes use a larger limit.</summary>
     internal const int MaxBodyBytes = 8 * 1024;
 
     /// <summary>Returns 204 when the target existed or 404 when it was missing.</summary>
@@ -30,6 +30,15 @@ internal static class CurationInput
     /// <summary>Rejects a tag provenance segment other than <c>manual</c> or <c>ai</c>.</summary>
     internal static IResult InvalidTagSource() =>
         Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: "Tag source must be manual or ai.");
+
+    /// <summary>Requires an explicit flag so an incomplete request cannot remove expiry protection.</summary>
+    internal static async Task<IResult> SetFavoriteAsync(Guid itemId, FavoriteRequest request, CurationService curation,
+        CancellationToken cancellationToken) => request.IsFavorite is { } isFavorite
+            ? NoContentOrNotFound(await curation.SetFavoriteAsync(itemId, isFavorite, cancellationToken))
+            : Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: "isFavorite is required.");
+
+    /// <summary>The owner's new favorite setting.</summary>
+    internal sealed record FavoriteRequest(bool? IsFavorite);
 
     /// <summary>A collection or manual tag label supplied by the owner.</summary>
     internal sealed record NameRequest(string? Name);

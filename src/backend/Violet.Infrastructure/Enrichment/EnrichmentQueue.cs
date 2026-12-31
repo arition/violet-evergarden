@@ -24,7 +24,9 @@ public sealed class EnrichmentQueue(VioletDbContext db)
                 INSERT INTO enrichment_jobs (id, pass, asset_id, state, attempt_count, created_at, available_at)
                 SELECT gen_random_uuid(), 'Local', asset_id, 'Pending', 0, statement_timestamp(), statement_timestamp()
                 FROM unnest({assetIds}::uuid[]) AS assets(asset_id)
-                ON CONFLICT (asset_id) DO NOTHING
+                ON CONFLICT (asset_id) DO UPDATE
+                SET state = 'Pending', attempt_count = 0, available_at = statement_timestamp(), last_error = NULL
+                WHERE enrichment_jobs.state = 'Failed'
                 """, cancellationToken);
         }
         if (vaultItemId is { } itemId)
@@ -32,17 +34,15 @@ public sealed class EnrichmentQueue(VioletDbContext db)
             await db.Database.ExecuteSqlAsync($"""
                 INSERT INTO enrichment_jobs (id, pass, item_id, state, attempt_count, created_at, available_at)
                 VALUES (gen_random_uuid(), 'Deep', {itemId}, 'Pending', 0, statement_timestamp(), statement_timestamp())
-                ON CONFLICT (item_id) DO NOTHING
+                ON CONFLICT (item_id) DO UPDATE
+                SET state = 'Pending', attempt_count = 0, available_at = statement_timestamp(),
+                    lease_id = NULL, lease_expires_at = NULL, last_error = NULL
+                WHERE {shouldRefreshDeep} OR enrichment_jobs.state = 'Failed'
                 """, cancellationToken);
             if (shouldRefreshDeep)
             {
-                // Take away the old lease in the capture transaction, after the item write.
-                await db.Database.ExecuteSqlAsync($"""
-                    UPDATE enrichment_jobs
-                    SET state = 'Pending', attempt_count = 0, available_at = statement_timestamp(),
-                        lease_id = NULL, lease_expires_at = NULL, last_error = NULL
-                    WHERE item_id = {itemId}
-                    """, cancellationToken);
+                // The old vectors describe different content. Hide them even if the provider stays offline.
+                await db.TextEmbeddings.Where(row => row.ItemId == itemId).ExecuteDeleteAsync(cancellationToken);
             }
         }
     }

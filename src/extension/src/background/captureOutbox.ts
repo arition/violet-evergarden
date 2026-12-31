@@ -33,7 +33,7 @@ interface OutboxEntry {
   pairingId: string
   kind: CaptureKind
   byteSize: number
-  /** Set once the server refuses the capture for good. */
+  /** Keeps a refusal out of automatic delivery. */
   quarantine: QuarantineReason | null
 }
 
@@ -91,8 +91,17 @@ export class CaptureOutbox {
    * The size check and the write share one transaction, so concurrent callers cannot push the
    * outbox past its limits. A full outbox refuses the new capture and keeps older ones.
    */
-  async enqueue(binding: OutboxBinding, capture: QueuedCapture): Promise<EnqueueResult> {
-    const body = JSON.stringify(capture.request)
+  async enqueue(
+    binding: OutboxBinding,
+    capture: QueuedCapture,
+    now = Date.now(),
+  ): Promise<EnqueueResult> {
+    // The serialized body survives retries, worker restarts and adoption by another pairing.
+    const body = JSON.stringify({
+      ...capture.request,
+      captureId: crypto.randomUUID(),
+      capturedAt: new Date(now).toISOString(),
+    })
     const byteSize = new TextEncoder().encode(body).byteLength
     if (byteSize > this.limits.maxEntryBytes) {
       return { ok: false, reason: 'too-large' }
@@ -153,7 +162,7 @@ export class CaptureOutbox {
     await this.deleteEntries([seq])
   }
 
-  /** Keeps a refused capture out of delivery until the owner discards it. */
+  /** Keeps a refused capture out of automatic delivery. */
   async quarantine(seq: number, reason: QuarantineReason) {
     const transaction = this.database.transaction(entryStore, 'readwrite')
     const done = complete(transaction)
@@ -210,6 +219,22 @@ export class CaptureOutbox {
     return adopted.length
   }
 
+  /** Lets the owner retry conflicts without changing any saved bytes or other refusals. */
+  async retryConflicts(binding: OutboxBinding): Promise<number> {
+    const transaction = this.database.transaction(entryStore, 'readwrite')
+    const done = complete(transaction)
+    const entries = transaction.objectStore(entryStore)
+    const rows = await settle<OutboxEntry[]>(entries.index(pairingIndex).getAll(binding.pairingId))
+    const conflicts = rows.filter(
+      (entry) => isBoundTo(entry, binding) && entry.quarantine === 'conflict',
+    )
+    for (const entry of conflicts) {
+      entries.put({ ...entry, quarantine: null })
+    }
+    await done
+    return conflicts.length
+  }
+
   /** Deletes every capture for a server origin that is not bound to the current pairing. */
   async discardHeld(serverOrigin: string, binding: OutboxBinding | null): Promise<number> {
     const entries = await this.readEntries()
@@ -255,7 +280,7 @@ export class CaptureOutbox {
 }
 
 /** Whether an entry belongs to exactly this server origin and pairing. */
-function isBoundTo(entry: OutboxEntry, binding: OutboxBinding): boolean {
+export function isBoundTo(entry: OutboxBinding, binding: OutboxBinding): boolean {
   return entry.serverOrigin === binding.serverOrigin && entry.pairingId === binding.pairingId
 }
 

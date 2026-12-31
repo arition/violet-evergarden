@@ -1,4 +1,3 @@
-using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using Violet.Infrastructure.Ingestion;
@@ -7,7 +6,8 @@ using Violet.Infrastructure.UrlCapture;
 namespace Violet.Api;
 
 /// <summary>Saves supported messages from the private owner chat and links to the committed capture.</summary>
-internal sealed class TelegramCaptureHandler(BareUrlCaptureService urls, CaptureService images, TelegramItemReplies replies)
+internal sealed class TelegramCaptureHandler(BareUrlCaptureService urls, CaptureService captures, TelegramItemReplies replies,
+    TelegramUpdateAttempt attempt)
 {
     private const int CaptureTimeoutSeconds = 30;
 
@@ -25,27 +25,20 @@ internal sealed class TelegramCaptureHandler(BareUrlCaptureService urls, Capture
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(CaptureTimeoutSeconds));
-        CaptureResult saved;
-        try
+        var captureId = transport.CaptureId(message);
+        attempt.SavingCapture = true;
+        // Telegram may redeliver a committed save after the original file or page has disappeared.
+        var saved = await captures.FindReceiptAsync(captureId, deadline.Token);
+        if (saved is null && image is not null)
         {
-            if (image is not null)
-            {
-                var bytes = await transport.DownloadAsync(image.FileId, image.DeclaredByteSize, CaptureService.MaxImageBytes, deadline.Token);
-                saved = await images.SaveUploadedImageAsync(bytes, image.MimeType, deadline.Token);
-            }
-            else
-            {
-                saved = await urls.SaveAsync(url, deadline.Token);
-            }
+            var bytes = await transport.DownloadAsync(image.FileId, image.DeclaredByteSize, CaptureService.MaxImageBytes, deadline.Token);
+            saved = await captures.SaveUploadedImageAsync(bytes, image.MimeType, deadline.Token, captureId);
         }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is
-            (CaptureRejectedException or UrlCaptureException or ApiRequestException or RequestException or HttpRequestException or
-                InvalidDataException or IOException or OperationCanceledException))
-        {
-            await transport.ReplyAsync(message, "Could not save to Vault.", null, cancellationToken);
-            return;
-        }
+        saved ??= await urls.SaveAsync(url, deadline.Token, captureId);
 
+        // If the rich reply fails, a plain confirmation is enough. Do not repeat the save.
+        attempt.SavingCapture = false;
+        attempt.Notice = "Saved to Vault.";
         await replies.SendSavedItemAsync(message, saved.Id, url, transport, cancellationToken);
     }
 

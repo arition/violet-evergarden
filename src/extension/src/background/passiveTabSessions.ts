@@ -12,6 +12,8 @@ import type {
   PassiveSessionReply,
 } from '@/lib/passiveObservation'
 import { hasWebsiteAccess } from '@/lib/websiteAccess'
+import type { OutboxBinding } from './captureOutbox'
+import { bindingOf, loadConnection } from './deviceConnection'
 import { inspectImageBytes } from './imageBytes'
 
 /** Built content script that observes pages, injected only into tabs the policy allows. */
@@ -22,12 +24,13 @@ export interface PassiveCaptureGate {
   passiveCaptureFor(
     tab: Pick<Browser.tabs.Tab, 'url' | 'incognito'>,
   ): Promise<PassiveCaptureDecision>
-  queueCapture(capture: QueuedCapture): Promise<{ ok: boolean }>
+  queueCapture(capture: QueuedCapture, expected: OutboxBinding): Promise<{ ok: boolean }>
 }
 
 /** One running observer: the document it lives in and what it may capture. */
 interface PassiveSession {
   id: string
+  binding: OutboxBinding
   /** Chromium's ID of the document the observer runs in. Firefox does not report one. */
   documentId: string | undefined
   mode: Exclude<PassiveObservationMode, 'none'>
@@ -119,6 +122,23 @@ export class PassiveTabSessions {
     await Promise.all([...tabIds].map((tabId) => this.observeTab(tabId)))
   }
 
+  /** Stop pending reads and restart dwell time under the new pairing. */
+  async restartForPairing() {
+    const previous = [...this.sessions]
+    this.sessions.clear()
+    this.queuedImages.clear()
+    await Promise.all(
+      previous.map(([tabId, session]) =>
+        this.command(tabId, session, {
+          type: 'passive/policy',
+          sessionId: session.id,
+          capture: 'none',
+        }),
+      ),
+    )
+    await this.observeFocusedTab()
+  }
+
   /** Starts observing the active tab of the window that just gained focus. */
   async observeFocusedTab() {
     const active = await findFocusedActiveTab()
@@ -147,13 +167,15 @@ export class PassiveTabSessions {
     }
     const requestUrl = request.type === 'passive/image' ? request.pageUrl : request.url
     if (request.type === 'passive/hello') {
+      const connection = await loadConnection()
       const mode = await this.evaluateDocument(tabId, sender, requestUrl, false)
-      if (mode === 'none') {
+      if (connection === null || mode === 'none') {
         this.sessions.delete(tabId)
         return stopped
       }
       const session: PassiveSession = {
         id: this.createSessionId(),
+        binding: bindingOf(connection),
         documentId: sender.documentId,
         mode,
       }
@@ -199,7 +221,7 @@ export class PassiveTabSessions {
     session.mode = mode
     const mayQueue =
       prepared !== null && (request.type === 'passive/page' || mode === 'pages-and-images')
-    const queued = mayQueue && (await this.gate.queueCapture(prepared.capture)).ok
+    const queued = mayQueue && (await this.gate.queueCapture(prepared.capture, session.binding)).ok
     if (queued && prepared.imageKey !== null) {
       this.rememberImage(prepared.imageKey)
     }

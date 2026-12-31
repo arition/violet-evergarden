@@ -26,16 +26,16 @@ For interactive debugging, start the stack with `pnpm stack:up` (`VIOLET_E2E_SKI
 
 The app calls the owner auth routes described in the [backend README](../backend/README.md#owner-browser-sessions). It must be served from the same HTTPS origin as `OwnerAuth__Origin`: requests are same-origin, the browser sends the `Origin` header the backend checks, and the session lives in the backend's `HttpOnly` cookie. The app stores no credential, setup token, TOTP key, or pairing code in browser storage. On a page that is not a secure context, the screens show a notice instead of their forms.
 
-| Route         | Purpose                                                                                   |
-| ------------- | ----------------------------------------------------------------------------------------- |
-| `/`           | The library workspace, described below.                                                   |
-| `/items/{id}` | One capture: reader text, archived snapshot, screenshot, promotion, tags and collections. |
-| `/login`      | Password sign-in, with an authenticator code step when TOTP is on, or passkey sign-in.    |
-| `/setup`      | First-run owner setup with the operator's setup token. Linked from `/login`.              |
-| `/security`   | Turn on authenticator codes, register passkeys, and sign out.                             |
-| `/pair`       | Approve a browser extension's pairing request.                                            |
-| `/save`       | Save a page address or an image to Vault.                                                 |
-| `/settings`   | Capture settings, AI providers, and paired devices.                                       |
+| Route         | Purpose                                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------- |
+| `/`           | The library workspace, described below.                                                       |
+| `/items/{id}` | One capture: reader, snapshot, screenshot, promotion, favorites, notes, tags and collections. |
+| `/login`      | Password sign-in, with an authenticator code step when TOTP is on, or passkey sign-in.        |
+| `/setup`      | First-run owner setup with the operator's setup token. Linked from `/login`.                  |
+| `/security`   | Turn on authenticator codes, register passkeys, and sign out.                                 |
+| `/pair`       | Approve a browser extension's pairing request.                                                |
+| `/save`       | Save a page address or an image to Vault.                                                     |
+| `/settings`   | Capture settings, AI providers, and paired devices.                                           |
 
 The backend has no route that reports whether setup has happened, so `/login` always shows the setup link. Setup sends the token only in the `X-Violet-Setup-Token` header; the backend refuses it once the owner exists.
 
@@ -59,9 +59,9 @@ An extension should open `/pair#code=<approvalCode>`. Browsers do not send the f
 | `collection` | A collection UUID from the sidebar                          |
 | `tag`        | A tag UUID from the sidebar, used when no collection is set |
 
-Unknown values fall back to the defaults. Switching layout does not reload items. The sidebar lists collections and tags with their item counts; on narrow screens a button opens it. The plus button ("New collection") opens a dialog for a name of up to 256 characters. Each collection's menu also opens with Enter or Space and offers Rename… and Delete…. Deleting asks for confirmation, removes only the collection and its memberships, and returns to all items if that collection was on screen. Every change reloads the sidebar counts. Item titles link to the captured original only when its URL is `http` or `https`, and open it in a new tab without a referrer. Excerpts are shown as plain text. Thumbnails come from `/api/media/{assetId}/thumbnail` with the session cookie.
+Unknown values fall back to the defaults. Switching layout does not reload items. The sidebar lists the first 200 collections by name and up to 100 tags with their item counts; on narrow screens a button opens it. The plus button ("New collection") opens a dialog for a name of up to 256 characters. Each collection's menu also opens with Enter or Space and offers Rename… and Delete…. Deleting asks for confirmation, removes only the collection and its memberships, and returns to all items if that collection was on screen. Every change reloads the sidebar counts. Item titles link to the captured original only when its URL is `http` or `https`, and open it in a new tab without a referrer. Excerpts are shown as plain text. Thumbnails come from `/api/media/{assetId}/thumbnail` with the session cookie.
 
-The page listens to `/api/events/stream`. A notice schedules a refresh of the first page and the sidebar counts 400 ms later, and further notices in that window share it. The refresh keeps the pages already loaded and their cursor, so "Load More" neither repeats nor skips items. New items fade in; with reduced motion they appear without moving. The browser reconnects a dropped stream by itself. If the server refuses the stream or errors repeat, the page checks the session: it returns to sign-in if the session has ended, and otherwise reconnects after 2 seconds, doubling the wait up to a minute. A reconnect also refreshes, because the backend does not replay missed notices.
+The page listens to `/api/events/stream`. Notices within 400 ms share one refresh of the feed and sidebar counts. The feed reads from the newest capture through the oldest one already shown, even if several pages arrived at once. It replaces the visible list only after the whole range loads. If a request fails, the previous list and its cursor stay in place. New items fade in; with reduced motion they appear without moving. The browser reconnects a dropped stream by itself. If the server refuses the stream or errors repeat, the page checks the session: it returns to sign-in if the session has ended, and otherwise reconnects after 2 seconds, doubling the wait up to a minute. A reconnect also refreshes, because the backend does not replay missed notices.
 
 ## Search
 
@@ -85,7 +85,9 @@ The search stays out of the address bar and browser storage. The tab keeps the l
 - **Snapshot** asks `POST /api/auth/signed-links/snapshot/{id}` for a link each time the tab opens. The page frames the link only if it resolves to this origin with `/api/snapshots/{id}/raw` for the item on screen and only `exp` and `sig` parameters; any other answer shows an error without displaying the URL. The iframe has an empty `sandbox` attribute, omitting `allow-same-origin` and `allow-scripts`, and `referrerpolicy="no-referrer"`. The backend adds its sandbox CSP to the response.
 - **Screenshot** shows `GET /api/library/items/{id}/screenshot` with the session cookie, scrolling inside its own frame.
 
-A Stream capture has a "Promote to Vault" button. It calls `PUT /api/library/items/{id}/promote`, reads the item again, and moves focus to the confirmation. Tags appear in two groups. "Your tags" have a solid badge and a remove button. "Suggested by AI" tags have a dashed outline, a sparkle icon, and Accept and remove buttons; accepting turns one into your tag. "Add a tag" sends a trimmed name of up to 256 characters. The Collections section lists the collections the item belongs to; each links to the library filtered to it and has a remove button. "Choose Collections" opens a checklist of every collection with the item's current ones ticked, and "Save Collections" sends all additions and removals in one `POST /api/library/items/{id}/collections`. If a chosen collection was deleted meanwhile, nothing changes, the list reloads, and the dialog says so. The tag, collection, and promotion routes are the backend's [owner curation routes](../backend/README.md#owner-curation); every change rereads the item from the server. A `401` checks the session and returns to sign-in if it has ended.
+**Favorite** protects a Stream capture from expiry without moving it to Vault. If its expiry date has passed, removing the favorite makes the item eligible for the next cleanup. **Notes** shows the owner's searchable plain text, including notes saved from the extension. **Save Notes** replaces up to 10,000 characters. Clear the field and save to remove the notes.
+
+A Stream capture has a "Promote to Vault" button. It calls `PUT /api/library/items/{id}/promote`, reads the item again, and moves focus to the confirmation. Tags appear in two groups. "Your tags" have a solid badge and a remove button. "Suggested by AI" tags have a dashed outline, a sparkle icon, and Accept and remove buttons; accepting turns one into your tag. "Add a tag" sends a trimmed name of up to 256 characters. The Collections section lists the collections the item belongs to; each links to the library filtered to it and has a remove button. "Choose Collections" loads the checklist in pages of 200. The item's current collections start checked. "Save Collections" sends only the changes you made, up to 100 at a time, in one `POST /api/library/items/{id}/collections`. If a chosen collection was deleted meanwhile, nothing changes, the list reloads, and the dialog says so. The tag, collection, and promotion routes are the backend's [owner curation routes](../backend/README.md#owner-curation); every change rereads the item from the server. A `401` checks the session and returns to sign-in if it has ended.
 
 ## Settings
 

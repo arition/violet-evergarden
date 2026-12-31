@@ -37,12 +37,12 @@ public sealed class HybridSearch(VioletDbContext db, LexicalSearch lexical, ISer
             return [];
         }
 
-        // A visual match names the best preview. Otherwise use the OCR/caption match, then the primary image.
+        // Show the image containing the matched words before falling back to a visual neighbor.
         var bestAssets = keywordHits.Where(hit => hit.MatchedAssetId is not null)
             .ToDictionary(hit => hit.Id, hit => hit.MatchedAssetId!.Value);
         foreach (var hit in visualHits)
         {
-            bestAssets[hit.ItemId] = hit.AssetId;
+            bestAssets.TryAdd(hit.ItemId, hit.AssetId);
         }
         var ids = scores.Keys.ToArray();
         var hits = await ReadDetailsAsync(ids, ids.Select(id => bestAssets.GetValueOrDefault(id)).ToArray(), cancellationToken);

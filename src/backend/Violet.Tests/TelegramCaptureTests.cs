@@ -107,6 +107,49 @@ public sealed class TelegramCaptureTests
         }
     }
 
+    /// <summary>A failed insert can retry, but a lost confirmation must not repeat a committed capture.</summary>
+    [Fact]
+    public async Task DatabaseFailuresAndRejectedConfirmationsStillTellTheOwnerWhatWasSaved()
+    {
+        const string recovered = "https://publication.test/recovered";
+        const string unavailable = "https://publication.test/unavailable";
+        await using var database = await OwnerBootstrapTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        // Sequence increments survive rollback, so only the first insert for the recoverable page fails.
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE SEQUENCE capture_attempt;
+            CREATE FUNCTION interrupt_capture() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.canonical_url LIKE '%/unavailable' OR nextval('capture_attempt') = 1 THEN
+                    RAISE EXCEPTION 'temporary database failure' USING ERRCODE = '40001';
+                END IF;
+                RETURN NEW;
+            END;
+            $$;
+            CREATE TRIGGER interrupt_capture BEFORE INSERT ON items FOR EACH ROW EXECUTE FUNCTION interrupt_capture();
+            """, TestCancellation);
+        using var telegram = new TelegramFixture { RejectKeyboardReplies = true };
+        var published = true;
+        using var origin = new UrlCaptureFixture(_ => !published ? new HttpResponseMessage(HttpStatusCode.Gone) : new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent($"<title>River notes</title><article><p>{Story}</p></article>", Encoding.UTF8, "text/html"),
+        });
+        using var storage = new TestBlobDirectory();
+        await using var app = CreateApp(database, storage, telegram, origin, SigningKey);
+        using var client = CreateReadClient(app);
+        await telegram.SendAsync(Message(1, new { text = recovered }), Message(2, new { text = unavailable }));
+
+        // The original message can still be confirmed after the publisher removes the page.
+        published = false;
+        await telegram.SendAsync(Message(1, new { text = recovered }, updateId: 3));
+        Assert.Equal(recovered, await db.Items.Select(item => item.CanonicalUrl).SingleAsync(TestCancellation));
+        Assert.Equal([1, 2, 1], telegram.Replies.Select(ReplyTo));
+        Assert.Collection(telegram.Sent,
+            reply => Assert.Equal("Saved to Vault.", reply.Text),
+            reply => Assert.Contains("Check your library", reply.Text),
+            reply => Assert.Equal("Saved to Vault.", reply.Text));
+    }
+
     /// <summary>Without a key, captures still succeed, with actions and without signed links.</summary>
     [Fact]
     public async Task MissingSigningKeyOmitsSignedButtonsWithoutBlockingCapture()
@@ -261,7 +304,7 @@ public sealed class TelegramCaptureTests
     internal static int ReplyTo(JsonElement reply) => reply.GetProperty("reply_parameters").GetProperty("message_id").GetInt32();
 
     /// <summary>Builds an update with a private chat and an independent top-level sender.</summary>
-    internal static object Message(int id, object payload, long sender = OwnerId, long chatId = OwnerId, string chatType = "private")
+    internal static object Message(int id, object payload, long sender = OwnerId, long chatId = OwnerId, string chatType = "private", int? updateId = null)
     {
         var message = JsonSerializer.SerializeToElement(payload).EnumerateObject()
             .ToDictionary(field => field.Name, field => (object)field.Value);
@@ -269,7 +312,7 @@ public sealed class TelegramCaptureTests
         message.Add("date", 1);
         message.Add("from", new { id = sender, is_bot = false, first_name = "Sender" });
         message.Add("chat", new { id = chatId, type = chatType });
-        return new { update_id = id, message };
+        return new { update_id = updateId ?? id, message };
     }
 
     /// <summary>Describes a forwarded post with a separate author ID.</summary>
@@ -349,6 +392,8 @@ public sealed class TelegramCaptureTests
         internal ConcurrentQueue<string> DownloadPaths { get; } = new();
         internal ConcurrentQueue<SentMessage> Sent { get; } = new();
         internal ConcurrentQueue<JsonElement> Answers { get; } = new();
+        internal bool RejectAcknowledgements { get; set; }
+        internal bool RejectKeyboardReplies { get; init; }
         internal IEnumerable<JsonElement> Replies => Sent.Select(message => message.Body);
 
         /// <summary>Optionally queues one batch before starting the host.</summary>
@@ -406,11 +451,22 @@ public sealed class TelegramCaptureTests
                     return getFile?.Invoke(id) ?? throw new InvalidOperationException("Unexpected file request.");
                 case $"/bot{Token}/sendMessage":
                     Assert.Equal(OwnerId, body.GetProperty("chat_id").GetInt64());
+                    if (RejectKeyboardReplies && body.TryGetProperty("reply_markup", out _))
+                    {
+                        throw new HttpRequestException("Confirmation unavailable.");
+                    }
                     var sent = new SentMessage(Interlocked.Increment(ref nextMessageId), body);
                     Sent.Enqueue(sent);
                     return JsonReply(sent.AsIncoming());
                 case $"/bot{Token}/answerCallbackQuery":
                     Answers.Enqueue(body);
+                    if (RejectAcknowledgements)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                        {
+                            Content = JsonContent.Create(new { ok = false, error_code = 400, description = "Query is too old" }),
+                        };
+                    }
                     return JsonReply(true);
                 default:
                     throw new InvalidOperationException("Unexpected Bot API request.");

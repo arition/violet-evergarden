@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { Folder, FolderPlus, X } from '@lucide/vue'
 import { motion } from 'motion-v'
-import { computed, nextTick, onMounted, shallowRef, useId, useTemplateRef } from 'vue'
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onScopeDispose,
+  reactive,
+  shallowRef,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { RouterLink } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
@@ -59,58 +69,60 @@ onMounted(() => {
 const isPickerOpen = shallowRef(false)
 const pickerStatus = shallowRef<'loading' | 'ready' | 'error'>('loading')
 const pickerError = shallowRef('')
-const allCollections = shallowRef<LibraryFacet[]>([])
-/** IDs ticked in the picker. It starts from the item's memberships each time the picker opens. */
-const selectedIds = shallowRef<ReadonlySet<string>>(new Set())
-
+const pickerCollections = shallowRef<LibraryFacet[]>([])
 const memberIds = computed(() => new Set(props.collections.map((collection) => collection.id)))
+/** Absence from a page is never an instruction to remove a membership. */
+const choices = reactive(new Map<string, boolean>())
 
-/** What saving the picker would change, compared with the item's current memberships. */
-const pendingChanges = computed<ItemCollectionChanges>(() => ({
-  addTo: [...selectedIds.value].filter((id) => !memberIds.value.has(id)),
-  removeFrom: [...memberIds.value].filter((id) => !selectedIds.value.has(id)),
-}))
-const hasPendingChanges = computed(
-  () => pendingChanges.value.addTo.length + pendingChanges.value.removeFrom.length > 0,
+/** Ignore choices that disappeared from the list after a failed save. */
+const pendingChanges = computed<ItemCollectionChanges>(() => {
+  const ids = pickerCollections.value.map((collection) => collection.id)
+  return {
+    addTo: ids.filter((id) => choices.get(id) === true && !memberIds.value.has(id)),
+    removeFrom: ids.filter((id) => choices.get(id) === false && memberIds.value.has(id)),
+  }
+})
+const changeCount = computed(
+  () => pendingChanges.value.addTo.length + pendingChanges.value.removeFrom.length,
 )
+let collectionRequest: AbortController | undefined
+watch(isPickerOpen, (open) => {
+  if (!open) collectionRequest?.abort()
+})
+onScopeDispose(() => collectionRequest?.abort())
 
 /** Opens the picker with the item's memberships ticked and reads the current collection list. */
 async function openPicker() {
   statusMessage.value = ''
   errorMessage.value = ''
   pickerError.value = ''
-  selectedIds.value = new Set(memberIds.value)
+  choices.clear()
   isPickerOpen.value = true
   await loadCollections()
 }
 
-/** Reads every collection for the picker and unticks any that no longer exist. */
+/** Reads the collections available in the picker. */
 async function loadCollections() {
+  collectionRequest?.abort()
+  collectionRequest = new AbortController()
+  const { signal } = collectionRequest
   pickerStatus.value = 'loading'
   try {
-    const response = await fetchCollections()
+    const response = await fetchCollections(signal)
+    if (signal.aborted) return
     if (response.status === 200 && Array.isArray(response.body)) {
-      const existingIds = new Set(response.body.map((collection) => collection.id))
-      allCollections.value = response.body
-      selectedIds.value = new Set([...selectedIds.value].filter((id) => existingIds.has(id)))
+      pickerCollections.value = response.body
       pickerStatus.value = 'ready'
       return
     }
     const message = await describeOwnerFailure(response, () => emit('sessionEnded'))
-    if (message === null) return
+    if (signal.aborted || message === null) return
     pickerError.value = message
   } catch {
+    if (signal.aborted) return
     pickerError.value = unreachableMessage
   }
   pickerStatus.value = 'error'
-}
-
-/** Ticks or unticks one collection in the picker. */
-function setSelected(collectionId: string, isSelected: boolean) {
-  const next = new Set(selectedIds.value)
-  if (isSelected) next.add(collectionId)
-  else next.delete(collectionId)
-  selectedIds.value = next
 }
 
 /**
@@ -153,10 +165,7 @@ async function applyChange(changes: ItemCollectionChanges, doneMessage: string) 
 
 /** Saves the picker's ticks as one change and closes it. */
 async function savePicker() {
-  if (!hasPendingChanges.value) {
-    isPickerOpen.value = false
-    return
-  }
+  if (pickerStatus.value !== 'ready' || changeCount.value === 0 || changeCount.value > 100) return
   const { addTo, removeFrom } = pendingChanges.value
   const parts = []
   if (addTo.length > 0) parts.push(`added to ${describeCount(addTo.length)}`)
@@ -248,8 +257,8 @@ function collectionRoute(collectionId: string): RouteLocationRaw {
           <DialogHeader>
             <DialogTitle>Choose collections</DialogTitle>
             <DialogDescription>
-              Tick every collection this item belongs to. It stays one item with one copy of its
-              files, wherever it appears.
+              Tick a collection to add this item or untick it to remove it. Collections not shown
+              here stay unchanged.
             </DialogDescription>
           </DialogHeader>
 
@@ -268,7 +277,7 @@ function collectionRoute(collectionId: string): RouteLocationRaw {
               Try Again
             </Button>
           </div>
-          <p v-else-if="allCollections.length === 0" class="text-sm text-muted-foreground">
+          <p v-else-if="pickerCollections.length === 0" class="text-sm text-muted-foreground">
             No collections yet. Create one from the
             <RouterLink
               :to="{ name: 'home' }"
@@ -280,15 +289,17 @@ function collectionRoute(collectionId: string): RouteLocationRaw {
             <legend class="sr-only">Collections</legend>
             <ul class="flex max-h-72 flex-col gap-1 overflow-y-auto overscroll-contain">
               <li
-                v-for="collection in allCollections"
+                v-for="collection in pickerCollections"
                 :key="collection.id"
                 class="flex items-center gap-3 rounded-md px-1 py-1.5"
               >
                 <Checkbox
                   :id="`${checkboxIdPrefix}-${collection.id}`"
-                  :model-value="selectedIds.has(collection.id)"
+                  :model-value="choices.get(collection.id) ?? memberIds.has(collection.id)"
                   :disabled="isBusy"
-                  @update:model-value="setSelected(collection.id, $event === true)"
+                  @update:model-value="
+                    typeof $event === 'boolean' && choices.set(collection.id, $event)
+                  "
                 />
                 <Label :for="`${checkboxIdPrefix}-${collection.id}`" class="min-w-0 flex-1">
                   <span class="truncate">{{ collection.name }}</span>
@@ -304,7 +315,14 @@ function collectionRoute(collectionId: string): RouteLocationRaw {
           </fieldset>
 
           <p
-            v-if="pickerStatus === 'ready' && pickerError"
+            v-if="pickerStatus === 'ready' && changeCount > 100"
+            role="alert"
+            class="text-sm text-destructive"
+          >
+            Change up to 100 memberships at a time. You’ve selected {{ changeCount }} changes.
+          </p>
+          <p
+            v-else-if="pickerStatus === 'ready' && pickerError"
             role="alert"
             class="text-sm text-destructive"
           >
@@ -317,7 +335,9 @@ function collectionRoute(collectionId: string): RouteLocationRaw {
             </DialogClose>
             <Button
               type="submit"
-              :disabled="isBusy || pickerStatus !== 'ready' || !hasPendingChanges"
+              :disabled="
+                isBusy || pickerStatus !== 'ready' || changeCount === 0 || changeCount > 100
+              "
             >
               {{ isBusy ? 'Saving…' : 'Save Collections' }}
             </Button>

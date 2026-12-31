@@ -20,7 +20,12 @@ import type {
   VaultSaveProblem,
   VaultSaveReply,
 } from '@/lib/vaultCapture'
-import { loadConnection } from './deviceConnection'
+import type { OutboxBinding } from './captureOutbox'
+import {
+  cachedVisualSnapshotSetting,
+  loadConnection,
+  rememberVisualSnapshotSetting,
+} from './deviceConnection'
 import type { DeviceConnection } from './deviceConnection'
 import { inspectImageBytes } from './imageBytes'
 import { postToServer } from './serverApi'
@@ -30,15 +35,16 @@ import type { ScreenshotOptions, ScreenshotPage } from './visualSnapshot'
 /** Built content script that serializes pages and reads selected images, injected per click. */
 export const vaultContentScript = '/content-scripts/vault.js'
 
-/** Last screenshot setting the server reported, for saves made while it cannot be reached. */
-const visualSettingKey = 'violet:visualSnapshots'
 const preflightTimeoutMs = 10_000
 /** Longest `srcUrl` accepted from a context menu click: a 16 MiB image as a `data:` URL. */
 const maxSourceUrlChars = Math.ceil(maxPassiveImageBytes / 3) * 4 + 256
 
 /** The part of the background service that explicit saves use. */
 export interface VaultCaptureGate {
-  queueCapture(capture: QueuedCapture): Promise<{ ok: true } | { ok: false; reason: string }>
+  queueCapture(
+    capture: QueuedCapture,
+    expected: OutboxBinding,
+  ): Promise<{ ok: true } | { ok: false; reason: string }>
 }
 
 /** Dependencies of explicit saves. Tests pass a fake screenshot canvas and clock. */
@@ -122,20 +128,23 @@ export class VaultCapture {
     if (current === null || current.url !== request.url || current.incognito !== false) {
       return failed('page-changed')
     }
-    const queued = await this.gate.queueCapture({
-      kind: 'webpage',
-      request: {
-        tier: 'Vault',
-        url: pageUrl,
-        canonicalUrl: selectCanonicalPageUrl(allowed.url, snapshot.canonicalHref),
-        title: snapshot.title,
-        readableMarkdown: snapshot.readableMarkdown,
-        htmlSnapshot: snapshot.html,
-        visualSnapshot,
-        tags: tags.length === 0 ? null : tags,
-        notes: notes === '' ? null : notes,
+    const queued = await this.gate.queueCapture(
+      {
+        kind: 'webpage',
+        request: {
+          tier: 'Vault',
+          url: pageUrl,
+          canonicalUrl: selectCanonicalPageUrl(allowed.url, snapshot.canonicalHref),
+          title: snapshot.title,
+          readableMarkdown: snapshot.readableMarkdown,
+          htmlSnapshot: snapshot.html,
+          visualSnapshot,
+          tags: tags.length === 0 ? null : tags,
+          notes: notes === '' ? null : notes,
+        },
       },
-    })
+      connection,
+    )
     return queued.ok ? { ok: true, withScreenshot: visualSnapshot !== null } : outboxProblem(queued)
   }
 
@@ -204,17 +213,20 @@ export class VaultCapture {
     if (latest === null || latest.url !== info.pageUrl || latest.incognito !== false) {
       return failed('page-changed')
     }
-    const queued = await this.gate.queueCapture({
-      kind: 'image',
-      request: {
-        tier: 'Vault',
-        sha256: image.sha256,
-        bytes: read.bytes,
-        url: read.imageUrl === null ? null : sanitizeCaptureUrl(read.imageUrl),
-        sourcePageUrl,
-        title: latest.title?.replaceAll('\0', '').trim().slice(0, maxPageTitleChars) || null,
+    const queued = await this.gate.queueCapture(
+      {
+        kind: 'image',
+        request: {
+          tier: 'Vault',
+          sha256: image.sha256,
+          bytes: read.bytes,
+          url: read.imageUrl === null ? null : sanitizeCaptureUrl(read.imageUrl),
+          sourcePageUrl,
+          title: latest.title?.replaceAll('\0', '').trim().slice(0, maxPageTitleChars) || null,
+        },
       },
-    })
+      connection,
+    )
     return queued.ok ? { ok: true, withScreenshot: false } : outboxProblem(queued)
   }
 }
@@ -362,18 +374,8 @@ async function readVisualSnapshotSetting(connection: DeviceConnection): Promise<
     result.status === 200 &&
     typeof result.body?.visualSnapshotsEnabled === 'boolean'
   ) {
-    const enabled = result.body.visualSnapshotsEnabled
-    await browser.storage.local.set({
-      [visualSettingKey]: { pairingId: connection.pairingId, enabled },
-    })
-    return enabled
+    await rememberVisualSnapshotSetting(connection, result.body.visualSnapshotsEnabled)
+    return result.body.visualSnapshotsEnabled
   }
-  const stored: unknown = (await browser.storage.local.get(visualSettingKey))[visualSettingKey]
-  if (typeof stored === 'object' && stored !== null) {
-    const record = stored as { pairingId?: unknown; enabled?: unknown }
-    if (record.pairingId === connection.pairingId && typeof record.enabled === 'boolean') {
-      return record.enabled
-    }
-  }
-  return false
+  return (await cachedVisualSnapshotSetting(connection)) ?? false
 }

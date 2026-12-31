@@ -64,6 +64,17 @@ public sealed class CurationService(VioletDbContext db, EnrichmentQueue queue, L
         return Task.FromResult(true);
     }, cancellationToken);
 
+    /// <summary>Replaces the owner's notes under the capture lock. A blank note clears the searchable text.</summary>
+    public Task<bool> SetNotesAsync(Guid itemId, string notes, CancellationToken cancellationToken)
+    {
+        var normalized = CaptureInput.NormalizeNotes(notes);
+        return WithLockedItemAsync(itemId, item =>
+        {
+            item.Notes = normalized;
+            return Task.FromResult(true);
+        }, cancellationToken);
+    }
+
     /// <summary>Creates an empty collection.</summary>
     public async Task<Collection> CreateCollectionAsync(string name, CancellationToken cancellationToken)
     {

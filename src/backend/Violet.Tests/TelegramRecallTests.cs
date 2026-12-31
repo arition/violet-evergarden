@@ -105,7 +105,10 @@ public sealed class TelegramRecallTests
         await telegram.SendAsync(Callback(6, pageResult, "Delete"));
         var prompt = telegram.Sent.Last();
         Assert.True(await db.Items.AnyAsync(item => item.Id == page.Id, TestCancellation));
+        // Telegram can expire the acknowledgement while the delete confirmation is still valid.
+        telegram.RejectAcknowledgements = true;
         await telegram.SendAsync(Callback(7, prompt, "Confirm Delete"));
+        Assert.Equal("Item deleted.", telegram.Sent.Last().Text);
         Assert.False(await db.Items.AnyAsync(item => item.Id == page.Id, TestCancellation));
         await Assert.ThrowsAnyAsync<IOException>(() => blobs.VerifyAsync(snapshotDigest, BlobEncoding.ZstandardHtml, TestCancellation));
         using var deletedSnapshot = await client.GetAsync(pageLinks["View Snapshot"], TestCancellation);

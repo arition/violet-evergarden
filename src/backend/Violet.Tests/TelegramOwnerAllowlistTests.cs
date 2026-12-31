@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Telegram.Bot;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
@@ -21,7 +22,7 @@ public sealed class TelegramOwnerAllowlistTests
         await using var services = new ServiceCollection()
             .AddScoped<ITelegramUpdateHandler>(_ => { activations++; return handler; })
             .BuildServiceProvider();
-        var allowlist = new TelegramOwnerAllowlist(services.GetRequiredService<IServiceScopeFactory>());
+        var allowlist = new TelegramOwnerAllowlist(services.GetRequiredService<IServiceScopeFactory>(), NullLogger<TelegramOwnerAllowlist>.Instance);
         var owner = new User { Id = OwnerId };
         var stranger = new User { Id = OwnerId + 1, Username = "owner" };
         var bot = new User { Id = OwnerId, IsBot = true };
@@ -69,8 +70,9 @@ public sealed class TelegramOwnerAllowlistTests
     public async Task PrivateOwnerMessageAndCallbackReachTheirHandlers()
     {
         var handler = new RecordingHandler();
-        await using var services = new ServiceCollection().AddScoped<ITelegramUpdateHandler>(_ => handler).BuildServiceProvider();
-        var allowlist = new TelegramOwnerAllowlist(services.GetRequiredService<IServiceScopeFactory>());
+        await using var services = new ServiceCollection().AddScoped<TelegramUpdateAttempt>()
+            .AddScoped<ITelegramUpdateHandler>(_ => handler).BuildServiceProvider();
+        var allowlist = new TelegramOwnerAllowlist(services.GetRequiredService<IServiceScopeFactory>(), NullLogger<TelegramOwnerAllowlist>.Instance);
         var owner = new User { Id = OwnerId };
         var chat = new Chat { Id = OwnerId, Type = ChatType.Private };
         var message = new Message

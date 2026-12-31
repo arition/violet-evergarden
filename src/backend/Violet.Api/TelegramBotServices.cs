@@ -32,6 +32,7 @@ internal static class TelegramBotServices
                 CertificateChainPolicy = new X509ChainPolicy { DisableCertificateDownloads = true },
             },
         });
+        services.AddScoped<TelegramUpdateAttempt>();
         services.AddSingleton<TelegramOwnerAllowlist>();
         services.AddSingleton<TelegramActionState>();
         services.AddScoped<TelegramItemReplies>();

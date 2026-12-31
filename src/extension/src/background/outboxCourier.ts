@@ -5,12 +5,17 @@ import { deliveryProblems } from '@/lib/extensionStatus'
 import type { DeliveryProblem, DeliveryStatus, QuarantineReason } from '@/lib/extensionStatus'
 import { parseServerOrigin } from '@/lib/serverOrigin'
 import type { CaptureOutbox, OutboxDelivery } from './captureOutbox'
-import { loadConnection, rejectConnection } from './deviceConnection'
+import {
+  bindingOf,
+  loadConnection,
+  rejectConnection,
+  rememberVisualSnapshotSetting,
+} from './deviceConnection'
 import type { DeviceConnection } from './deviceConnection'
 import { postToServer } from './serverApi'
 import type { ServerResult } from './serverApi'
 
-/** Alarm that wakes the background to retry delivery after a failure. */
+/** Wakes the background after a failure or an interrupted upload. */
 export const outboxRetryAlarm = 'violet-outbox-retry'
 
 const deliveryStatusKey = 'violet:outboxDelivery'
@@ -76,7 +81,7 @@ export class OutboxCourier {
 
   /**
    * Starts or joins a drain. Pass `force` to ignore a pending backoff, for example when the
-   * retry alarm fires or the owner presses retry.
+   * owner presses Send now. Alarms always respect the stored deadline.
    */
   deliver(options: { force?: boolean } = {}): Promise<void> {
     const force = options.force === true
@@ -111,14 +116,18 @@ export class OutboxCourier {
     }
     const status = await loadDeliveryStatus()
     if (!force && status !== null) {
-      // Keep waiting for the scheduled retry, and recreate its alarm if the browser dropped it.
-      if (
-        status.nextAttemptAt !== null &&
-        (await browser.alarms.get(outboxRetryAlarm)) === undefined
-      ) {
-        await browser.alarms.create(outboxRetryAlarm, { when: status.nextAttemptAt })
+      if (status.nextAttemptAt === null) {
+        await browser.alarms.clear(outboxRetryAlarm)
+        return
       }
-      return
+      if (status.nextAttemptAt > this.now()) {
+        // A restart can lose the retry alarm, or leave a recovery alarm in its place.
+        const alarm = await browser.alarms.get(outboxRetryAlarm)
+        if (alarm?.scheduledTime !== status.nextAttemptAt || alarm.periodInMinutes !== undefined) {
+          await browser.alarms.create(outboxRetryAlarm, { when: status.nextAttemptAt })
+        }
+        return
+      }
     }
     const parsed = parseServerOrigin(connection.serverOrigin)
     if (
@@ -130,9 +139,10 @@ export class OutboxCourier {
       return
     }
 
-    const binding = { serverOrigin: connection.serverOrigin, pairingId: connection.pairingId }
+    const binding = bindingOf(connection)
     // Backoff grows only across consecutive failures; a delivered capture starts it over.
     let previous = status
+    let recoveryArmed = false
     for (;;) {
       const current = await loadConnection()
       if (current?.pairingId !== connection.pairingId) {
@@ -144,8 +154,27 @@ export class OutboxCourier {
         await clearDeliveryStatus()
         return
       }
+      if (!recoveryArmed) {
+        // A worker can stop mid-fetch. Keep waking it until the drain finishes or a failure
+        // replaces this alarm with a one-shot retry. A slow upload can outlast the first tick.
+        await browser.alarms.create(outboxRetryAlarm, { periodInMinutes: minRetryDelayMs / 60_000 })
+        if (status?.nextAttemptAt === null) {
+          await browser.storage.local.remove(deliveryStatusKey)
+        }
+        recoveryArmed = true
+      }
       const result = await sendCapture(connection, delivery)
+      if (result === null) {
+        return
+      }
       const outcome = classifyAttempt(result)
+      // Keep acknowledgements, but don't apply an old server's refusal or retry delay to a new pairing.
+      if (
+        outcome.kind !== 'delivered' &&
+        (await loadConnection())?.pairingId !== connection.pairingId
+      ) {
+        return
+      }
       switch (outcome.kind) {
         case 'delivered':
           await this.outbox.remove(delivery.seq)
@@ -155,9 +184,7 @@ export class OutboxCourier {
           await this.outbox.quarantine(delivery.seq, outcome.reason)
           break
         case 'credentials-rejected':
-          if ((await loadConnection())?.pairingId === connection.pairingId) {
-            await rejectConnection(connection, this.now())
-          }
+          await rejectConnection(connection, this.now())
           await clearDeliveryStatus()
           return
         case 'retry':
@@ -192,22 +219,28 @@ export class OutboxCourier {
  * `/api/ingest/preflight`: when the server already stores that SHA-256, only the reference is
  * sent. The bytes stay in the outbox until the server accepts the capture, so if preflight fails
  * or the stored image disappears before the upload (`409`), the full capture is sent instead.
+ * Returns null when the owner changed pairings before the upload.
  */
 async function sendCapture(
   connection: DeviceConnection,
   delivery: OutboxDelivery,
-): Promise<ServerResult<unknown>> {
-  const post = (body: string) =>
-    postToServer(connection.serverOrigin, captureRoutes[delivery.kind], {
+): Promise<ServerResult<unknown> | null> {
+  const post = async (body: string) => {
+    // Preflight and the hash-only attempt can each outlive a disconnect.
+    if ((await loadConnection())?.pairingId !== connection.pairingId) {
+      return null
+    }
+    return postToServer(connection.serverOrigin, captureRoutes[delivery.kind], {
       body,
       token: connection.token,
       timeoutMs: captureTimeoutMs,
     })
+  }
   const referenceBody =
     delivery.kind === 'image' ? await buildStoredImageReference(connection, delivery.body) : null
   if (referenceBody !== null) {
     const result = await post(referenceBody)
-    if (result.kind !== 'response' || result.status !== 409) {
+    if (result?.kind !== 'response' || result.status !== 409) {
       return result
     }
   }
@@ -240,10 +273,12 @@ async function buildStoredImageReference(
     readBody: true,
     timeoutMs: preflightTimeoutMs,
   })
+  if (result.kind !== 'response' || result.status !== 200 || result.body === null) {
+    return null
+  }
+  await rememberVisualSnapshotSetting(connection, result.body.visualSnapshotsEnabled)
   const isStored =
-    result.kind === 'response' &&
-    result.status === 200 &&
-    Array.isArray(result.body?.images) &&
+    Array.isArray(result.body.images) &&
     result.body.images.some((image) => image?.sha256 === sha256 && image.present === true)
   return isStored ? JSON.stringify({ ...request, bytes: null }) : null
 }

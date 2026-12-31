@@ -30,6 +30,21 @@ public sealed class BlobReferenceStore(VioletDbContext db, ContentAddressedBlobS
         }
     }
 
+    /// <summary>Removes assets that lost their last link and returns the blobs to check after commit.</summary>
+    /// <remarks>The caller must hold the original and thumbnail digest locks for every candidate.</remarks>
+    internal async Task<string[]> RemoveOrphanedAssetsAsync(Guid[] candidateIds, CancellationToken cancellationToken)
+    {
+        if (candidateIds.Length == 0)
+        {
+            return [];
+        }
+        var orphaned = db.Assets.Where(asset => candidateIds.Contains(asset.Id) &&
+            !db.Items.Any(item => item.PrimaryAssetId == asset.Id) && !db.ItemAssets.Any(link => link.AssetId == asset.Id));
+        var removed = await orphaned.Select(asset => new { asset.Sha256, asset.ThumbnailBlob }).ToArrayAsync(cancellationToken);
+        await orphaned.ExecuteDeleteAsync(cancellationToken);
+        return [.. removed.SelectMany(asset => new[] { asset.Sha256, asset.ThumbnailBlob }).OfType<string>()];
+    }
+
     /// <summary>Removes the files for an unreferenced digest. Returns false if any committed row still references it.</summary>
     /// <remarks>
     /// Call after committing any item and asset deletions. This method owns a separate transaction so rolling back

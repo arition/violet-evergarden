@@ -202,7 +202,7 @@ describe('OptionsApp outbox', () => {
     await findButton(settings, 'Send now').trigger('click')
 
     await vi.waitFor(() =>
-      expect(harness.server.acceptedCaptures).toEqual([
+      expect(harness.server.acceptedCaptures).toMatchObject([
         webpageCapture(1).request,
         imageCapture(2).request,
       ]),
@@ -211,13 +211,32 @@ describe('OptionsApp outbox', () => {
     expect(settings.text()).toContain('0 of 500 captures')
   })
 
-  it('lets the owner discard captures the server refused', async () => {
+  it('retries only conflicts on request and lets the owner discard other refusals', async () => {
     await harness.pair(service)
-    harness.server.captureMode = 400
-    await service.queueCapture(webpageCapture(1))
+    harness.server.captureStatusByPath.set('/api/ingest/image', 400)
+    harness.server.captureMode = 409
+    await service.queueCapture(imageCapture(1))
+    await service.queueCapture({
+      kind: 'webpage',
+      request: {
+        tier: 'Vault',
+        url: 'https://example.com/page',
+        htmlSnapshot: '<p>Saved</p>',
+        visualSnapshot: btoa('screenshot'),
+      },
+    })
     await service.resume()
+    const original = harness.captureRequests().at(-1)?.body
+    harness.server.captureMode = 'online'
+    await service.deliverNow()
+    expect(harness.captureRequests()).toHaveLength(2)
 
     const settings = await mountSettings()
+    expect(settings.text()).toContain('screenshot')
+    await findButton(settings, 'Retry conflicts').trigger('click')
+    await vi.waitFor(() => expect(settings.text()).not.toContain('Retry conflicts'))
+    expect(harness.server.acceptedCaptures).toEqual([original])
+    expect(harness.captureRequests()).toHaveLength(3)
     expect(settings.text()).toContain('The server found the capture invalid: 1 capture')
     expect(settings.text()).not.toContain('private server detail')
 
@@ -248,7 +267,7 @@ describe('OptionsApp outbox', () => {
     await findButton(settings, 'Send with this connection').trigger('click')
 
     await vi.waitFor(() =>
-      expect(harness.server.acceptedCaptures).toEqual([webpageCapture(1).request]),
+      expect(harness.server.acceptedCaptures).toMatchObject([webpageCapture(1).request]),
     )
     await vi.waitFor(() =>
       expect(settings.text()).not.toContain('Queued under an earlier connection'),

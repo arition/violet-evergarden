@@ -16,6 +16,7 @@ export type BackgroundRequest =
   | { type: 'token/save'; serverUrl: string; deviceName: string; token: string }
   | { type: 'disconnect' }
   | { type: 'outbox/deliver' }
+  | { type: 'outbox/retry-conflicts'; serverOrigin: string }
   | { type: 'outbox/adopt-held'; serverOrigin: string }
   | { type: 'outbox/discard-held'; serverOrigin: string }
   | { type: 'outbox/discard-quarantined' }
@@ -62,6 +63,7 @@ const requestTypes = new Set<BackgroundRequest['type']>([
   'token/save',
   'disconnect',
   'outbox/deliver',
+  'outbox/retry-conflicts',
   'outbox/adopt-held',
   'outbox/discard-held',
   'outbox/discard-quarantined',
@@ -88,6 +90,7 @@ export function isBackgroundRequest(message: unknown): message is BackgroundRequ
         typeof record.deviceName === 'string' &&
         typeof record.token === 'string'
       )
+    case 'outbox/retry-conflicts':
     case 'outbox/adopt-held':
     case 'outbox/discard-held':
       return typeof record.serverOrigin === 'string'

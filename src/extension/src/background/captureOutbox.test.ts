@@ -35,7 +35,7 @@ describe('CaptureOutbox', () => {
     const reopened = await CaptureOutbox.open(factory)
 
     expect((await reopened.summarize(binding)).pending).toBe(3)
-    expect(await drainBodies(reopened)).toEqual([
+    expect(await drainBodies(reopened)).toMatchObject([
       webpageCapture(1),
       imageCapture(2),
       webpageCapture(3),
@@ -52,12 +52,14 @@ describe('CaptureOutbox', () => {
     await outbox.enqueue(binding, webpageCapture(2))
 
     expect(await outbox.enqueue(binding, webpageCapture(3))).toEqual({ ok: false, reason: 'full' })
-    expect(await drainBodies(outbox)).toEqual([webpageCapture(1), webpageCapture(2)])
+    expect(await drainBodies(outbox)).toMatchObject([webpageCapture(1), webpageCapture(2)])
   })
 
   it('refuses captures beyond the total byte budget or the per-capture size limit', async () => {
-    const capture = webpageCapture(1)
-    const size = new TextEncoder().encode(JSON.stringify(capture.request)).byteLength
+    const sample = await CaptureOutbox.open(new IDBFactory())
+    await sample.enqueue(binding, webpageCapture(1))
+    const size = new TextEncoder().encode((await sample.nextDelivery(binding))!.body).byteLength
+    sample.close()
     const outbox = await CaptureOutbox.open(new IDBFactory(), {
       maxEntries: 10,
       maxEntryBytes: size,
@@ -82,7 +84,7 @@ describe('CaptureOutbox', () => {
     await outbox.enqueue(otherPairing, webpageCapture(2))
     await outbox.enqueue(binding, webpageCapture(3))
 
-    expect(await drainBodies(outbox)).toEqual([webpageCapture(3)])
+    expect(await drainBodies(outbox)).toMatchObject([webpageCapture(3)])
     expect((await outbox.summarize(binding)).held).toEqual([
       { serverOrigin: 'https://other.example.test', count: 1 },
       { serverOrigin: 'https://violet.example.test', count: 1 },
@@ -100,7 +102,7 @@ describe('CaptureOutbox', () => {
     await outbox.enqueue(oldPairing, webpageCapture(3))
 
     expect(await outbox.adoptHeld(binding)).toBe(2)
-    expect(await drainBodies(outbox)).toEqual([webpageCapture(1), webpageCapture(3)])
+    expect(await drainBodies(outbox)).toMatchObject([webpageCapture(1), webpageCapture(3)])
     expect((await outbox.summarize(binding)).held).toEqual([
       { serverOrigin: 'https://other.example.test', count: 1 },
     ])
@@ -116,8 +118,8 @@ describe('CaptureOutbox', () => {
 
     await outbox.quarantine(refused.seq, 'invalid')
 
-    expect((await outbox.nextDelivery(binding))?.body).toBe(
-      JSON.stringify(webpageCapture(2).request),
+    expect(JSON.parse((await outbox.nextDelivery(binding))!.body)).toMatchObject(
+      webpageCapture(2).request,
     )
     expect((await outbox.summarize(binding)).quarantined).toEqual([{ reason: 'invalid', count: 1 }])
     expect(await outbox.discardQuarantined(binding)).toBe(1)
@@ -130,6 +132,6 @@ describe('CaptureOutbox', () => {
     await outbox.enqueue(binding, webpageCapture(2))
 
     expect(await outbox.discardHeld(binding.serverOrigin, binding)).toBe(1)
-    expect(await drainBodies(outbox)).toEqual([webpageCapture(2)])
+    expect(await drainBodies(outbox)).toMatchObject([webpageCapture(2)])
   })
 })

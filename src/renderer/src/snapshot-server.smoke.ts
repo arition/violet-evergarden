@@ -34,12 +34,17 @@ test(
     const internal = await listen(trap)
     const hits: string[] = []
     const publicOrigin = 'https://publication.test'
+    // Deferred scripts download together but append their chapters in document order before load.
+    const chapters = Array.from({ length: 12 }, (_, index) => `Chapter ${index + 1}.`)
+    const chapterPaths = chapters.map((_, index) => `/chapter-${index + 1}.js`)
     const fixtures: Record<string, [string, string]> = {
       '/story/': [
         'text/html; charset=utf-8',
         `<!doctype html><title>Browser fixture</title>
       <body style="min-height: 1700px"><main id="story">Initial</main>
-      <script src="../story.js"></script><img src="${internal}/blocked">
+      <script src="../story.js"></script><section id="chapters"></section>
+      ${chapterPaths.map((path) => `<script defer src="${path}"></script>`).join('')}
+      <img src="${internal}/blocked">
       <img src="https://private.example.test/rejected"></body>`,
       ],
       '/story.js': [
@@ -50,6 +55,12 @@ test(
       new WebSocket('${internal.replace('http:', 'ws:')}/blocked');`,
       ],
       '/excerpt': ['text/plain', 'from fixture'],
+    }
+    for (const [index, path] of chapterPaths.entries()) {
+      fixtures[path] = [
+        'application/javascript',
+        `document.querySelector('#chapters').append('${chapters[index]} ');`,
+      ]
     }
     const server = createSnapshotServer(() =>
       createPublicLoad(
@@ -86,6 +97,7 @@ test(
     const result = (await response.json()) as RenderedSnapshot
     assert.equal(result.effectiveUrl, publicOrigin + '/story/')
     assert.match(result.html, /Dynamically rendered from fixture/)
+    assert.ok(result.html.includes(chapters.join(' ')), 'The snapshot includes every chapter')
     assert.match(result.html, /data-cookie="none"/)
     const png = Buffer.from(result.visualSnapshot ?? '', 'base64')
     assert.deepEqual(png.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
@@ -93,7 +105,10 @@ test(
       png.readUInt32BE(20) >= 1700,
       'Screenshot exceeds the viewport and includes the full page',
     )
-    assert.deepEqual(hits.sort(), ['/excerpt', '/redirect', '/story.js', '/story/'].sort())
+    assert.deepEqual(
+      hits.sort(),
+      ['/excerpt', '/redirect', '/story.js', '/story/', ...chapterPaths].sort(),
+    )
     assert.equal(localRequests, 0)
   },
 )
