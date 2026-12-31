@@ -154,6 +154,31 @@ export function useLibraryFeed(filters: Ref<LibraryFilters>, onUnauthorized: () 
     })
   }
 
+  /** Moves a loaded Stream item to Vault on screen, or drops it when the filter shows only Stream. */
+  function applyPromotion(itemId: string) {
+    const match = items.value.find((item) => item.id === itemId)
+    if (match === undefined) return
+    if (filters.value.tier !== 'Stream') {
+      if (match.tier === 'Vault' && match.expiresAt === null) return
+      items.value = items.value.map((item) =>
+        item.id === itemId ? { ...item, tier: 'Vault', expiresAt: null } : item,
+      )
+      return
+    }
+    items.value = items.value.filter((item) => item.id !== itemId)
+    // Older items remain on the server, so start over instead of showing an empty library.
+    if (items.value.length === 0 && nextCursor.value !== null) void reload()
+  }
+
+  /**
+   * Shows a promotion the server has confirmed without waiting for a refresh. It is applied again
+   * behind any request in flight, whose answer may predate the promotion.
+   */
+  function markPromoted(itemId: string) {
+    applyPromotion(itemId)
+    void enqueue(async () => applyPromotion(itemId))
+  }
+
   watch(
     () => {
       const { tier, media, collectionId, tagId } = filters.value
@@ -164,5 +189,16 @@ export function useLibraryFeed(filters: Ref<LibraryFilters>, onUnauthorized: () 
   )
   onScopeDispose(() => controller.abort())
 
-  return { items, nextCursor, status, error, isLoadingMore, arrivedIds, reload, loadMore, refresh }
+  return {
+    items,
+    nextCursor,
+    status,
+    error,
+    isLoadingMore,
+    arrivedIds,
+    reload,
+    loadMore,
+    refresh,
+    markPromoted,
+  }
 }

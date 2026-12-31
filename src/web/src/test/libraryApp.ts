@@ -231,7 +231,7 @@ export function linkStartingWith(root: Searchable, name: string): DOMWrapper<HTM
   return match as DOMWrapper<HTMLAnchorElement>
 }
 
-/** Reads the `<h3>` headings under `root`, stripping the hidden "opens in a new tab" text. */
+/** Reads the `<h3>` headings under `root`. */
 export function cardHeadings(root: Searchable): string[] {
-  return root.findAll('h3').map((heading) => heading.text().replace(/\s*\(opens.*$/, ''))
+  return root.findAll('h3').map((heading) => heading.text())
 }

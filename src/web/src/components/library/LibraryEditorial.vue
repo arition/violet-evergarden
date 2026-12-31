@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { motion } from 'motion-v'
+import LibraryCardActions from '@/components/library/LibraryCardActions.vue'
 import LibraryItemHeading from '@/components/library/LibraryItemHeading.vue'
 import LibraryItemMeta from '@/components/library/LibraryItemMeta.vue'
 import LibraryPreviewImage from '@/components/library/LibraryPreviewImage.vue'
-import FindSimilarButton from '@/components/search/FindSimilarButton.vue'
+import type { StreamPromotion } from '@/composables/useStreamPromotions'
 import type { LibraryItem } from '@/lib/libraryApi'
 import { arrivalMotion } from '@/lib/motion'
 
@@ -11,11 +12,15 @@ defineProps<{
   items: LibraryItem[]
   /** Items added by a live update, which fade in instead of appearing at once. */
   arrivedIds: ReadonlySet<string>
+  /** Promotion requests that are running or have failed, by item ID. */
+  promotions: ReadonlyMap<string, StreamPromotion>
 }>()
 
 const emit = defineEmits<{
   /** The owner asked for captures that look like this item's preview image. */
   findSimilar: [item: LibraryItem]
+  /** The owner asked to move this Stream item to Vault. */
+  promote: [item: LibraryItem]
 }>()
 </script>
 
@@ -29,7 +34,7 @@ const emit = defineEmits<{
       :transition="arrivalMotion.transition"
     >
       <article
-        class="grid gap-4 rounded-xl border bg-card p-4 text-card-foreground sm:grid-cols-[minmax(0,1fr)_8rem]"
+        class="relative isolate grid gap-4 rounded-xl border bg-card p-4 text-card-foreground sm:grid-cols-[minmax(0,1fr)_8rem]"
       >
         <div class="flex min-w-0 flex-col gap-2">
           <LibraryItemHeading :item="item" class="text-base" />
@@ -40,9 +45,10 @@ const emit = defineEmits<{
             {{ item.excerpt }}
           </p>
           <LibraryItemMeta :item="item" />
-          <FindSimilarButton
-            v-if="item.preview"
+          <LibraryCardActions
             :item="item"
+            :promotion="promotions.get(item.id)"
+            @promote="emit('promote', item)"
             @find-similar="emit('findSimilar', item)"
           />
         </div>

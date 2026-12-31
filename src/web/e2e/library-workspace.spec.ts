@@ -1,6 +1,11 @@
 import { expect, test } from '@playwright/test'
 import { mockAuthApi } from './authApiMock.ts'
-import { mockCollectionsApi, mockLibraryApi, mockLibraryItem } from './libraryApiMock.ts'
+import {
+  mockCollectionsApi,
+  mockItemDetail,
+  mockLibraryApi,
+  mockLibraryItem,
+} from './libraryApiMock.ts'
 import type { MockLibraryFacets } from './libraryApiMock.ts'
 
 const readingList = {
@@ -93,6 +98,55 @@ test.describe('library workspace', () => {
     )
     await expect(cards.getByRole('heading', { level: 3 })).toHaveText([/Collected essay/])
   })
+
+  for (const layout of ['gallery', 'editorial']) {
+    test(`promotes, opens the original and opens the item in the ${layout} layout`, async ({
+      page,
+      context,
+    }) => {
+      await mockAuthApi(page, { 'GET /api/auth/session': { status: 204 } })
+      let currentHarbor = harbor
+      await mockLibraryApi(page, {
+        facets,
+        items: () => ({
+          items: [currentHarbor, essay],
+          nextCursor: null,
+        }),
+      })
+      await page.route(`**/api/library/items/${harbor.id}`, (route) =>
+        route.fulfill({ status: 200, json: mockItemDetail(currentHarbor) }),
+      )
+      await page.route(`**/api/library/items/${harbor.id}/promote`, async (route) => {
+        currentHarbor = { ...harbor, tier: 'Vault', expiresAt: null }
+        await route.fulfill({ status: 204 })
+      })
+      await context.route('https://images.test/**', (route) =>
+        route.fulfill({ status: 200, contentType: 'text/plain', body: 'original' }),
+      )
+
+      const libraryUrl = `/?layout=${layout}`
+      await page.goto(libraryUrl)
+      const card = page.getByRole('list', { name: 'Items' }).getByRole('listitem').first()
+
+      // The card's link covers it, so real clicks must still reach the separate controls.
+      const opened = page.waitForEvent('popup')
+      await card.getByRole('link', { name: 'Open Original of Harbor at dusk' }).click()
+      await expect(await opened).toHaveURL('https://images.test/harbor.png')
+      await expect(page).toHaveURL(libraryUrl)
+
+      await card.getByRole('button', { name: 'Promote to Vault for Harbor at dusk' }).click()
+      await expect(card.getByRole('button', { name: /Promote/ })).toHaveCount(0)
+      await expect(card.getByText('Vault', { exact: true })).toBeVisible()
+      await expect(card.getByRole('link', { name: 'Harbor at dusk', exact: true })).toBeFocused()
+      await expect(page).toHaveURL(libraryUrl)
+
+      // A click on the picture lands on the card's link.
+      const picture = (await card.getByRole('img').boundingBox())!
+      await page.mouse.click(picture.x + picture.width / 2, picture.y + picture.height / 2)
+      await expect(page).toHaveURL(`/items/${harbor.id}`)
+      await expect(page.getByRole('heading', { level: 1, name: 'Harbor at dusk' })).toBeVisible()
+    })
+  }
 
   test('creates, renames and deletes collections from the sidebar with the keyboard', async ({
     page,

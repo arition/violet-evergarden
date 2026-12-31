@@ -55,7 +55,7 @@ function searchBox(wrapper: VueWrapper) {
   return wrapper.get<HTMLInputElement>('input[type="search"]')
 }
 
-/** The headings of the results shown, without the hidden "opens in a new tab" text. */
+/** The headings of the results shown. */
 function resultHeadings(wrapper: VueWrapper) {
   return cardHeadings(wrapper.get('ul[aria-label="Search results"]'))
 }
@@ -232,7 +232,7 @@ describe('HomeView search', () => {
     expect(results[1]!.text()).toContain('Visually similar · 82%')
 
     // A captured source page opens inside Violet; an uncaptured one opens on the web.
-    const internal = results[0]!.get('a[href^="/items/"]')
+    const internal = linkStartingWith(results[0]!, 'Source page')
     expect(internal.attributes('href')).toBe(`/items/${essay.id}`)
     expect(internal.text()).toContain('coast.test')
     const external = linkStartingWith(results[1]!, 'Source page')
@@ -332,6 +332,100 @@ describe('HomeView search', () => {
       tier: 'Vault',
       assetId: lookalike.preview.assetId,
     })
+    expect(document.activeElement).toBe(wrapper.get('main h2').element)
+  })
+
+  it('opens and promotes text hits, which stay listed under a Stream filter', async () => {
+    const hit = searchHit({ title: 'New Agent', tier: 'Stream' })
+    stubWorkspace({
+      'GET /api/search': { status: 200, json: [hit] },
+      [`PUT /api/library/items/${hit.id}/promote`]: { status: 204 },
+    })
+    const { wrapper } = await mountAppAt('/?tier=Stream')
+    await flushPromises()
+    await searchFor(wrapper, 'agent')
+
+    const results = wrapper.get('ul[aria-label="Search results"]')
+    expect(linkStartingWith(results, 'New Agent').attributes('href')).toBe(`/items/${hit.id}`)
+    expect(linkStartingWith(results, 'Open Original').attributes('href')).toBe(hit.canonicalUrl)
+    await buttonNamed(results, 'Promote to Vault').trigger('click')
+    await flushPromises()
+
+    expect(resultHeadings(wrapper)).toEqual(['New Agent'])
+    expect(results.findAll('button')).toHaveLength(0)
+    expect(results.text()).toContain('Vault')
+  })
+
+  it.each([
+    { kind: 'text', headings: ['New Agent', 'Other'] },
+    { kind: 'image', headings: ['Other'] },
+  ])(
+    'applies a promotion confirmed while a $kind search is still running',
+    async ({ kind, headings }) => {
+      const item = libraryItem({ title: 'New Agent', tier: 'Stream' })
+      const promotion = deferredReply()
+      const answer = deferredReply()
+      stubWorkspace({
+        'GET /api/library/items': pageReply([item]),
+        [`PUT /api/library/items/${item.id}/promote`]: () => promotion.reply,
+        'GET /api/search': () => answer.reply,
+        'POST /api/search/image': () => answer.reply,
+      })
+      const { wrapper } = await mountAppAt('/?tier=Stream')
+      await flushPromises()
+
+      await buttonNamed(wrapper, 'Promote to Vault').trigger('click')
+      if (kind === 'text') await searchFor(wrapper, 'agent')
+      else await pasteFiles(wrapper, [pngFile()])
+      promotion.release({ status: 204 })
+      await flushPromises()
+      // The server read these hits before the promotion, so they still say Stream.
+      const { id, title } = item
+      answer.release({
+        status: 200,
+        json: [
+          imageSearchHit({ id, title, tier: 'Stream' }),
+          imageSearchHit({ title: 'Other', tier: 'Vault' }),
+        ],
+      })
+      await vi.waitFor(() => expect(resultHeadings(wrapper)).toEqual(headings))
+
+      const results = wrapper.get('ul[aria-label="Search results"]')
+      expect(
+        results.findAll('button').filter((button) => button.text().startsWith('Promote')),
+      ).toHaveLength(0)
+      expect(results.text()).not.toContain('Stream')
+    },
+  )
+
+  it('drops a promoted image hit when the results are limited to Stream', async () => {
+    const [first, second] = [
+      imageSearchHit({ title: 'First photo', tier: 'Stream' }),
+      imageSearchHit({ title: 'Second photo', tier: 'Stream' }),
+    ]
+    stubWorkspace({
+      'POST /api/search/image': { status: 200, json: [first, second] },
+      [`PUT /api/library/items/${first.id}/promote`]: { status: 204 },
+      [`PUT /api/library/items/${second.id}/promote`]: { status: 204 },
+    })
+    const { wrapper } = await mountAppAt('/?tier=Stream')
+    await flushPromises()
+    await pasteFiles(wrapper, [pngFile()])
+
+    const promoteFirst = buttonNamed(wrapper, 'Promote to Vault for First photo')
+    promoteFirst.element.focus()
+    await promoteFirst.trigger('click')
+    await flushPromises()
+
+    expect(resultHeadings(wrapper)).toEqual(['Second photo'])
+    expect(document.activeElement).toBe(linkStartingWith(wrapper, 'Second photo').element)
+
+    const promoteSecond = buttonNamed(wrapper, 'Promote to Vault for Second photo')
+    promoteSecond.element.focus()
+    await promoteSecond.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('No matches')
     expect(document.activeElement).toBe(wrapper.get('main h2').element)
   })
 

@@ -26,8 +26,9 @@ const sourceHost = computed(() => {
   return href === null ? null : new URL(href).host
 })
 
+/** Raised above the card's own link, which covers the whole card. */
 const linkClass =
-  'inline-flex max-w-full min-w-0 items-center gap-1 self-start rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
+  'relative z-10 inline-flex max-w-full min-w-0 items-center gap-1 self-start rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
 </script>
 
 <template>

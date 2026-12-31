@@ -46,6 +46,8 @@ export function useWorkspaceSearch(filters: Ref<LibraryFilters>, onUnauthorized:
 
   let generation = 0
   let controller: AbortController | null = null
+  /** Promotions confirmed while the current search runs, whose answer may predate them. */
+  const promotedDuringRun = new Set<string>()
 
   /** Starts a search for `next`, replacing any search still in flight. */
   async function run(next: WorkspaceSearchQuery) {
@@ -59,11 +61,14 @@ export function useWorkspaceSearch(filters: Ref<LibraryFilters>, onUnauthorized:
     status.value = 'loading'
     failure.value = null
     hits.value = []
+    promotedDuringRun.clear()
     try {
       const response = await request(next, signal)
       if (runGeneration !== generation) return
       if (response.status === 200 && Array.isArray(response.body)) {
         hits.value = response.body
+        for (const itemId of promotedDuringRun) applyPromotion(itemId)
+        promotedDuringRun.clear()
         status.value = 'ready'
         return
       }
@@ -79,6 +84,7 @@ export function useWorkspaceSearch(filters: Ref<LibraryFilters>, onUnauthorized:
         failure.value = unreachableMessage
       }
     }
+    promotedDuringRun.clear()
     status.value = 'error'
   }
 
@@ -103,11 +109,41 @@ export function useWorkspaceSearch(filters: Ref<LibraryFilters>, onUnauthorized:
     rememberedQuery = null
     hits.value = []
     failure.value = null
+    promotedDuringRun.clear()
   }
 
   /** Repeats the current search, for example after a failure. */
   function retry() {
     if (query.value !== null) void run(query.value)
+  }
+
+  /**
+   * Shows a promotion the server has confirmed, also in results that are still on their way and
+   * may have been read before it.
+   */
+  function markPromoted(itemId: string) {
+    if (query.value === null) return
+    if (status.value === 'loading') {
+      promotedDuringRun.add(itemId)
+      return
+    }
+    applyPromotion(itemId)
+  }
+
+  /**
+   * Moves a hit to Vault on screen. Image results limited to Stream lose the hit; text results
+   * ignore the tier filter, so there it only changes tier.
+   */
+  function applyPromotion(itemId: string) {
+    const match = hits.value.find((hit) => hit.id === itemId)
+    if (match === undefined) return
+    const isStreamOnly = query.value?.kind !== 'text' && filters.value.tier === 'Stream'
+    if (isStreamOnly) {
+      hits.value = hits.value.filter((hit) => hit.id !== itemId)
+      return
+    }
+    if (match.tier === 'Vault') return
+    hits.value = hits.value.map((hit) => (hit.id === itemId ? { ...hit, tier: 'Vault' } : hit))
   }
 
   watch(
@@ -120,9 +156,10 @@ export function useWorkspaceSearch(filters: Ref<LibraryFilters>, onUnauthorized:
   onScopeDispose(() => {
     generation += 1
     controller?.abort()
+    promotedDuringRun.clear()
   })
 
-  return { query, hits, status, failure, run, clear, retry }
+  return { query, hits, status, failure, run, clear, retry, markPromoted }
 }
 
 /** Explains a failed search response and what to do next. */

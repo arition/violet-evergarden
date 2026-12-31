@@ -7,6 +7,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
+import type { StreamPromotion } from '@/composables/useStreamPromotions'
 import type { WorkspaceSearchQuery, WorkspaceSearchStatus } from '@/composables/useWorkspaceSearch'
 import { describeItemTitle } from '@/lib/libraryItemText'
 import type { LibraryLayout } from '@/lib/libraryView'
@@ -20,12 +21,16 @@ const props = defineProps<{
   layout: LibraryLayout
   /** Which filters the results honor, since text and image search differ. */
   filterNote: string
+  /** Promotion requests that are running or have failed, by item ID. */
+  promotions: ReadonlyMap<string, StreamPromotion>
 }>()
 
 const emit = defineEmits<{
   clear: []
   retry: []
   findSimilar: [hit: SearchHit]
+  /** The owner asked to move this Stream hit to Vault. */
+  promote: [hit: SearchHit]
 }>()
 
 const heading = computed(() => {
@@ -136,6 +141,8 @@ defineExpose({
         <SearchHitCard
           :hit="hit"
           :is-editorial="layout === 'editorial'"
+          :promotion="promotions.get(hit.id)"
+          @promote="emit('promote', hit)"
           @find-similar="emit('findSimilar', hit)"
         />
       </li>

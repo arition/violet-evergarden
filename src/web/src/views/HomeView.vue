@@ -17,10 +17,12 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { Skeleton } from '@/components/ui/skeleton'
 import { useLibraryEvents } from '@/composables/useLibraryEvents'
 import { useLibraryFeed } from '@/composables/useLibraryFeed'
+import { useStreamPromotions } from '@/composables/useStreamPromotions'
 import { useWorkspaceSearch } from '@/composables/useWorkspaceSearch'
 import { unreachableMessage } from '@/lib/authApi'
 import { fetchLibraryFacets } from '@/lib/libraryApi'
 import type { LibraryFacets, LibraryItemSummary, LibraryPreview } from '@/lib/libraryApi'
+import { describeItemTitle } from '@/lib/libraryItemText'
 import { readLibraryView, toLibraryQuery } from '@/lib/libraryView'
 import type { LibraryView } from '@/lib/libraryView'
 import { layoutSwapMotion } from '@/lib/motion'
@@ -127,6 +129,32 @@ function scheduleLiveRefresh() {
   if (!isLiveRefreshScheduled.value) {
     startLiveRefresh()
   }
+}
+
+const { promotions, promote } = useStreamPromotions(returnToSignIn)
+const pageHeading = useTemplateRef('pageHeading')
+
+/** Moves a Stream item to Vault, updates the lists on screen and keeps keyboard focus nearby. */
+async function promoteItem(item: LibraryItemSummary) {
+  const trigger = document.activeElement
+  // Cleared first, so promoting two items with the same title is announced twice.
+  announcement.value = ''
+  if (!(await promote(item.id))) return
+
+  // The button goes away with the promotion. Move focus only if the owner is still on it.
+  const card = document.activeElement === trigger ? (trigger?.closest('li') ?? null) : null
+  const neighbor = card?.nextElementSibling ?? card?.previousElementSibling
+  feed.markPromoted(item.id)
+  search.markPromoted(item.id)
+  announcement.value = `Moved ${describeItemTitle(item)} to Vault.`
+  scheduleLiveRefresh()
+  if (card === null) return
+  await nextTick()
+  const nextCard = card.isConnected ? card : neighbor?.isConnected ? neighbor : null
+  const link = nextCard?.querySelector<HTMLElement>('h3 a')
+  if (link) link.focus()
+  else if (searchResults.value) searchResults.value.focusHeading()
+  else pageHeading.value?.focus()
 }
 
 useLibraryEvents({ onChange: scheduleLiveRefresh, onSessionEnded: returnToSignIn })
@@ -246,6 +274,7 @@ const failureMessage = computed(() =>
       <main class="flex min-w-0 flex-col gap-6 px-4 py-6 lg:px-8">
         <div class="flex flex-col gap-1">
           <h1
+            ref="pageHeading"
             tabindex="-1"
             class="text-2xl font-semibold tracking-tight text-balance outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
           >
@@ -276,6 +305,8 @@ const failureMessage = computed(() =>
                 :failure="search.failure.value"
                 :layout="view.layout"
                 :filter-note="searchFilterNote"
+                :promotions="promotions"
+                @promote="promoteItem"
                 @clear="clearSearch"
                 @retry="search.retry()"
                 @find-similar="findSimilar"
@@ -333,12 +364,16 @@ const failureMessage = computed(() =>
                       v-if="view.layout === 'gallery'"
                       :items="items"
                       :arrived-ids="arrivedIds"
+                      :promotions="promotions"
+                      @promote="promoteItem"
                       @find-similar="findSimilar"
                     />
                     <LibraryEditorial
                       v-else
                       :items="items"
                       :arrived-ids="arrivedIds"
+                      :promotions="promotions"
+                      @promote="promoteItem"
                       @find-similar="findSimilar"
                     />
                   </motion.div>

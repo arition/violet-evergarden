@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   BookOpenText,
   CircleAlert,
-  ExternalLink,
   FileCode,
   FileQuestionMark,
   Image as ImageIcon,
@@ -20,6 +19,7 @@ import ScreenshotViewer from '@/components/item/ScreenshotViewer.vue'
 import SnapshotFrame from '@/components/item/SnapshotFrame.vue'
 import LibraryItemMeta from '@/components/library/LibraryItemMeta.vue'
 import LibraryPreviewImage from '@/components/library/LibraryPreviewImage.vue'
+import OpenOriginalLink from '@/components/library/OpenOriginalLink.vue'
 import WorkspaceHeader from '@/components/WorkspaceHeader.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -28,7 +28,6 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { describeAuthFailure, unreachableMessage } from '@/lib/authApi'
 import { promoteToVault, setFavorite } from '@/lib/curationApi'
-import { toExternalHref } from '@/lib/externalLink'
 import { fetchLibraryItem } from '@/lib/libraryApi'
 import type { LibraryItemDetail } from '@/lib/libraryApi'
 import { describeItemTitle } from '@/lib/libraryItemText'
@@ -165,7 +164,6 @@ watch(itemId, () => void load(), { immediate: true })
 onScopeDispose(() => controller?.abort())
 
 const title = computed(() => (item.value === null ? 'Item' : describeItemTitle(item.value)))
-const originalHref = computed(() => toExternalHref(item.value?.canonicalUrl ?? null))
 const readerMarkdown = computed(() =>
   item.value?.readableMarkdown?.trim() ? item.value.readableMarkdown : null,
 )
@@ -251,18 +249,7 @@ const viewModes = computed<ItemViewMode[]>(() => {
               <Star aria-hidden="true" :class="{ 'fill-current': item.isFavorite }" />
               Favorite
             </Button>
-            <Button v-if="originalHref" as-child variant="outline">
-              <a
-                :href="originalHref"
-                target="_blank"
-                rel="noopener noreferrer"
-                referrerpolicy="no-referrer"
-              >
-                <ExternalLink aria-hidden="true" />
-                Open Original
-                <span class="sr-only">(opens in a new tab)</span>
-              </a>
-            </Button>
+            <OpenOriginalLink :item="item" />
           </div>
           <p v-if="favoriteError" role="alert" class="text-sm text-destructive">
             {{ favoriteError }}

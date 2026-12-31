@@ -13,6 +13,7 @@ import {
   linkStartingWith,
   pageReply,
   queryOf,
+  requestsTo,
   stubEventSource,
 } from '@/test/libraryApp'
 
@@ -87,8 +88,10 @@ describe('HomeView', () => {
     )
     expect(thumbnail.attributes('alt')).toBe('Harbor at dusk')
     expect(thumbnail.attributes('width')).toBe('640')
-    const original = linkStartingWith(wrapper, 'Field notes')
+    expect(linkStartingWith(wrapper, 'Field notes').attributes('href')).toBe(`/items/${page.id}`)
+    const original = linkStartingWith(wrapper, 'Open Original of Field notes')
     expect(original.attributes('href')).toBe(page.canonicalUrl)
+    expect(original.attributes('target')).toBe('_blank')
     expect(original.attributes('rel')).toBe('noopener noreferrer')
     expect(wrapper.text()).toContain('Moss grows on the north side.')
 
@@ -372,17 +375,173 @@ describe('HomeView', () => {
     }
   })
 
-  it('shows captured URLs that are not http(s) as plain text', async () => {
-    stubLibrary(
-      pageReply([libraryItem({ title: 'Suspicious', canonicalUrl: 'javascript:alert(1)' })]),
-    )
+  it('offers no original link for captured URLs that are not http(s)', async () => {
+    const suspicious = libraryItem({ title: 'Suspicious', canonicalUrl: 'javascript:alert(1)' })
+    stubLibrary(pageReply([suspicious]))
     const { wrapper } = await mountAppAt('/')
     await flushPromises()
 
     expect(cardHeadings(wrapper)).toEqual(['Suspicious'])
+    expect(linkStartingWith(wrapper, 'Suspicious').attributes('href')).toBe(
+      `/items/${suspicious.id}`,
+    )
     expect(
-      wrapper.findAll('a').some((candidate) => candidate.text().startsWith('Suspicious')),
+      wrapper.findAll('a').some((candidate) => candidate.text().startsWith('Open Original')),
     ).toBe(false)
+  })
+
+  describe('promoting from a card', () => {
+    const stream = (title: string) =>
+      libraryItem({ title, tier: 'Stream', expiresAt: '2026-04-01T12:00:00Z' })
+    const promotePath = (id: string) => `/api/library/items/${id}/promote`
+
+    /** Focuses a card's promote button and clicks it, as a keyboard or pointer user would. */
+    async function clickPromote(wrapper: VueWrapper, title: string) {
+      const promote = buttonNamed(wrapper, `Promote to Vault for ${title}`)
+      promote.element.focus()
+      await promote.trigger('click')
+      return promote
+    }
+
+    it.each(['gallery', 'editorial'])(
+      'updates the card in place in the %s layout',
+      async (layout) => {
+        const item = stream('New Agent')
+        const vaultItem = libraryItem({ title: 'Kept page' })
+        const pending = deferredReply()
+        const { requests } = stubLibrary(pageReply([item, vaultItem]), {
+          [`PUT ${promotePath(item.id)}`]: () => pending.reply,
+        })
+        const { wrapper, router } = await mountAppAt(`/?layout=${layout}`)
+        await flushPromises()
+        expect(
+          wrapper.findAll('button').filter((candidate) => candidate.text().startsWith('Promote')),
+        ).toHaveLength(1)
+
+        const promote = await clickPromote(wrapper, 'New Agent')
+        expect(promote.text()).toContain('Promoting…')
+        await promote.trigger('click')
+        pending.release({ status: 204 })
+        await flushPromises()
+
+        expect(requestsTo(requests, 'PUT', promotePath(item.id))).toHaveLength(1)
+        expect(router.currentRoute.value.name).toBe('home')
+        const card = wrapper.get('[aria-label="Items"] li')
+        expect(card.text()).toContain('Vault')
+        expect(card.text()).not.toContain('Expires')
+        expect(card.text()).not.toContain('Promot')
+        expect(wrapper.get('main [role="status"]').text()).toBe('Moved New Agent to Vault.')
+        expect(document.activeElement).toBe(linkStartingWith(wrapper, 'New Agent').element)
+      },
+    )
+
+    it('drops the card from the Stream filter and moves focus to the next one', async () => {
+      const [first, second] = [stream('First'), stream('Second')]
+      stubLibrary(pageReply([first, second]), {
+        [`PUT ${promotePath(first.id)}`]: { status: 204 },
+        [`PUT ${promotePath(second.id)}`]: { status: 204 },
+      })
+      const { wrapper } = await mountAppAt('/?tier=Stream')
+      await flushPromises()
+
+      await clickPromote(wrapper, 'First')
+      await flushPromises()
+      expect(cardHeadings(wrapper)).toEqual(['Second'])
+      expect(document.activeElement).toBe(linkStartingWith(wrapper, 'Second').element)
+
+      await clickPromote(wrapper, 'Second')
+      await flushPromises()
+      expect(wrapper.text()).toContain('Nothing here yet')
+      expect(document.activeElement).toBe(wrapper.get('h1').element)
+    })
+
+    it('ignores a list answer read before the promotion', async () => {
+      const [item, older] = [stream('Promoted'), stream('Older')]
+      const stale = deferredReply()
+      let reads = 0
+      stubLibrary(
+        () => {
+          reads += 1
+          return reads === 2 ? stale.reply : pageReply(reads === 1 ? [item, older] : [older])
+        },
+        { [`PUT ${promotePath(item.id)}`]: { status: 204 } },
+      )
+      const { wrapper } = await mountAppAt('/?tier=Stream')
+      await flushPromises()
+      FakeEventSource.latest.send('item-captured', { itemId: older.id })
+      await vi.waitFor(() => expect(reads).toBe(2))
+
+      await clickPromote(wrapper, 'Promoted')
+      await flushPromises()
+      stale.release(pageReply([item, older]))
+      await flushPromises()
+
+      expect(cardHeadings(wrapper)).toEqual(['Older'])
+    })
+
+    it('reads older items after the last loaded Stream item is promoted', async () => {
+      const [item, older] = [stream('Only loaded'), stream('Older')]
+      let next = pageReply([item], 'after-item')
+      stubLibrary(() => next, {
+        [`PUT ${promotePath(item.id)}`]: () => {
+          next = { status: 503 }
+          return { status: 204 }
+        },
+      })
+      const { wrapper } = await mountAppAt('/?tier=Stream')
+      await flushPromises()
+
+      await clickPromote(wrapper, 'Only loaded')
+      await flushPromises()
+      // The promoted item is gone even though the next read failed, and the owner can retry it.
+      expect(cardHeadings(wrapper)).toEqual([])
+      expect(wrapper.text()).not.toContain('Nothing here yet')
+      next = pageReply([older])
+      await button(wrapper, 'Try Again').trigger('click')
+      await flushPromises()
+      expect(cardHeadings(wrapper)).toEqual(['Older'])
+    })
+
+    it.each([
+      { status: 404, message: 'no longer in the library' },
+      { status: 503, message: '' },
+    ])('explains a $status on the card and allows another try', async ({ status, message }) => {
+      const [item, other] = [stream('Stubborn'), stream('Other')]
+      const { requests } = stubLibrary(pageReply([item, other]), {
+        [`PUT ${promotePath(item.id)}`]: [{ status }, { status: 204 }],
+      })
+      const { wrapper } = await mountAppAt('/?tier=Stream')
+      await flushPromises()
+
+      const promote = await clickPromote(wrapper, 'Stubborn')
+      await flushPromises()
+      const alerts = wrapper.findAll('[role="alert"]')
+      expect(alerts).toHaveLength(1)
+      expect(alerts[0]!.text()).not.toBe('')
+      expect(alerts[0]!.text()).toContain(message)
+      expect(promote.attributes('aria-describedby')).toBe(alerts[0]!.attributes('id'))
+      expect(cardHeadings(wrapper)).toEqual(['Stubborn', 'Other'])
+      expect(document.activeElement).toBe(promote.element)
+
+      await promote.trigger('click')
+      await flushPromises()
+      expect(requestsTo(requests, 'PUT', promotePath(item.id))).toHaveLength(2)
+      expect(cardHeadings(wrapper)).toEqual(['Other'])
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    })
+
+    it('returns to sign-in when the session has ended', async () => {
+      const item = stream('Locked')
+      stubLibrary(pageReply([item]), {
+        'GET /api/auth/session': [sessionActive, { status: 401 }],
+        [`PUT ${promotePath(item.id)}`]: { status: 401 },
+      })
+      const { wrapper, router } = await mountAppAt('/')
+      await flushPromises()
+
+      await clickPromote(wrapper, 'Locked')
+      await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
+    })
   })
 
   it('opens the collections and tags panel from a button on small screens', async () => {
