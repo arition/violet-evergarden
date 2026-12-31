@@ -4,18 +4,9 @@ Violet Evergarden is a self-hosted web and image archive for a single owner. See
 
 ## Packages
 
-Push the release commit to `main` first, then push a Git tag such as `v1.2.3`. Download the Chrome, Edge, and Firefox ZIPs from the [Package](.github/workflows/package.yml) run’s **Artifacts** section.
+[Browser extension releases](https://github.com/arition/violet-evergarden/releases).
 
-To rebuild an existing tag without moving it, run `gh workflow run package.yml --ref main -f tag=v1.2.3`. This uses the workflow from `main` and builds the code at `v1.2.3`. In the Actions tab, choose **Run workflow** on `main` and enter the tag. Leave the tag blank to build the selected branch instead.
-
-Each run publishes Linux x86-64 images to GitHub Container Registry with the tag `sha-<full commit SHA>`. Builds of `v*` tags also publish both images with the Git tag. For example, to use the images from `v1.2.3`, set these values in `deploy/.env` and skip the local build:
-
-```dotenv
-VIOLET_APP_IMAGE=ghcr.io/arition/violet-evergarden/app:v1.2.3
-VIOLET_RENDERER_IMAGE=ghcr.io/arition/violet-evergarden/renderer:v1.2.3
-```
-
-## NAS setup
+## Setup
 
 Use Docker with the [Compose plugin](https://docs.docker.com/compose/install/). `deploy/docker-compose.yml` defines the `app` service, a one-off `migrate` job, and PostgreSQL 17 (`pgvector/pgvector:pg17`). The database image ships with `pgvector`; the initial EF Core migration enables it in the Violet database. `deploy/docker-compose.renderer.yml` adds an optional Playwright `renderer` sidecar for server-side URL snapshots. Compose builds both images from this repository with `deploy/app.Dockerfile` and `deploy/renderer.Dockerfile`.
 
@@ -25,8 +16,8 @@ From the repository root, create `deploy/.env`:
 
 ```dotenv
 VIOLET_POSTGRES_PASSWORD='replace-with-a-strong-password'
-VIOLET_APP_IMAGE=violet-evergarden/app:local
-VIOLET_RENDERER_IMAGE=violet-evergarden/renderer:local
+VIOLET_APP_IMAGE=ghcr.io/arition/violet-evergarden/app:version
+VIOLET_RENDERER_IMAGE=ghcr.io/arition/violet-evergarden/renderer:version
 VIOLET_BLOBS_DIR=/volume1/violet/blobs
 ```
 

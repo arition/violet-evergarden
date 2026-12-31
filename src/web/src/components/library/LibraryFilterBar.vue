@@ -39,10 +39,6 @@ const layoutLabels: Record<(typeof libraryLayouts)[number], { label: string; ico
   editorial: { label: 'Editorial', icon: Newspaper },
 }
 
-/** Fills the selected option so it stands out from the outlined ones by more than a tint. */
-const selectedOptionClass =
-  'aria-pressed:bg-primary aria-pressed:text-primary-foreground aria-pressed:hover:bg-primary/90 aria-pressed:hover:text-primary-foreground'
-
 const tierLabelId = useId()
 const mediaLabelId = useId()
 const layoutLabelId = useId()
@@ -74,12 +70,7 @@ function select<K extends 'tier' | 'media' | 'layout'>(
         :model-value="view.tier"
         @update:model-value="select('tier', libraryTiers, $event)"
       >
-        <ToggleGroupItem
-          v-for="tier in libraryTiers"
-          :key="tier"
-          :value="tier"
-          :class="selectedOptionClass"
-        >
+        <ToggleGroupItem v-for="tier in libraryTiers" :key="tier" :value="tier">
           <component :is="tierIcons[tier]" aria-hidden="true" class="max-sm:hidden" />
           {{ tier }}
         </ToggleGroupItem>
@@ -94,12 +85,7 @@ function select<K extends 'tier' | 'media' | 'layout'>(
         :model-value="view.media"
         @update:model-value="select('media', libraryMedia, $event)"
       >
-        <ToggleGroupItem
-          v-for="media in libraryMedia"
-          :key="media"
-          :value="media"
-          :class="selectedOptionClass"
-        >
+        <ToggleGroupItem v-for="media in libraryMedia" :key="media" :value="media">
           <component :is="mediaIcons[media]" aria-hidden="true" class="max-sm:hidden" />
           {{ media }}
         </ToggleGroupItem>
@@ -114,12 +100,7 @@ function select<K extends 'tier' | 'media' | 'layout'>(
         :model-value="view.layout"
         @update:model-value="select('layout', libraryLayouts, $event)"
       >
-        <ToggleGroupItem
-          v-for="layout in libraryLayouts"
-          :key="layout"
-          :value="layout"
-          :class="selectedOptionClass"
-        >
+        <ToggleGroupItem v-for="layout in libraryLayouts" :key="layout" :value="layout">
           <component :is="layoutLabels[layout].icon" aria-hidden="true" />
           {{ layoutLabels[layout].label }}
         </ToggleGroupItem>

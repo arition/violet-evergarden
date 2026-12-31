@@ -12,6 +12,7 @@ on:
 # An empty ref lets checkout use the exact commit that triggered the run.
 env:
   PACKAGE_REF: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+  RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 permissions:
   contents: read
@@ -44,7 +45,7 @@ jobs:
         with:
           context: git
           images: ghcr.io/${{ github.repository }}/${{ matrix.image }}
-          flavor: latest=false
+          flavor: latest=true
           tags: |
             type=sha,format=long
             type=match,pattern=^v[^/]*$
@@ -73,6 +74,23 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - name: Set the extension version from the release tag
+        if: env.RELEASE_TAG != ''
+        working-directory: src/extension
+        run: |
+          # WXT uses package.json for both manifest.json and the ZIP filename.
+          node <<'NODE'
+          const tag = process.env.RELEASE_TAG
+          const version = tag.slice(1)
+          const parts = version.split('.')
+          if (!tag.startsWith('v') || parts.length > 4 || parts.every(p => p === '0') ||
+              parts.some(p => !/^(0|[1-9]\d*)$/.test(p) || Number(p) > 65535)) {
+            throw new Error('Expected a numeric browser version tag such as v0.1 or v1.2.3')
+          }
+          const pkg = require('./package.json')
+          pkg.version = version
+          require('node:fs').writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n')
+          NODE
       - run: pnpm install --frozen-lockfile --filter extension
       - run: pnpm --filter extension exec wxt zip -b ${{ matrix.browser }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -82,3 +100,32 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           archive: false
+
+  release:
+    name: Publish extension ZIPs to GitHub Releases
+    needs: extension
+    if: inputs.tag || github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: extension-*.zip
+          merge-multiple: true
+          skip-decompress: true
+      - name: Create the release or replace its extension ZIPs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          assets=(extension-"${RELEASE_TAG#v}"-{chrome,edge,firefox}.zip)
+          for asset in "${assets[@]}"; do
+            test -s "$asset" || { echo "Missing release asset: $asset"; exit 1; }
+          done
+
+          if gh release view "$RELEASE_TAG" >/dev/null; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --generate-notes
+          fi
