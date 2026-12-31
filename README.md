@@ -74,3 +74,7 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/doc
 ```
 
 The renderer image installs the headless Chromium build matching the pinned Playwright release and runs it as the unprivileged `renderer` user with Chromium's sandbox enabled. The sandbox creates user namespaces and calls `chroot` inside them, so the overlay keeps only the `SYS_CHROOT` capability alongside a read-only root filesystem, a `/tmp` tmpfs, and `no-new-privileges`. The host kernel must allow unprivileged user namespaces. Docker Engine's default seccomp profile blocks namespace creation without `CAP_SYS_ADMIN`; if Chromium fails to start with a sandbox error under Docker, add a `security_opt` seccomp profile that also allows `clone`, `unshare`, and `setns` for the renderer. Do not grant `SYS_ADMIN` or turn the sandbox off. See the [renderer README](src/renderer/README.md) for its limits.
+
+## License
+
+Violet Evergarden is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). Third-party components retain their respective licenses.
