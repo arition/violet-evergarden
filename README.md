@@ -2,6 +2,17 @@
 
 Violet Evergarden is a self-hosted web and image archive for a single owner. See the [backend README](src/backend/README.md) for local .NET build, migration, and test commands. The [web README](src/web/README.md) covers the owner web app's commands, its sign-in, setup, and pairing screens, and the library workspace. The [extension README](src/extension/README.md) covers the browser extension's builds, pairing, permissions, and offline outbox.
 
+## Packages
+
+Push a Git tag such as `v1.2.3` or run [Package](.github/workflows/package.yml) from the Actions tab. Download the Chrome, Edge, and Firefox ZIPs from the run’s **Artifacts** section.
+
+Each run publishes Linux x86-64 images to GitHub Container Registry with the tag `sha-<full commit SHA>`. A `v*` tag push also tags both images with the Git tag. For example, to use the images from `v1.2.3`, set these values in `deploy/.env` and skip the local build:
+
+```dotenv
+VIOLET_APP_IMAGE=ghcr.io/arition/violet-evergarden/app:v1.2.3
+VIOLET_RENDERER_IMAGE=ghcr.io/arition/violet-evergarden/renderer:v1.2.3
+```
+
 ## NAS setup
 
 Use Docker with the [Compose plugin](https://docs.docker.com/compose/install/). `deploy/docker-compose.yml` defines the `app` service, a one-off `migrate` job, and PostgreSQL 17 (`pgvector/pgvector:pg17`). The database image ships with `pgvector`; the initial EF Core migration enables it in the Violet database. `deploy/docker-compose.renderer.yml` adds an optional Playwright `renderer` sidecar for server-side URL snapshots. Compose builds both images from this repository with `deploy/app.Dockerfile` and `deploy/renderer.Dockerfile`.
