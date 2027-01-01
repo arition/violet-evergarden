@@ -8,7 +8,7 @@
 ## 2. IndexedDB Metrics and Activity Store
 
 - [x] 2.1 Implement `ExtensionMetricsStore` in `src/extension/src/background/extensionMetrics.ts` backed by extension-origin IndexedDB (`violet-metrics`) to persist local-day `today` and `allTime` counters, timestamps (`startedAt`, `lastCapturedAt`, `lastDeliveredAt`), and a 20-entry redacted recent activity ring buffer with hostname extraction, 120-character title truncation, in-place outcome updates by `activityId`, local-midnight rollover, and full reset.
-- [ ] 2.2 Add unit tests in `src/extension/src/background/extensionMetrics.test.ts` using `fake-indexeddb` and a controlled clock verifying counter increments across Stream/Vault and webpage/image captures, preflight dedup saved-byte accounting, local midnight rollover, 20-entry ring buffer eviction, sensitive URL stripping, in-place queued-to-delivered updates, restart persistence, and reset; verify `pnpm --filter extension test -- extensionMetrics` passes.
+- [x] 2.2 Add unit tests in `src/extension/src/background/extensionMetrics.test.ts` using `fake-indexeddb` and a controlled clock verifying counter increments across Stream/Vault and webpage/image captures, preflight dedup saved-byte accounting, local midnight rollover, 20-entry ring buffer eviction, sensitive URL stripping, in-place queued-to-delivered updates, restart persistence, and reset; verify `pnpm --filter extension test -- extensionMetrics` passes.
 
 ## 3. Outbox, Courier, and Passive Tab Instrumentation
 
