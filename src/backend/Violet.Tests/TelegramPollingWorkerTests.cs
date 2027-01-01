@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -10,20 +11,25 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Telegram.Bot.Types;
 using Violet.Api;
+using Violet.Infrastructure.Persistence;
 using Xunit;
+using static Violet.Tests.TelegramBotSettingsStoreTests;
 
 namespace Violet.Tests;
 
-/// <summary>Runs the hosted service against a fake Telegram HTTP transport.</summary>
+/// <summary>Runs the Telegram polling worker against an in-memory HTTP transport and disposable PostgreSQL schemas.</summary>
 public sealed class TelegramPollingWorkerTests
 {
-    private const string Token = "123456789:synthetic-not-a-telegram-credential";
     private const string OwnerId = "4294967301";
     private const string PrivateContent = "private-content-marker";
+    private const string PrivateUpdate = """
+        {"ok":true,"result":[{"update_id":42,"message":{"message_id":1,"date":1,"from":{"id":42,"is_bot":false,"first_name":"Sender"},
+            "chat":{"id":42,"type":"private"},"text":"/search private"}}]}
+        """;
 
-    /// <summary>Missing or invalid credentials leave the worker off without a network attempt.</summary>
+    /// <summary>Incomplete, conflicting, or invalid deployment credentials block all Bot API requests.</summary>
     [Theory]
-    [InlineData(null, null)]
+    [InlineData(Token, OwnerId, true)]
     [InlineData(null, OwnerId)]
     [InlineData(Token, null)]
     [InlineData(Token, "@owner")]
@@ -33,43 +39,55 @@ public sealed class TelegramPollingWorkerTests
     [InlineData("not-a-token", OwnerId)]
     [InlineData("123456789:", OwnerId)]
     [InlineData("123456789:unsafe/path", OwnerId)]
-    public async Task IncompleteOrInvalidConfigurationDoesNotPoll(string? token, string? owner)
+    public async Task IncompleteOrInvalidConfigurationDoesNotPoll(string? token, string? owner, bool hasConflictingKeys = false)
     {
-        using var transport = new PollTransport((_, _) => Task.FromResult(Response("{\"ok\":true,\"result\":[]}")));
-        using var host = CreateHost(transport, token, owner);
+        using var transport = new PollTransport((_, _) => Task.FromResult(CreateJsonResponse("""{"ok":true,"result":[]}""")));
+        using var keys = hasConflictingKeys ? new OwnerAuthTestHost.KeyDirectory() : null;
+        using var host = CreateHost(transport, token, owner, keyDirectory: keys?.Path);
         using var deadline = CreateDeadline();
 
         await host.StartAsync(deadline.Token);
-        await PollingCompletion(host).WaitAsync(deadline.Token);
+        await GetPollingTask(host).WaitAsync(deadline.Token);
         await host.StopAsync(deadline.Token);
 
-        Assert.Empty(transport.Requests);
+        Assert.Equal(TelegramBotStatus.Blocked, host.Services.GetRequiredService<TelegramBotRuntime>().Status);
+        Assert.Empty(transport.SetupRequests);
+        Assert.Empty(transport.PollRequests);
     }
 
-    /// <summary>A configured self-hosted Bot API origin receives the polls in place of api.telegram.org.</summary>
-    [Fact]
-    public async Task ConfiguredApiBaseUrlReceivesPolls()
+    /// <summary>The configured origin receives all requests, and failed username or command-menu calls do not stop polling.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConfiguredApiBaseUrlReceivesPolls(bool failSetupRequests)
     {
-        var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var transport = new PollTransport(async (_, cancellationToken) =>
+        var logs = new LogCapture();
+        using var transport = new PollTransport((_, cancellationToken) => HoldPollAsync(cancellationToken))
         {
-            polled.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-            throw new InvalidOperationException("Expected the test to stop the held poll.");
-        });
-        using var host = CreateHost(transport, Token, OwnerId, apiBaseUrl: "http://bot-api.test:8081");
+            FailSetupRequests = failSetupRequests,
+        };
+        using var host = CreateHost(transport, Token, OwnerId, logs, apiBaseUrl: "http://bot-api.test:8081");
         using var deadline = CreateDeadline();
 
         await host.StartAsync(deadline.Token);
-        await polled.Task.WaitAsync(deadline.Token);
-        await host.StopAsync(deadline.Token);
-        await PollingCompletion(host).WaitAsync(deadline.Token);
+        await WaitUntilAsync(() => !transport.PollRequests.IsEmpty, deadline.Token);
 
-        var request = Assert.Single(transport.Requests);
+        var request = Assert.Single(transport.PollRequests);
         Assert.Equal(new Uri($"http://bot-api.test:8081/bot{Token}/getUpdates"), request.Uri);
+        Assert.Equal([new Uri($"http://bot-api.test:8081/bot{Token}/getMe"), new Uri($"http://bot-api.test:8081/bot{Token}/setMyCommands")],
+            transport.SetupRequests);
+        Assert.Equal(["search", "similar", "help"],
+            Assert.Single(transport.CommandMenus).EnumerateArray().Select(command => command.GetProperty("command").GetString()));
+        var view = await ReadViewAsync(host, deadline.Token);
+        Assert.Equal(failSetupRequests ? null : "example_bot", view.BotUsername);
+        Assert.Equal(TelegramBotStatus.Running, view.Status);
+        Assert.DoesNotContain(logs.Entries, entry => entry.Contains(Token, StringComparison.Ordinal) ||
+            entry.Contains(PrivateContent, StringComparison.Ordinal));
+        await host.StopAsync(deadline.Token);
+        await GetPollingTask(host).WaitAsync(deadline.Token);
     }
 
-    /// <summary>A Bot API base URL that is not a plain HTTP(S) origin leaves polling off without a network attempt.</summary>
+    /// <summary>A Bot API base URL that is not a plain HTTP(S) origin leaves polling blocked without a network attempt.</summary>
     [Theory]
     [InlineData("")]
     [InlineData("bot-api.test:8081")]
@@ -81,36 +99,170 @@ public sealed class TelegramPollingWorkerTests
     public async Task InvalidApiBaseUrlDoesNotPoll(string apiBaseUrl)
     {
         var logs = new LogCapture();
-        using var transport = new PollTransport((_, _) => Task.FromResult(Response("{\"ok\":true,\"result\":[]}")));
+        using var transport = new PollTransport((_, _) => Task.FromResult(CreateJsonResponse("""{"ok":true,"result":[]}""")));
         using var host = CreateHost(transport, Token, OwnerId, logs, apiBaseUrl: apiBaseUrl);
         using var deadline = CreateDeadline();
 
         await host.StartAsync(deadline.Token);
-        await PollingCompletion(host).WaitAsync(deadline.Token);
+        await GetPollingTask(host).WaitAsync(deadline.Token);
         await host.StopAsync(deadline.Token);
 
-        Assert.Empty(transport.Requests);
+        Assert.Equal(TelegramBotStatus.Blocked, host.Services.GetRequiredService<TelegramBotRuntime>().Status);
+        Assert.Empty(transport.SetupRequests);
+        Assert.Empty(transport.PollRequests);
         Assert.Contains(logs.Entries, entry => entry.Contains("TelegramBot:ApiBaseUrl", StringComparison.Ordinal));
     }
 
-    /// <summary>Stops on rejected credentials and never includes the token or API description in logs.</summary>
-    [Fact]
-    public async Task RejectedCredentialsStopPollingWithoutLoggingSensitiveValues()
+    /// <summary>Stops on rejected credentials and never logs the token or Telegram error payload.</summary>
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task RejectedCredentialsStopPollingWithoutLoggingSensitiveValues(HttpStatusCode status)
     {
         var logs = new LogCapture();
-        using var transport = new PollTransport((_, _) => Task.FromResult(Response(
-            $$$"""{"ok":false,"error_code":401,"description":"{{{Token}}} {{{PrivateContent}}}"}""", HttpStatusCode.Unauthorized)));
+        using var transport = new PollTransport((_, _) => Task.FromResult(CreateRejectedTokenResponse(status)));
         using var host = CreateHost(transport, Token, OwnerId, logs);
         using var deadline = CreateDeadline();
 
         await host.StartAsync(deadline.Token);
-        await PollingCompletion(host).WaitAsync(deadline.Token);
+        await GetPollingTask(host).WaitAsync(deadline.Token);
         await host.StopAsync(deadline.Token);
 
-        Assert.Single(transport.Requests);
-        Assert.Contains(logs.Entries, entry => entry.Contains("Polling stopped until restart", StringComparison.Ordinal));
+        Assert.Single(transport.PollRequests);
+        Assert.Single(transport.CommandMenus);
+        var view = await ReadViewAsync(host, deadline.Token);
+        Assert.Equal(TelegramBotStatus.AuthError, view.Status);
+        Assert.Equal("example_bot", view.BotUsername);
+        Assert.Contains(logs.Entries, entry => entry.Contains("Polling stopped", StringComparison.Ordinal));
         Assert.DoesNotContain(logs.Entries, entry => entry.Contains(Token, StringComparison.Ordinal) ||
             entry.Contains(PrivateContent, StringComparison.Ordinal));
+    }
+
+    /// <summary>Saving a token starts polling, and rotating or removing it cancels the active long poll before the HTTP timeout.</summary>
+    [Fact]
+    public async Task OwnerSaveRotationAndRemovalInterruptLongPolls()
+    {
+        await using var fixture = await OwnerPollingHost.CreateAsync((request, cancellationToken) => request == 1
+            ? Task.FromResult(CreateJsonResponse(PrivateUpdate))
+            : HoldPollAsync(cancellationToken));
+        using var deadline = CreateDeadline();
+        var cancellationToken = deadline.Token;
+
+        await fixture.Host.StartAsync(cancellationToken);
+        Assert.Equal(TelegramBotStatus.Off, (await fixture.Store.ReadViewAsync(cancellationToken)).Status);
+        Assert.Empty(fixture.Transport.PollRequests);
+
+        await fixture.Store.SaveTokenAsync(Token, cancellationToken);
+        await WaitUntilAsync(() => fixture.Transport.PollRequests.Count >= 2, cancellationToken);
+        Assert.Equal(TelegramBotStatus.AwaitingPairing, fixture.Runtime.Status);
+        var unpairedPoll = fixture.Transport.PollRequests.Last();
+        Assert.Equal(new Uri($"https://api.telegram.org/bot{Token}/getUpdates"), unpairedPoll.Uri);
+        Assert.Equal(43, unpairedPoll.Body.GetProperty("offset").GetInt32());
+        Assert.Empty(fixture.Handler.Received);
+        Assert.Empty(fixture.Transport.Notices);
+
+        await fixture.Store.SaveTokenAsync(RotatedToken, cancellationToken);
+        Assert.True(unpairedPoll.Cancellation.IsCancellationRequested);
+        await WaitUntilAsync(() => fixture.Transport.PollRequests.Count >= 3, cancellationToken);
+        var rotatedPoll = fixture.Transport.PollRequests.Last();
+        Assert.Equal(new Uri($"https://api.telegram.org/bot{RotatedToken}/getUpdates"), rotatedPoll.Uri);
+        Assert.Equal(2, fixture.Transport.CommandMenus.Count);
+
+        await fixture.Store.RemoveTokenAsync(cancellationToken);
+        Assert.True(rotatedPoll.Cancellation.IsCancellationRequested);
+        await WaitUntilAsync(() => fixture.Runtime.Status == TelegramBotStatus.Off, cancellationToken);
+        Assert.Equal(TelegramBotStatus.Off, (await fixture.Store.ReadViewAsync(cancellationToken)).Status);
+        await fixture.StopAsync(cancellationToken);
+        Assert.Equal(3, fixture.Transport.PollRequests.Count);
+    }
+
+    /// <summary>Pauses polling for a rejected token revision and clears the error once the owner rotates the token.</summary>
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task OwnerAuthErrorPausesUntilRotation(HttpStatusCode status)
+    {
+        await using var fixture = await OwnerPollingHost.CreateAsync((request, cancellationToken) => request == 1
+            ? Task.FromResult(CreateRejectedTokenResponse(status))
+            : HoldPollAsync(cancellationToken));
+        using var deadline = CreateDeadline();
+        var cancellationToken = deadline.Token;
+
+        await fixture.Store.SaveTokenAsync(Token, cancellationToken);
+        await fixture.Host.StartAsync(cancellationToken);
+        await WaitUntilAsync(() => fixture.Runtime.Status == TelegramBotStatus.AuthError, cancellationToken);
+        Assert.Equal(TelegramBotStatus.AuthError, (await fixture.Store.ReadViewAsync(cancellationToken)).Status);
+
+        // Let the periodic database check run without changing the rejected revision.
+        await Task.Delay(TimeSpan.FromSeconds(2.2), cancellationToken);
+        Assert.Single(fixture.Transport.PollRequests);
+        Assert.Single(fixture.Transport.CommandMenus);
+
+        await fixture.Store.SaveTokenAsync(RotatedToken, cancellationToken);
+        Assert.Equal(TelegramBotStatus.AwaitingPairing, (await fixture.Store.ReadViewAsync(cancellationToken)).Status);
+        await WaitUntilAsync(() => fixture.Transport.PollRequests.Count >= 2, cancellationToken);
+        Assert.Equal(new Uri($"https://api.telegram.org/bot{RotatedToken}/getUpdates"), fixture.Transport.PollRequests.Last().Uri);
+        Assert.Equal(TelegramBotStatus.AwaitingPairing, fixture.Runtime.Status);
+        await fixture.StopAsync(cancellationToken);
+    }
+
+    /// <summary>Pairing and unpairing reload the active session, including updates committed by another process.</summary>
+    [Fact]
+    public async Task PairingAndExternalUnpairReloadTheOwner()
+    {
+        await using var fixture = await OwnerPollingHost.CreateAsync((request, cancellationToken) => request == 2
+            ? Task.FromResult(CreateJsonResponse(PrivateUpdate))
+            : HoldPollAsync(cancellationToken));
+        using var deadline = CreateDeadline();
+        var cancellationToken = deadline.Token;
+
+        await fixture.Store.SaveTokenAsync(Token, cancellationToken);
+        var challenge = await fixture.Store.StartPairingAsync(cancellationToken);
+        await fixture.Host.StartAsync(cancellationToken);
+        await WaitUntilAsync(() => !fixture.Transport.PollRequests.IsEmpty, cancellationToken);
+        var unpairedPoll = Assert.Single(fixture.Transport.PollRequests);
+
+        Assert.True(await fixture.Store.TryConsumePairingAsync(challenge.Code, 42, "@owner", cancellationToken));
+        Assert.True(unpairedPoll.Cancellation.IsCancellationRequested);
+        await WaitUntilAsync(() => fixture.Transport.PollRequests.Count >= 3, cancellationToken);
+        Assert.Equal(TelegramBotStatus.Running, fixture.Runtime.Status);
+        Assert.Equal("/search private", Assert.Single(fixture.Handler.Received));
+        var pairedPoll = fixture.Transport.PollRequests.Last();
+
+        using var replica = fixture.CreateReplica();
+        using var replicaScope = replica.Services.CreateScope();
+        await replicaScope.ServiceProvider.GetRequiredService<TelegramBotSettingsStore>().UnpairOwnerAsync(cancellationToken);
+        await WaitUntilAsync(() => fixture.Transport.PollRequests.Count >= 4, cancellationToken);
+        Assert.True(pairedPoll.Cancellation.IsCancellationRequested);
+        Assert.Equal(TelegramBotStatus.AwaitingPairing, fixture.Runtime.Status);
+        await fixture.StopAsync(cancellationToken);
+    }
+
+    /// <summary>Removing persisted key files blocks an active session without logging credentials or stopping the host.</summary>
+    [Fact]
+    public async Task MissingKeysInterruptPollingAndAllowRemoval()
+    {
+        await using var fixture = await OwnerPollingHost.CreateAsync();
+        using var deadline = CreateDeadline();
+        var cancellationToken = deadline.Token;
+
+        await fixture.Store.SaveTokenAsync(Token, cancellationToken);
+        await fixture.Host.StartAsync(cancellationToken);
+        await WaitUntilAsync(() => !fixture.Transport.PollRequests.IsEmpty, cancellationToken);
+        foreach (var file in Directory.GetFiles(fixture.KeyDirectory, "key-*.xml"))
+        {
+            File.Delete(file);
+        }
+
+        await WaitUntilAsync(() => fixture.Runtime.Status == TelegramBotStatus.Blocked, cancellationToken);
+        Assert.True(Assert.Single(fixture.Transport.PollRequests).Cancellation.IsCancellationRequested);
+        Assert.Equal(TelegramBotStatus.Blocked, (await fixture.Store.ReadViewAsync(cancellationToken)).Status);
+        Assert.Contains(fixture.Logs.Entries, entry => entry.Contains("could not be decrypted", StringComparison.Ordinal));
+        Assert.DoesNotContain(fixture.Logs.Entries, entry => entry.Contains(Token, StringComparison.Ordinal));
+
+        await fixture.Store.RemoveTokenAsync(cancellationToken);
+        await WaitUntilAsync(() => fixture.Runtime.Status == TelegramBotStatus.Off, cancellationToken);
+        await fixture.StopAsync(cancellationToken);
     }
 
     /// <summary>Retries a failed poll, acknowledges rejected updates, and cancels an in-flight request on shutdown.</summary>
@@ -126,13 +278,13 @@ public sealed class TelegramPollingWorkerTests
             switch (request)
             {
                 case 1:
-                    return Response($$$"""
+                    return CreateJsonResponse($$$"""
                         {"ok":false,"error_code":429,"description":"{{{Token}}} {{{PrivateContent}}}","parameters":{"retry_after":2}}
                         """, HttpStatusCode.TooManyRequests);
                 case 2:
                     throw new HttpRequestException($"Synthetic connection failure: {Token} {PrivateContent}");
                 case 3:
-                    return Response($$$"""
+                    return CreateJsonResponse($$$"""
                         {"ok":true,"result":[
                           {"update_id":11,"message":{"message_id":1,"date":1,"from":{"id":9,"is_bot":false,"first_name":"Other"},"chat":{"id":9,"type":"private"},"text":"/search {{{PrivateContent}}}"}},
                           {"update_id":12,"message":{"message_id":2,"date":1,"from":{"id":9,"is_bot":false,"first_name":"Other"},"chat":{"id":9,"type":"private"},"text":"https://example.org/{{{PrivateContent}}}"}},
@@ -142,16 +294,16 @@ public sealed class TelegramPollingWorkerTests
                         ]}
                         """);
                 case 4:
-                    return Response("""{"ok":true,"result":[]}""");
+                    return CreateJsonResponse("""{"ok":true,"result":[]}""");
                 case 5:
-                    return Response($$$"""
+                    return CreateJsonResponse($$$"""
                         {"ok":true,"result":[
                           {"update_id":3,"callback_query":{"id":"button-after-idle","from":{"id":{{{OwnerId}}},"is_bot":false,"first_name":"Owner"},"chat_instance":"private","message":{"message_id":5,"date":1,"chat":{"id":{{{OwnerId}}},"type":"private"}},"data":"after-idle"}},
                           {"update_id":2,"message":{"message_id":6,"date":1,"from":{"id":{{{OwnerId}}},"is_bot":false,"first_name":"Owner"},"chat":{"id":{{{OwnerId}}},"type":"private"},"text":"/search out-of-order"}}
                         ]}
                         """);
                 case 6:
-                    return Response($$$"""
+                    return CreateJsonResponse($$$"""
                         {"ok":true,"result":[
                           {"update_id":1,"message":{"message_id":7,"date":1,"from":{"id":{{{OwnerId}}},"is_bot":false,"first_name":"Owner"},"chat":{"id":{{{OwnerId}}},"type":"private"},"text":"/search stale"}}
                         ]}
@@ -179,7 +331,7 @@ public sealed class TelegramPollingWorkerTests
         await inFlight.Task.WaitAsync(deadline.Token);
         await host.StopAsync(deadline.Token);
         await canceled.Task.WaitAsync(deadline.Token);
-        await PollingCompletion(host).WaitAsync(deadline.Token);
+        await GetPollingTask(host).WaitAsync(deadline.Token);
 
         Assert.Equal([3, 6], transport.Notices.Select(TelegramCaptureTests.ReplyTo));
         Assert.All(transport.Notices, notice =>
@@ -187,7 +339,7 @@ public sealed class TelegramPollingWorkerTests
             Assert.Equal(OwnerId, notice.GetProperty("chat_id").ToString());
             Assert.DoesNotContain(PrivateContent, notice.GetProperty("text").GetString());
         });
-        var requests = transport.Requests.ToArray();
+        var requests = transport.PollRequests.ToArray();
         Assert.Equal(7, requests.Length);
         Assert.All(requests, request =>
         {
@@ -209,9 +361,9 @@ public sealed class TelegramPollingWorkerTests
             entry.Contains(PrivateContent, StringComparison.Ordinal));
     }
 
-    /// <summary>Builds the production pipeline with an in-process replacement for the network transport.</summary>
+    /// <summary>Builds the production Telegram polling pipeline with an in-process HTTP transport replacement.</summary>
     private static IHost CreateHost(PollTransport transport, string? token, string? owner, LogCapture? logs = null,
-        RecordingHandler? handler = null, string? apiBaseUrl = null)
+        RecordingHandler? handler = null, string? apiBaseUrl = null, OwnerBootstrapTestDatabase? database = null, string? keyDirectory = null)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -219,11 +371,15 @@ public sealed class TelegramPollingWorkerTests
             ["TelegramBot:Token"] = token,
             ["TelegramBot:OwnerUserId"] = owner,
             ["TelegramBot:ApiBaseUrl"] = apiBaseUrl,
+            ["TelegramBot:OwnerSettings:KeyDirectory"] = keyDirectory,
         });
         if (logs is not null)
         {
             builder.Logging.AddProvider(logs);
         }
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<SignedResourceLinks>();
+        builder.Services.AddScoped(_ => database?.CreateContext() ?? new VioletDbContext(new DbContextOptions<VioletDbContext>()));
         builder.Services.AddTelegramBot();
         builder.Services.RemoveAll<ITelegramUpdateHandler>();
         builder.Services.AddHttpClient(TelegramBotServices.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => transport);
@@ -234,11 +390,18 @@ public sealed class TelegramPollingWorkerTests
         return builder.Build();
     }
 
-    /// <summary>Waits for the hosted worker to finish without giving it permission to keep polling.</summary>
-    private static Task PollingCompletion(IHost host) =>
+    /// <summary>Reads the public Telegram bot settings view from a fresh DI scope on the host.</summary>
+    private static async Task<TelegramBotSettingsView> ReadViewAsync(IHost host, CancellationToken cancellationToken)
+    {
+        await using var scope = host.Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<TelegramBotSettingsStore>().ReadViewAsync(cancellationToken);
+    }
+
+    /// <summary>Returns the background worker's execution task without triggering host shutdown.</summary>
+    private static Task GetPollingTask(IHost host) =>
         host.Services.GetServices<IHostedService>().OfType<TelegramPollingWorker>().Single().ExecuteTask!;
 
-    /// <summary>Bounds all test waits and respects test runner cancellation.</summary>
+    /// <summary>Bounds test waits while honoring test runner cancellation.</summary>
     private static CancellationTokenSource CreateDeadline()
     {
         var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -246,37 +409,164 @@ public sealed class TelegramPollingWorkerTests
         return deadline;
     }
 
-    /// <summary>Builds a synthetic Bot API response.</summary>
-    private static HttpResponseMessage Response(string json, HttpStatusCode status = HttpStatusCode.OK) => new(status)
+    /// <summary>Holds a long poll open until the worker cancels it.</summary>
+    private static async Task<HttpResponseMessage> HoldPollAsync(CancellationToken cancellationToken)
+    {
+        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        throw new InvalidOperationException("Expected the worker to cancel the held poll.");
+    }
+
+    /// <summary>Polls a condition within the test deadline until it becomes true.</summary>
+    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)
+    {
+        while (!condition())
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(20), cancellationToken);
+        }
+    }
+
+    /// <summary>Builds a rejected-credential response using Telegram's JSON envelope for 401 and a bare status for 404.</summary>
+    private static HttpResponseMessage CreateRejectedTokenResponse(HttpStatusCode status) => status == HttpStatusCode.NotFound
+        ? new HttpResponseMessage(status)
+        : CreateJsonResponse($$$"""{"ok":false,"error_code":401,"description":"{{{Token}}} {{{PrivateContent}}}"}""", status);
+
+    /// <summary>Builds a synthetic JSON HTTP response from the Bot API.</summary>
+    private static HttpResponseMessage CreateJsonResponse(string json, HttpStatusCode status = HttpStatusCode.OK) => new(status)
     {
         Content = new StringContent(json, Encoding.UTF8, "application/json"),
     };
 
-    /// <summary>Records the request received at the transport boundary.</summary>
-    private sealed record PollRequest(Uri Uri, HttpMethod Method, JsonElement Body, long Timestamp);
+    /// <summary>Hosts the polling worker in owner mode against an isolated PostgreSQL schema, key directory, and fake Bot API.</summary>
+    private sealed class OwnerPollingHost(OwnerBootstrapTestDatabase database, OwnerAuthTestHost.KeyDirectory keys,
+        PollTransport transport, IHost host, IServiceScope scope, LogCapture logs, RecordingHandler handler) : IAsyncDisposable
+    {
+        private bool isStopped;
 
-    /// <summary>Provides scripted responses and never opens a socket.</summary>
+        public string KeyDirectory => keys.Path;
+        public PollTransport Transport { get; } = transport;
+        public IHost Host { get; } = host;
+        public TelegramBotSettingsStore Store => scope.ServiceProvider.GetRequiredService<TelegramBotSettingsStore>();
+        public TelegramBotRuntime Runtime => Host.Services.GetRequiredService<TelegramBotRuntime>();
+        public LogCapture Logs { get; } = logs;
+        public RecordingHandler Handler { get; } = handler;
+
+        /// <summary>Creates the isolated schema, key ring, transport, and host without starting background services yet.</summary>
+        public static async Task<OwnerPollingHost> CreateAsync(
+            Func<int, CancellationToken, Task<HttpResponseMessage>>? respond = null)
+        {
+            var database = await OwnerBootstrapTestDatabase.CreateAsync();
+            var keys = new OwnerAuthTestHost.KeyDirectory();
+            var logs = new LogCapture();
+            var handler = new RecordingHandler();
+            var transport = new PollTransport(respond ?? ((_, cancellationToken) => HoldPollAsync(cancellationToken)));
+            IHost? host = null;
+            IServiceScope? scope = null;
+            try
+            {
+                host = CreateHost(transport, token: null, owner: null, logs, handler, database: database, keyDirectory: keys.Path);
+                scope = host.Services.CreateScope();
+                return new OwnerPollingHost(database, keys, transport, host, scope, logs, handler);
+            }
+            catch
+            {
+                scope?.Dispose();
+                host?.Dispose();
+                transport.Dispose();
+                keys.Dispose();
+                await database.DisposeAsync();
+                throw;
+            }
+        }
+
+        /// <summary>Builds an unstarted host sharing the same database and key directory to simulate an external process.</summary>
+        public IHost CreateReplica() =>
+            CreateHost(Transport, token: null, owner: null, database: database, keyDirectory: KeyDirectory);
+
+        /// <summary>Stops the hosted worker once within the supplied deadline.</summary>
+        public async Task StopAsync(CancellationToken cancellationToken)
+        {
+            if (!isStopped)
+            {
+                isStopped = true;
+                await Host.StopAsync(cancellationToken);
+            }
+        }
+
+        /// <inheritdoc />
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                using var stopDeadline = CreateDeadline();
+                await StopAsync(stopDeadline.Token);
+            }
+            finally
+            {
+                scope.Dispose();
+                Host.Dispose();
+                Transport.Dispose();
+                keys.Dispose();
+                await database.DisposeAsync();
+            }
+        }
+    }
+
+    /// <summary>Records a <c>getUpdates</c> request received at the HTTP transport boundary.</summary>
+    private sealed record PollRequest(Uri Uri, HttpMethod Method, JsonElement Body, long Timestamp, CancellationToken Cancellation);
+
+    /// <summary>Provides scripted Bot API responses in memory without opening a network socket.</summary>
     private sealed class PollTransport(Func<int, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
-        private int count;
-        public ConcurrentQueue<PollRequest> Requests { get; } = new();
+        private readonly HttpMessageInvoker botApi = new(new FakeBotApi());
+        private int pollCount;
+
+        public bool FailSetupRequests { get; init; }
+        public ConcurrentQueue<Uri> SetupRequests { get; } = new();
+        public ConcurrentQueue<JsonElement> CommandMenus { get; } = new();
+        public ConcurrentQueue<PollRequest> PollRequests { get; } = new();
         public ConcurrentQueue<JsonElement> Notices { get; } = new();
 
         /// <inheritdoc />
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            var uri = request.RequestUri!;
+            if (uri.Segments[^1] is "getMe" or "getWebhookInfo")
+            {
+                SetupRequests.Enqueue(uri);
+                return FailSetupRequests
+                    ? CreateRejectedTokenResponse(HttpStatusCode.Unauthorized)
+                    : await botApi.SendAsync(request, cancellationToken);
+            }
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
-            if (request.RequestUri!.AbsolutePath == $"/bot{Token}/sendMessage")
+            if (uri.Segments[^1] == "setMyCommands")
+            {
+                SetupRequests.Enqueue(uri);
+                CommandMenus.Enqueue(json.RootElement.GetProperty("commands").Clone());
+                return FailSetupRequests
+                    ? CreateRejectedTokenResponse(HttpStatusCode.Unauthorized)
+                    : CreateJsonResponse("""{"ok":true,"result":true}""");
+            }
+            if (uri.Segments[^1] == "sendMessage")
             {
                 Notices.Enqueue(json.RootElement.Clone());
-                return Response($$$$"""{"ok":true,"result":{"message_id":100,"date":1,"chat":{"id":{{{{OwnerId}}}},"type":"private"}}}""");
+                return CreateJsonResponse($$$$"""{"ok":true,"result":{"message_id":100,"date":1,"chat":{"id":{{{{OwnerId}}}},"type":"private"}}}""");
             }
-            Requests.Enqueue(new PollRequest(request.RequestUri, request.Method, json.RootElement.Clone(), Stopwatch.GetTimestamp()));
-            return await respond(Interlocked.Increment(ref count), cancellationToken);
+            PollRequests.Enqueue(new PollRequest(uri, request.Method, json.RootElement.Clone(), Stopwatch.GetTimestamp(), cancellationToken));
+            return await respond(Interlocked.Increment(ref pollCount), cancellationToken);
+        }
+
+        /// <inheritdoc />
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                botApi.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 
-    /// <summary>Records routed content and fails on owner commands to exercise handler failure isolation.</summary>
+    /// <summary>Records routed content and throws on owner messages to verify handler failure isolation.</summary>
     private sealed class RecordingHandler : ITelegramUpdateHandler
     {
         public ConcurrentQueue<string?> Received { get; } = new();
@@ -296,7 +586,7 @@ public sealed class TelegramPollingWorkerTests
         }
     }
 
-    /// <summary>Captures both rendered log messages and exception details from the test host.</summary>
+    /// <summary>Captures rendered log messages and exception details from the test host.</summary>
     private sealed class LogCapture : ILoggerProvider, ILogger
     {
         public ConcurrentQueue<string> Entries { get; } = new();

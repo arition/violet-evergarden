@@ -74,9 +74,18 @@ internal sealed class TelegramBotSettingsRejectedException(int statusCode, strin
 
 /// <summary>Reads effective Telegram bot settings and serializes owner updates to <c>telegram_bot_settings</c>.</summary>
 internal sealed class TelegramBotSettingsStore(VioletDbContext db, TelegramBotConfiguration configuration, ITelegramBotKeyRing keyRing,
-    TelegramBotTokenValidator validator, SignedResourceLinks signedLinks, TimeProvider clock)
+    TelegramBotTokenValidator validator, SignedResourceLinks signedLinks, TimeProvider clock, TelegramBotRuntime runtime)
 {
     private static readonly TimeSpan PairingChallengeLifetime = TimeSpan.FromMinutes(5);
+
+    /// <summary>Returns the public settings view for the current revision with live polling status applied.</summary>
+    internal async Task<TelegramBotSettingsView> ReadViewAsync(CancellationToken cancellationToken) =>
+        runtime.ResolveView(await ReadAsync(cancellationToken));
+
+    /// <summary>Checks whether external database writes or key-file changes require reloading the polling session.</summary>
+    internal async Task<bool> NeedsReloadAsync(TelegramBotSettingsSnapshot snapshot, CancellationToken cancellationToken) =>
+        snapshot.View.Status == TelegramBotStatus.Blocked || (snapshot.Token is not null && !keyRing.HasStoredKeys) ||
+        await db.Set<TelegramBotSettings>().Select(row => row.Revision).SingleOrDefaultAsync(cancellationToken) != snapshot.Revision;
 
     /// <summary>Reads settings from the active management source. Broken deployment settings never fall back to a stored owner token.</summary>
     internal async Task<TelegramBotSettingsSnapshot> ReadAsync(CancellationToken cancellationToken)
@@ -253,6 +262,7 @@ internal sealed class TelegramBotSettingsStore(VioletDbContext db, TelegramBotCo
             row.UpdatedAt = now;
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
+            runtime.NotifyChanged();
             return true;
         }
         finally

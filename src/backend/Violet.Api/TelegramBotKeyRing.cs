@@ -11,6 +11,9 @@ internal interface ITelegramBotKeyRing
     /// <summary>Whether the configured key directory exists. Data Protection creates the first key file there on save.</summary>
     bool IsAvailable { get; }
 
+    /// <summary>Whether the configured key directory currently contains persisted Data Protection key files.</summary>
+    bool HasStoredKeys { get; }
+
     /// <summary>Encrypts a bot token and verifies that the key directory holds persisted keys.</summary>
     byte[] Protect(string botToken);
 
@@ -45,6 +48,22 @@ internal sealed class TelegramBotKeyRing : ITelegramBotKeyRing
 
     /// <inheritdoc />
     public bool IsAvailable => tokenProtector is not null && Directory.Exists(keyDirectory);
+
+    /// <inheritdoc />
+    public bool HasStoredKeys
+    {
+        get
+        {
+            try
+            {
+                return IsAvailable && Directory.EnumerateFiles(keyDirectory!, KeyFilePattern).Any();
+            }
+            catch (Exception exception) when (IsKeyStorageFailure(exception))
+            {
+                return false;
+            }
+        }
+    }
 
     /// <inheritdoc />
     public byte[] Protect(string botToken)
@@ -97,7 +116,7 @@ internal sealed class TelegramBotKeyRing : ITelegramBotKeyRing
     /// <summary>Rejects cached in-memory keys if the operator removes the key files while the process is running.</summary>
     private void RequireStoredKeys()
     {
-        if (!Directory.EnumerateFiles(keyDirectory!, KeyFilePattern).Any())
+        if (!HasStoredKeys)
         {
             throw new TelegramBotKeyUnavailableException();
         }

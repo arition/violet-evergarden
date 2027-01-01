@@ -58,9 +58,9 @@ internal static class TelegramBotEndpoints
     private static async ValueTask<bool> HasRequestBodyAsync(HttpRequest request, CancellationToken cancellationToken) =>
         request.ContentLength > 0 || await request.Body.ReadAsync(new byte[1], cancellationToken) != 0;
 
-    /// <summary>Returns the public settings view without the polling snapshot's decrypted token.</summary>
+    /// <summary>Returns the public settings view with live polling status.</summary>
     private static async Task<IResult> ReadSettingsAsync(HttpContext context, TelegramBotSettingsStore store) =>
-        Results.Ok((await store.ReadAsync(context.RequestAborted)).View);
+        Results.Ok(await store.ReadViewAsync(context.RequestAborted));
 
     /// <summary>Validates and saves a new or replacement token.</summary>
     private static async Task<IResult> SaveTokenAsync(HttpContext context, TelegramBotSettingsStore store)
@@ -81,7 +81,7 @@ internal static class TelegramBotEndpoints
     private static async Task<IResult> StartPairingAsync(HttpContext context, TelegramBotSettingsStore store)
     {
         var challenge = await store.StartPairingAsync(context.RequestAborted);
-        var settings = (await store.ReadAsync(context.RequestAborted)).View;
+        var settings = await store.ReadViewAsync(context.RequestAborted);
         return Results.Ok(new { challenge.Code, challenge.DeepLink, challenge.ExpiresAt, Settings = settings });
     }
 

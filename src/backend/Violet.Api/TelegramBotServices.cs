@@ -36,6 +36,7 @@ internal static class TelegramBotServices
         });
         services.AddSingleton<ITelegramBotKeyRing, TelegramBotKeyRing>();
         services.AddSingleton<TelegramBotConfiguration>();
+        services.AddSingleton<TelegramBotRuntime>();
         services.AddSingleton<TelegramBotTokenValidator>();
         services.AddScoped<TelegramBotSettingsStore>();
         services.AddScoped<TelegramUpdateAttempt>();

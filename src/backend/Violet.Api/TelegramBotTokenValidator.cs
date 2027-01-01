@@ -47,7 +47,7 @@ internal sealed class TelegramBotTokenValidator(TelegramBotConfiguration configu
     }
 
     /// <summary>Accepts usernames containing only ASCII letters, digits, and underscores so pairing deep links stay within <c>https://t.me/{username}</c>.</summary>
-    private static bool IsValidBotUsername(string? username) =>
+    internal static bool IsValidBotUsername(string? username) =>
         username is null || username.All(character => char.IsAsciiLetterOrDigit(character) || character == '_');
 
     /// <summary>Uses the same safe message for malformed and rejected tokens.</summary>
