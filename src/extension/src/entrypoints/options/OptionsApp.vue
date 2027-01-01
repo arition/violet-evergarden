@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import MetricsPanel from '@/components/MetricsPanel.vue'
 import OutboxPanel from '@/components/OutboxPanel.vue'
 import PassiveCapturePanel from '@/components/PassiveCapturePanel.vue'
 import ServerConnectionPanel from '@/components/ServerConnectionPanel.vue'
 import { useExtensionStatus } from '@/composables/useExtensionStatus'
 
-// Settings page: server pairing, passive capture rules and the offline outbox. It never sees
-// the stored token.
+// Settings page: server pairing, passive capture rules, the offline outbox and local metrics.
+// It never sees the stored token.
 const { status, message, isBusy, act } = useExtensionStatus()
 </script>
 
@@ -41,6 +42,8 @@ const { status, message, isBusy, act } = useExtensionStatus()
       <PassiveCapturePanel :status="status" :is-busy="isBusy" :act="act" />
       <hr class="border-neutral-200 dark:border-neutral-800" />
       <OutboxPanel :status="status" :is-busy="isBusy" :act="act" />
+      <hr class="border-neutral-200 dark:border-neutral-800" />
+      <MetricsPanel :status="status" :is-busy="isBusy" :act="act" />
     </template>
   </main>
 </template>

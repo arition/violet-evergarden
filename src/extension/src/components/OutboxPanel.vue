@@ -29,13 +29,13 @@ const outbox = computed(() => props.status.outbox)
 const connection = computed(() => props.status.connection)
 const isFull = computed(() => isOutboxFull(outbox.value))
 const hasConflicts = computed(() =>
-  outbox.value.quarantined.some((group) => group.reason === 'conflict'),
+  outbox.value.quarantined.some((group) => group.reason === 'conflict' && group.count > 0),
 )
 const refusedCount = computed(() =>
   outbox.value.quarantined.reduce((total, group) => total + group.count, 0),
 )
 
-/** Asks the browser again for the server origin, from the click, then resumes delivery. */
+/** Requests permission for the paired server origin inside the click handler, then resumes delivery. */
 async function allowAccess() {
   const parsed = connection.value ? parseServerOrigin(connection.value.serverOrigin) : null
   if (!parsed?.ok) {
@@ -55,7 +55,12 @@ async function allowAccess() {
     </p>
     <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
       <dt class="text-neutral-600 dark:text-neutral-400">Waiting to send</dt>
-      <dd class="tabular-nums">{{ formatCaptureCount(outbox.pending) }}</dd>
+      <dd class="tabular-nums">
+        {{ formatCaptureCount(outbox.pending) }}
+        <template v-if="outbox.pending > 0">
+          ({{ outbox.pendingByTier.stream }} Stream, {{ outbox.pendingByTier.vault }} Vault)
+        </template>
+      </dd>
       <dt class="text-neutral-600 dark:text-neutral-400">Stored</dt>
       <dd class="tabular-nums">
         {{ formatSize(outbox.usedBytes) }} of {{ formatSize(outbox.limits.maxTotalBytes) }},
