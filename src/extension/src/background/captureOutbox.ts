@@ -1,6 +1,12 @@
-import type { CaptureKind, QueuedCapture } from '@/lib/captureContract'
-import type { OutboxLimits, OutboxSummary, QuarantineReason } from '@/lib/extensionStatus'
-
+import type { CaptureKind, CaptureTier, QueuedCapture } from '@/lib/captureContract'
+import {
+  tierKey,
+  type OutboxLimits,
+  type OutboxSummary,
+  type PendingByTier,
+  type QuarantineReason,
+} from '@/lib/extensionStatus'
+import { activityHost, activityTitle } from './extensionMetrics'
 import {
   abortTransaction,
   completeTransaction,
@@ -30,17 +36,42 @@ export interface OutboxBinding {
   pairingId: string
 }
 
-/** Result of adding a capture to the outbox. */
-export type EnqueueResult = { ok: true; seq: number } | { ok: false; reason: 'full' | 'too-large' }
+/**
+ * Result of adding a capture to the outbox. Both outcomes include `byteSize` (UTF-8 byte length
+ * of the serialized request body) so callers can record the size of refused captures. Accepted
+ * captures also return the `activityId` stored on the entry.
+ */
+export type EnqueueResult =
+  | { ok: true; seq: number; activityId: string; byteSize: number }
+  | { ok: false; reason: 'full' | 'too-large'; byteSize: number }
 
-/** The oldest capture that is ready to send for a binding. */
-export interface OutboxDelivery {
-  seq: number
+/** Redacted description of a capture for the recent activity log. */
+export interface CaptureDescription {
+  tier: CaptureTier
   kind: CaptureKind
-  body: string
+  /** Sanitized host name of the captured page, from `activityHost`. */
+  host: string | null
+  /** Normalized, truncated page title, from `activityTitle`. */
+  title: string | null
 }
 
-/** Metadata row. The body lives in its own store so scanning metadata stays cheap. */
+/**
+ * Oldest deliverable capture for a binding, with the metadata needed to record its outcome.
+ * Legacy entries queued without an activity ID report `activityId: null`.
+ */
+export interface OutboxDelivery extends CaptureDescription {
+  seq: number
+  body: string
+  activityId: string | null
+  byteSize: number
+}
+
+/**
+ * Metadata row in `entries`. Request bodies live in `bodies` so metadata scans stay cheap.
+ *
+ * Legacy rows lack `tier`, `activityId`, `host`, and `title`; IndexedDB stores these optional
+ * fields on newer rows without a schema upgrade.
+ */
 interface OutboxEntry {
   seq: number
   serverOrigin: string
@@ -49,6 +80,10 @@ interface OutboxEntry {
   byteSize: number
   /** Keeps a refused capture out of automatic delivery. */
   quarantine: QuarantineReason | null
+  tier?: CaptureTier
+  activityId?: string
+  host?: string | null
+  title?: string | null
 }
 
 const databaseName = 'violet-outbox'
@@ -113,7 +148,7 @@ export class CaptureOutbox {
     })
     const byteSize = textEncoder.encode(body).byteLength
     if (byteSize > this.limits.maxEntryBytes) {
-      return { ok: false, reason: 'too-large' }
+      return { ok: false, reason: 'too-large', byteSize }
     }
     const transaction = this.database.transaction([entryStore, bodyStore], 'readwrite')
     const completion = completeTransaction(transaction)
@@ -125,24 +160,26 @@ export class CaptureOutbox {
         sumEntryBytes(existing) + byteSize > this.limits.maxTotalBytes
       ) {
         await abortTransaction(transaction, completion)
-        return { ok: false, reason: 'full' }
+        return { ok: false, reason: 'full', byteSize }
       }
+      const activityId = crypto.randomUUID()
       const entry: Omit<OutboxEntry, 'seq'> = {
+        ...describeCapture(capture),
         serverOrigin: binding.serverOrigin,
         pairingId: binding.pairingId,
-        kind: capture.kind,
         byteSize,
         quarantine: null,
+        activityId,
       }
       const seq = Number(await settleRequest(entries.add(entry)))
       transaction.objectStore(bodyStore).add(body, seq)
       await completion
-      return { ok: true, seq }
+      return { ok: true, seq, activityId, byteSize }
     } catch (error) {
       await abortTransaction(transaction, completion)
       // The browser's own storage quota can run out before the outbox limits do.
       if (error instanceof DOMException && error.name === 'QuotaExceededError') {
-        return { ok: false, reason: 'full' }
+        return { ok: false, reason: 'full', byteSize }
       }
       throw error
     }
@@ -163,7 +200,16 @@ export class CaptureOutbox {
     const body = await settleRequest<string | undefined>(
       transaction.objectStore(bodyStore).get(next.seq),
     )
-    return body === undefined ? null : { seq: next.seq, kind: next.kind, body }
+    if (body === undefined) {
+      return null
+    }
+    return {
+      ...describeEntry(next, body),
+      seq: next.seq,
+      body,
+      byteSize: next.byteSize,
+      activityId: next.activityId ?? null,
+    }
   }
 
   /** Deletes a capture after the server accepted it. */
@@ -182,25 +228,27 @@ export class CaptureOutbox {
     })
   }
 
-  /** Counts entries for settings. Pass null when the extension has no active connection. */
+  /** Summarizes pending, quarantined, and held entries. Pass null when unpaired. */
   async summarize(binding: OutboxBinding | null): Promise<OutboxSummary> {
     const entries = await this.readEntries()
     const quarantined = new Map<QuarantineReason, number>()
     const held = new Map<string, number>()
+    const pendingByTier: PendingByTier = { stream: 0, vault: 0 }
     let pending = 0
     for (const entry of entries) {
       if (!isBoundTo(entry, binding)) {
         held.set(entry.serverOrigin, (held.get(entry.serverOrigin) ?? 0) + 1)
       } else if (entry.quarantine === null) {
         pending += 1
+        // Legacy rows have no stored tier and count as Stream.
+        pendingByTier[tierKey(entry.tier ?? 'Stream')] += 1
       } else {
         quarantined.set(entry.quarantine, (quarantined.get(entry.quarantine) ?? 0) + 1)
       }
     }
     return {
       pending,
-      // Entries do not record their tier yet, so every pending capture counts as Stream.
-      pendingByTier: { stream: pending, vault: 0 },
+      pendingByTier,
       quarantined: [...quarantined].map(([reason, count]) => ({ reason, count })),
       held: [...held].map(([serverOrigin, count]) => ({ serverOrigin, count })),
       entryCount: entries.length,
@@ -294,6 +342,81 @@ export function isBoundTo(entry: OutboxBinding, binding: OutboxBinding | null): 
     entry.serverOrigin === binding.serverOrigin &&
     entry.pairingId === binding.pairingId
   )
+}
+
+/**
+ * Describes a capture for the recent activity log. Webpages prefer their canonical URL over the
+ * page URL, and images prefer their source page URL over the image URL.
+ */
+export function describeCapture(capture: QueuedCapture): CaptureDescription {
+  const preferredUrl =
+    capture.kind === 'webpage' ? capture.request.canonicalUrl : capture.request.sourcePageUrl
+  return {
+    tier: capture.request.tier === 'Vault' ? 'Vault' : 'Stream',
+    kind: capture.kind,
+    host: activityHost(preferredUrl) ?? activityHost(capture.request.url),
+    title: activityTitle(capture.request.title),
+  }
+}
+
+/**
+ * Returns the stored description of an outbox entry, or recovers it from the serialized request
+ * body for legacy rows queued without tier metadata.
+ */
+function describeEntry(entry: OutboxEntry, body: string): CaptureDescription {
+  if (entry.tier === undefined) {
+    return describeStoredBody(entry.kind, body)
+  }
+  return {
+    tier: entry.tier,
+    kind: entry.kind,
+    host: entry.host ?? null,
+    title: entry.title ?? null,
+  }
+}
+
+/** Returns `value` when it is a string, or null for any other JSON value. */
+function readString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+/**
+ * Rebuilds the description of a legacy row from its serialized request body. Unparseable or
+ * non-object JSON defaults to a Stream capture with no host or title.
+ */
+function describeStoredBody(kind: CaptureKind, body: string): CaptureDescription {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    parsed = null
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { tier: 'Stream', kind, host: null, title: null }
+  }
+  const record = parsed as Record<string, unknown>
+  const tier: CaptureTier = record.tier === 'Vault' ? 'Vault' : 'Stream'
+  const title = readString(record.title)
+  if (kind === 'webpage') {
+    return describeCapture({
+      kind,
+      request: {
+        tier,
+        url: readString(record.url) ?? '',
+        canonicalUrl: readString(record.canonicalUrl),
+        title,
+      },
+    })
+  }
+  return describeCapture({
+    kind,
+    request: {
+      tier,
+      url: readString(record.url),
+      sourcePageUrl: readString(record.sourcePageUrl),
+      title,
+    },
+  })
 }
 
 /** Sums serialized byte sizes across outbox metadata rows. */
