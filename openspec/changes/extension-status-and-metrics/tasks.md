@@ -18,7 +18,7 @@
 
 ## 4. Quiet-When-Healthy Toolbar Badge and Tooltip
 
-- [ ] 4.1 Implement `ToolbarBadge` in `src/extension/src/background/toolbarBadge.ts` targeting `browser.action ?? browser.browserAction` to render the global badge and tooltip in strict priority order (red `!` for attention states, violet `1`..`99+` for pending outbox, neutral gray `||` when paused, empty text when healthy and idle) without touching per-tab badges set by `showImageSaveResult`.
+- [x] 4.1 Implement `ToolbarBadge` in `src/extension/src/background/toolbarBadge.ts` targeting `browser.action ?? browser.browserAction` to render the global badge and tooltip in strict priority order (red `!` for attention states, violet `1`..`99+` for pending outbox, neutral gray `||` when paused, empty text when healthy and idle) without touching per-tab badges set by `showImageSaveResult`.
 - [ ] 4.2 Wire `ToolbarBadge` updates into `BackgroundService` lifecycle hooks and `src/extension/src/entrypoints/background.ts` (startup, request handling, capture enqueue, delivery completion/failure, and permission changes), and add unit tests in `src/extension/src/background/toolbarBadge.test.ts` verifying priority transitions, tooltip copy, `99+` capping, and preservation of per-tab image-save badges; verify `pnpm --filter extension test -- toolbarBadge` passes.
 
 ## 5. Interactive Popup Status HUD and Quick Controls
