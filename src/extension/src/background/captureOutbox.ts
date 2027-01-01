@@ -23,6 +23,11 @@ import {
 const mebibyte = 1024 * 1024
 const textEncoder = new TextEncoder()
 
+/** Returns the UTF-8 byte length of `text`. */
+export function utf8ByteLength(text: string): number {
+  return textEncoder.encode(text).byteLength
+}
+
 /** Default outbox bounds. The per-entry limit matches the backend's 64 MiB capture body limit. */
 export const defaultOutboxLimits: OutboxLimits = {
   maxEntries: 500,
@@ -36,13 +41,21 @@ export interface OutboxBinding {
   pairingId: string
 }
 
+/** Metadata returned when a capture is accepted into the outbox. */
+export interface AcceptedEnqueueResult {
+  ok: true
+  seq: number
+  activityId: string
+  byteSize: number
+}
+
 /**
  * Result of adding a capture to the outbox. Both outcomes include `byteSize` (UTF-8 byte length
  * of the serialized request body) so callers can record the size of refused captures. Accepted
  * captures also return the `activityId` stored on the entry.
  */
 export type EnqueueResult =
-  | { ok: true; seq: number; activityId: string; byteSize: number }
+  | AcceptedEnqueueResult
   | { ok: false; reason: 'full' | 'too-large'; byteSize: number }
 
 /** Redacted description of a capture for the recent activity log. */
@@ -146,7 +159,7 @@ export class CaptureOutbox {
       captureId: crypto.randomUUID(),
       capturedAt: new Date(now).toISOString(),
     })
-    const byteSize = textEncoder.encode(body).byteLength
+    const byteSize = utf8ByteLength(body)
     if (byteSize > this.limits.maxEntryBytes) {
       return { ok: false, reason: 'too-large', byteSize }
     }

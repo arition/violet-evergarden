@@ -175,8 +175,8 @@ export class BackgroundService {
       delivery,
       passiveCapture,
       websiteAccess,
-      // Placeholders until the courier reports delivery and a metrics store exists.
-      syncing: false,
+      syncing: this.courier.isDelivering,
+      // Placeholder until the metrics store is wired in.
       metrics: emptyExtensionMetrics(this.now()),
     }
   }

@@ -1,20 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
-import type { BackgroundService } from '@/background/backgroundService'
 import type { QueuedCapture } from '@/lib/captureContract'
 import { BackgroundHarness } from '@/test/backgroundHarness'
 import { webpageCapture } from '@/test/captureFixtures'
+import type { BackgroundService } from './backgroundService'
+import { utf8ByteLength, type CaptureOutbox } from './captureOutbox'
 
 const storedHash = 'a'.repeat(64)
 const newHash = 'b'.repeat(64)
 
 let harness: BackgroundHarness
 let service: BackgroundService
+let outbox: CaptureOutbox
 
 beforeEach(async () => {
   fakeBrowser.reset()
   harness = new BackgroundHarness()
-  service = (await harness.start()).service
+  ;({ service, outbox } = await harness.start())
   await harness.pair(service)
   harness.server.storedImageHashes.add(storedHash)
 })
@@ -48,6 +50,60 @@ function imageUploads() {
       return { sha256: body.sha256, hasBytes: typeof body.bytes === 'string' }
     })
 }
+
+/** UTF-8 byte length of a parsed JSON request body. */
+function jsonByteLength(body: unknown): number {
+  return utf8ByteLength(JSON.stringify(body))
+}
+
+describe('bytes reported for image delivery', () => {
+  it('reports the hash-only body as sent and the skipped bytes as saved', async () => {
+    const observed = harness.observeCourier(outbox)
+    const queued = await observed.enqueue(viewportImage(storedHash))
+    await observed.courier.deliver()
+
+    const reference = harness.captureRequests()[0]?.body
+    expect(reference).toMatchObject({ sha256: storedHash, bytes: null })
+    const referenceBytes = jsonByteLength(reference)
+    expect(referenceBytes).toBeLessThan(queued.byteSize)
+    expect(observed.events.filter((event) => event.type === 'delivered')).toEqual([
+      {
+        type: 'delivered',
+        delivery: expect.objectContaining({ kind: 'image', byteSize: queued.byteSize }),
+        deduped: true,
+        bytesSent: referenceBytes,
+        savedBytes: queued.byteSize - referenceBytes,
+        at: harness.now,
+      },
+    ])
+  })
+
+  it('reports the full body and no savings when the server does not store the image', async () => {
+    const observed = harness.observeCourier(outbox)
+    const queued = await observed.enqueue(viewportImage(newHash))
+    await observed.courier.deliver()
+
+    expect(jsonByteLength(harness.captureRequests()[0]?.body)).toBe(queued.byteSize)
+    expect(observed.events.filter((event) => event.type === 'delivered')).toMatchObject([
+      { deduped: false, bytesSent: queued.byteSize, savedBytes: 0 },
+    ])
+  })
+
+  it('reports the full body and no savings after a 409 fallback', async () => {
+    harness.server.afterPreflight = () => harness.server.storedImageHashes.delete(storedHash)
+    const observed = harness.observeCourier(outbox)
+    const queued = await observed.enqueue(viewportImage(storedHash))
+    await observed.courier.deliver()
+
+    expect(imageUploads()).toEqual([
+      { sha256: storedHash, hasBytes: false },
+      { sha256: storedHash, hasBytes: true },
+    ])
+    expect(observed.events.filter((event) => event.type === 'delivered')).toMatchObject([
+      { deduped: false, bytesSent: queued.byteSize, savedBytes: 0 },
+    ])
+  })
+})
 
 describe('preflight before image upload', () => {
   it('sends only the hash for an image the server already stores', async () => {

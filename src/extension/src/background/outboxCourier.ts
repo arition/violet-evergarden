@@ -4,6 +4,7 @@ import type { ImageCaptureRequest, PreflightRequest, PreflightResult } from '@/l
 import { deliveryProblems } from '@/lib/extensionStatus'
 import type { DeliveryProblem, DeliveryStatus, QuarantineReason } from '@/lib/extensionStatus'
 import { parseServerOrigin } from '@/lib/serverOrigin'
+import { utf8ByteLength } from './captureOutbox'
 import type { CaptureOutbox, OutboxDelivery } from './captureOutbox'
 import {
   bindingOf,
@@ -15,6 +16,11 @@ import type { DeviceConnection } from './deviceConnection'
 import { postToServer } from './serverApi'
 import type { ServerResult } from './serverApi'
 
+/**
+ * FIFO background delivery courier (`OutboxCourier`) for queued captures, including image
+ * preflight deduplication, exponential retry backoff, quarantine handling, and lifecycle hooks.
+ */
+
 /** Wakes the background after a failure or an interrupted upload. */
 export const outboxRetryAlarm = 'violet-outbox-retry'
 
@@ -24,6 +30,68 @@ const preflightTimeoutMs = 10_000
 /** Chrome does not fire alarms sooner than 30 seconds after they are set. */
 const minRetryDelayMs = 30_000
 const maxRetryDelayMs = 30 * 60_000
+
+/** A capture the server accepted, reported through `OutboxCourierHooks.onDelivered`. */
+export interface DeliveredEvent {
+  delivery: OutboxDelivery
+  /** True when preflight found the image on the server and only its hash was sent. */
+  deduped: boolean
+  /** UTF-8 byte length of the request body the server accepted. */
+  bytesSent: number
+  /** Bytes saved by sending a hash-only reference instead of the full body, or zero otherwise. */
+  savedBytes: number
+  /** Timestamp (ms since epoch) when the delivery completed. */
+  at: number
+}
+
+/** A capture the server refused, which now waits in quarantine for the owner. */
+export interface QuarantinedEvent {
+  delivery: OutboxDelivery
+  reason: QuarantineReason
+  /** Timestamp (ms since epoch) when the capture was quarantined. */
+  at: number
+}
+
+/** A transient failure that stopped the drain. The capture stays queued for a later attempt. */
+export interface RetryEvent {
+  delivery: OutboxDelivery
+  problem: DeliveryProblem
+  /** Timestamp (ms since epoch) when the retry was scheduled. */
+  at: number
+}
+
+/** Notification emitted when the server rejects the Device Token (`401`). */
+export interface CredentialsRejectedEvent {
+  /** Timestamp (ms since epoch) when the connection was rejected. */
+  at: number
+}
+
+/**
+ * Optional lifecycle callbacks for outbox delivery.
+ *
+ * The courier awaits each callback and ignores any error it throws or rejects with, so a failing
+ * observer cannot stop or reorder delivery.
+ */
+export interface OutboxCourierHooks {
+  /** Called with `true` when a drain starts and with `false` once it settles. */
+  onDeliveryStateChange?: (isDelivering: boolean) => void | Promise<void>
+  /** Called after an accepted capture has left the outbox. */
+  onDelivered?: (event: DeliveredEvent) => void | Promise<void>
+  /** Called after a refused capture has been quarantined. */
+  onQuarantined?: (event: QuarantinedEvent) => void | Promise<void>
+  /** Called after a transient failure has been recorded and the retry scheduled. */
+  onRetry?: (event: RetryEvent) => void | Promise<void>
+  /** Called after the server rejected the Device Token (`401`) and the connection was dropped. */
+  onCredentialsRejected?: (event: CredentialsRejectedEvent) => void | Promise<void>
+}
+
+/** Server answer to one capture, with the size of the body that produced it. */
+interface SentCapture {
+  result: ServerResult<unknown>
+  deduped: boolean
+  bytesSent: number
+  savedBytes: number
+}
 
 /** How one delivery attempt ended. */
 type AttemptOutcome =
@@ -65,7 +133,9 @@ export class OutboxCourier {
   private readonly outbox: CaptureOutbox
   private readonly now: () => number
   private readonly random: () => number
+  private readonly hooks: OutboxCourierHooks
   private running: Promise<void> | null = null
+  private isDraining = false
   private shouldRunAgain = false
   private shouldForceAgain = false
 
@@ -73,10 +143,17 @@ export class OutboxCourier {
     outbox: CaptureOutbox,
     now: () => number = Date.now,
     random: () => number = Math.random,
+    hooks: OutboxCourierHooks = {},
   ) {
     this.outbox = outbox
     this.now = now
     this.random = random
+    this.hooks = hooks
+  }
+
+  /** True from the moment a drain starts until it settles, including any follow-up passes. */
+  get isDelivering(): boolean {
+    return this.isDraining
   }
 
   /**
@@ -90,8 +167,11 @@ export class OutboxCourier {
       this.shouldForceAgain ||= force
       return this.running
     }
+    // Set before the drain body runs so the start hook already sees `isDelivering` as true.
+    this.isDraining = true
     this.running = (async () => {
       try {
+        await this.notify(this.hooks.onDeliveryStateChange, true)
         let passIsForced = force
         do {
           this.shouldRunAgain = false
@@ -102,9 +182,20 @@ export class OutboxCourier {
         } while (this.shouldRunAgain)
       } finally {
         this.running = null
+        this.isDraining = false
+        await this.notify(this.hooks.onDeliveryStateChange, false)
       }
     })()
     return this.running
+  }
+
+  /** Runs an optional hook and swallows its errors so observers cannot break delivery. */
+  private async notify<T>(hook: ((value: T) => void | Promise<void>) | undefined, value: T) {
+    try {
+      await hook?.(value)
+    } catch {
+      // Metrics and badges are best effort; the outbox state is already saved.
+    }
   }
 
   /** Sends captures for the current pairing until the outbox is empty or an attempt fails. */
@@ -163,11 +254,11 @@ export class OutboxCourier {
         }
         recoveryArmed = true
       }
-      const result = await sendCapture(connection, delivery)
-      if (result === null) {
+      const sent = await sendCapture(connection, delivery)
+      if (sent === null) {
         return
       }
-      const outcome = classifyAttempt(result)
+      const outcome = classifyAttempt(sent.result)
       // Keep acknowledgements, but don't apply an old server's refusal or retry delay to a new pairing.
       if (
         outcome.kind !== 'delivered' &&
@@ -175,20 +266,39 @@ export class OutboxCourier {
       ) {
         return
       }
+      const at = this.now()
       switch (outcome.kind) {
         case 'delivered':
           await this.outbox.remove(delivery.seq)
           previous = null
+          await this.notify(this.hooks.onDelivered, {
+            delivery,
+            deduped: sent.deduped,
+            bytesSent: sent.bytesSent,
+            savedBytes: sent.savedBytes,
+            at,
+          })
           break
         case 'quarantine':
           await this.outbox.quarantine(delivery.seq, outcome.reason)
+          await this.notify(this.hooks.onQuarantined, {
+            delivery,
+            reason: outcome.reason,
+            at,
+          })
           break
         case 'credentials-rejected':
-          await rejectConnection(connection, this.now())
+          await rejectConnection(connection, at)
           await clearDeliveryStatus()
+          await this.notify(this.hooks.onCredentialsRejected, { at })
           return
         case 'retry':
-          await this.recordFailure(previous, outcome.problem, outcome.retryAfterSeconds, true)
+          await this.recordFailure(previous, outcome.problem, outcome.retryAfterSeconds, true, at)
+          await this.notify(this.hooks.onRetry, {
+            delivery,
+            problem: outcome.problem,
+            at,
+          })
           return
       }
     }
@@ -200,10 +310,11 @@ export class OutboxCourier {
     problem: DeliveryProblem,
     retryAfterSeconds: number | null,
     shouldRetry: boolean,
+    at: number = this.now(),
   ) {
     const failures = (previous?.failures ?? 0) + 1
     const delay = Math.max(retryDelayMs(failures, this.random), (retryAfterSeconds ?? 0) * 1000)
-    const nextAttemptAt = shouldRetry ? this.now() + delay : null
+    const nextAttemptAt = shouldRetry ? at + delay : null
     const status: DeliveryStatus = { problem, failures, nextAttemptAt }
     await browser.storage.local.set({ [deliveryStatusKey]: status })
     if (nextAttemptAt === null) {
@@ -218,13 +329,14 @@ export class OutboxCourier {
  * Uploads one capture. An image capture that carries bytes is first checked with
  * `/api/ingest/preflight`: when the server already stores that SHA-256, only the reference is
  * sent. The bytes stay in the outbox until the server accepts the capture, so if preflight fails
- * or the stored image disappears before the upload (`409`), the full capture is sent instead.
- * Returns null when the owner changed pairings before the upload.
+ * or the stored image disappears before upload (`409`), the full capture is sent instead.
+ * Reports the byte size of whichever body produced the final response, so a `409` fallback counts
+ * the full upload with zero saved bytes. Returns null if the pairing changed before upload.
  */
 async function sendCapture(
   connection: DeviceConnection,
   delivery: OutboxDelivery,
-): Promise<ServerResult<unknown> | null> {
+): Promise<SentCapture | null> {
   const post = async (body: string) => {
     // Preflight and the hash-only attempt can each outlive a disconnect.
     if ((await loadConnection())?.pairingId !== connection.pairingId) {
@@ -240,11 +352,23 @@ async function sendCapture(
     delivery.kind === 'image' ? await buildStoredImageReference(connection, delivery.body) : null
   if (referenceBody !== null) {
     const result = await post(referenceBody)
-    if (result?.kind !== 'response' || result.status !== 409) {
-      return result
+    if (result === null) {
+      return null
+    }
+    if (result.kind !== 'response' || result.status !== 409) {
+      const bytesSent = utf8ByteLength(referenceBody)
+      return {
+        result,
+        deduped: true,
+        bytesSent,
+        savedBytes: Math.max(0, delivery.byteSize - bytesSent),
+      }
     }
   }
-  return post(delivery.body)
+  const result = await post(delivery.body)
+  return result === null
+    ? null
+    : { result, deduped: false, bytesSent: delivery.byteSize, savedBytes: 0 }
 }
 
 /**

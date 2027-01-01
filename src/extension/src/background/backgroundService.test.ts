@@ -11,6 +11,7 @@ import {
 } from '@/test/fakeVioletServer'
 import { isExtensionPageSender } from './backgroundService'
 import { restrictLocalStorageToExtensionContexts } from './deviceConnection'
+import { OutboxCourier } from './outboxCourier'
 
 describe('device connection storage', () => {
   it('restricts storage.local to extension contexts when the browser supports setAccessLevel', async () => {
@@ -490,6 +491,150 @@ describe('offline outbox delivery', () => {
     await service.deliverNow()
 
     expect(harness.server.acceptedCaptures).toMatchObject([webpageCapture(1).request])
+  })
+
+  it('reports syncing only while an upload is in flight', async () => {
+    const { service } = await harness.start()
+    await harness.pair(service)
+    const syncingDuringUpload: boolean[] = []
+    harness.server.duringCapture = async () => {
+      syncingDuringUpload.push((await service.status()).syncing)
+    }
+
+    expect((await service.status()).syncing).toBe(false)
+    await service.queueCapture(webpageCapture(1))
+    await service.deliverNow()
+
+    expect(syncingDuringUpload).toEqual([true])
+    expect((await service.status()).syncing).toBe(false)
+    expect(harness.server.acceptedCaptures).toHaveLength(1)
+  })
+
+  it('tells observers when a drain starts, what it delivered, and when it settles', async () => {
+    const { service, outbox } = await harness.start()
+    await harness.pair(service)
+    const observed = harness.observeCourier(outbox)
+    const queued = await observed.enqueue(webpageCapture(1))
+    const duringUpload: boolean[] = []
+    harness.server.duringCapture = async () => {
+      duringUpload.push(observed.courier.isDelivering)
+    }
+
+    expect(observed.courier.isDelivering).toBe(false)
+    await observed.courier.deliver()
+
+    expect(duringUpload).toEqual([true])
+    expect(observed.courier.isDelivering).toBe(false)
+    expect(observed.events).toEqual([
+      { type: 'state', isDelivering: true },
+      {
+        type: 'delivered',
+        delivery: expect.objectContaining({
+          seq: queued.seq,
+          activityId: queued.activityId,
+          kind: 'webpage',
+          tier: 'Stream',
+          byteSize: queued.byteSize,
+        }),
+        deduped: false,
+        bytesSent: queued.byteSize,
+        savedBytes: 0,
+        at: harness.now,
+      },
+      { type: 'state', isDelivering: false },
+    ])
+  })
+
+  it('tells observers about a transient failure and keeps the capture queued', async () => {
+    const { service, outbox } = await harness.start()
+    await harness.pair(service)
+    harness.server.captureMode = 503
+    const observed = harness.observeCourier(outbox)
+    await observed.enqueue(webpageCapture(1))
+
+    await observed.courier.deliver()
+
+    expect(observed.events).toEqual([
+      { type: 'state', isDelivering: true },
+      {
+        type: 'retry',
+        delivery: expect.objectContaining({ kind: 'webpage' }),
+        problem: 'busy',
+        at: harness.now,
+      },
+      { type: 'state', isDelivering: false },
+    ])
+    expect((await service.status()).outbox.pending).toBe(1)
+  })
+
+  it('tells observers about a refused capture and the capture delivered after it', async () => {
+    const { service, outbox } = await harness.start()
+    await harness.pair(service)
+    harness.server.captureStatusByPath.set('/api/ingest/image', 415)
+    const observed = harness.observeCourier(outbox)
+    await observed.enqueue(imageCapture(1))
+    await observed.enqueue(webpageCapture(2))
+
+    await observed.courier.deliver()
+
+    expect(observed.events).toMatchObject([
+      { type: 'state', isDelivering: true },
+      {
+        type: 'quarantined',
+        delivery: { kind: 'image', tier: 'Vault' },
+        reason: 'unsupported',
+        at: harness.now,
+      },
+      { type: 'delivered', delivery: { kind: 'webpage' } },
+      { type: 'state', isDelivering: false },
+    ])
+    expect((await service.status()).outbox.quarantined).toEqual([
+      { reason: 'unsupported', count: 1 },
+    ])
+  })
+
+  it('tells observers when the server rejects the Device Token', async () => {
+    const { service, outbox } = await harness.start()
+    await harness.pair(service)
+    harness.server.revoke(fixtureDeviceToken)
+    const observed = harness.observeCourier(outbox)
+    await observed.enqueue(webpageCapture(1))
+
+    await observed.courier.deliver()
+
+    expect(observed.events).toEqual([
+      { type: 'state', isDelivering: true },
+      { type: 'credentials-rejected', at: harness.now },
+      { type: 'state', isDelivering: false },
+    ])
+    expect((await service.status()).connection).toBeNull()
+  })
+
+  it('keeps delivering when an observer throws', async () => {
+    const { service, outbox } = await harness.start()
+    await harness.pair(service)
+    await harness.enqueueOutbox(outbox, webpageCapture(1))
+    await harness.enqueueOutbox(outbox, webpageCapture(2))
+    const courier = new OutboxCourier(
+      outbox,
+      () => harness.now,
+      () => 1,
+      {
+        onDeliveryStateChange: () => {
+          throw new Error('observer failed')
+        },
+        onDelivered: () => Promise.reject(new Error('observer failed')),
+      },
+    )
+
+    await expect(courier.deliver()).resolves.toBeUndefined()
+
+    expect(harness.server.acceptedCaptures).toMatchObject([
+      webpageCapture(1).request,
+      webpageCapture(2).request,
+    ])
+    expect(courier.isDelivering).toBe(false)
+    expect((await service.status()).outbox.entryCount).toBe(0)
   })
 
   it('refuses captures while no server is connected', async () => {

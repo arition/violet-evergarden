@@ -4,7 +4,17 @@ import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { BackgroundService } from '@/background/backgroundService'
 import type { BackgroundServiceOptions } from '@/background/backgroundService'
 import { CaptureOutbox } from '@/background/captureOutbox'
+import type { AcceptedEnqueueResult } from '@/background/captureOutbox'
+import { bindingOf, loadConnection } from '@/background/deviceConnection'
+import { OutboxCourier } from '@/background/outboxCourier'
+import type {
+  CredentialsRejectedEvent,
+  DeliveredEvent,
+  QuarantinedEvent,
+  RetryEvent,
+} from '@/background/outboxCourier'
 import { isBackgroundRequest } from '@/lib/backgroundMessages'
+import type { QueuedCapture } from '@/lib/captureContract'
 import { isVaultPageSaveRequest } from '@/lib/vaultCapture'
 import { FakeVioletServer } from './fakeVioletServer'
 
@@ -12,6 +22,14 @@ import { FakeVioletServer } from './fakeVioletServer'
 export const serverOrigin = 'https://violet.example.test'
 /** Origin of a second fake server, for switching servers. */
 export const otherServerOrigin = 'https://other.example.test'
+
+/** One lifecycle hook call recorded by `BackgroundHarness.observeCourier`. */
+export type CourierEvent =
+  | { type: 'state'; isDelivering: boolean }
+  | ({ type: 'delivered' } & DeliveredEvent)
+  | ({ type: 'quarantined' } & QuarantinedEvent)
+  | ({ type: 'retry' } & RetryEvent)
+  | ({ type: 'credentials-rejected' } & CredentialsRejectedEvent)
 
 /**
  * Test double for the extension background: fake servers behind a stubbed `fetch`, browser
@@ -91,6 +109,60 @@ export class BackgroundHarness {
       ...options,
     })
     return { service, outbox }
+  }
+
+  /**
+   * Queues a capture directly into `outbox` under the active pairing without waking the service's
+   * own courier. Throws if the service is unpaired or the outbox refuses the capture.
+   */
+  async enqueueOutbox(
+    outbox: CaptureOutbox,
+    capture: QueuedCapture,
+  ): Promise<AcceptedEnqueueResult> {
+    const connection = await loadConnection()
+    if (connection === null) {
+      throw new Error('Pair the service before queueing captures directly into the outbox.')
+    }
+    const result = await outbox.enqueue(bindingOf(connection), capture, this.now)
+    if (!result.ok) {
+      throw new Error(`Expected capture to be queued, got ${result.reason}.`)
+    }
+    return result
+  }
+
+  /**
+   * Creates a standalone courier over `outbox` that records every lifecycle hook call in `events`,
+   * paired with an `enqueue` helper that bypasses the service's own courier.
+   */
+  observeCourier(outbox: CaptureOutbox) {
+    const events: CourierEvent[] = []
+    const courier = new OutboxCourier(
+      outbox,
+      () => this.now,
+      () => 1,
+      {
+        onDeliveryStateChange: (isDelivering) => {
+          events.push({ type: 'state', isDelivering })
+        },
+        onDelivered: (event) => {
+          events.push({ type: 'delivered', ...event })
+        },
+        onQuarantined: (event) => {
+          events.push({ type: 'quarantined', ...event })
+        },
+        onRetry: (event) => {
+          events.push({ type: 'retry', ...event })
+        },
+        onCredentialsRejected: (event) => {
+          events.push({ type: 'credentials-rejected', ...event })
+        },
+      },
+    )
+    return {
+      courier,
+      events,
+      enqueue: (capture: QueuedCapture) => this.enqueueOutbox(outbox, capture),
+    }
   }
 
   /** Routes runtime messages from extension pages to this background service. */
