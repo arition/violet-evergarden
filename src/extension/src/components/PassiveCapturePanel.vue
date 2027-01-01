@@ -6,7 +6,7 @@ import type { BackgroundAction } from '@/composables/useExtensionStatus'
 import type { ExtensionStatus } from '@/lib/extensionStatus'
 import { domainRuleModes, parseRuleDomain } from '@/lib/passiveCapturePolicy'
 import type { DomainRuleMode } from '@/lib/passiveCapturePolicy'
-import { describeProblem } from '@/lib/statusText'
+import { describeProblem, domainRuleModeLabels } from '@/lib/statusText'
 import { websiteAccessOrigins } from '@/lib/websiteAccess'
 
 /**
@@ -19,12 +19,6 @@ const props = defineProps<{
   isBusy: boolean
   act: BackgroundAction
 }>()
-
-const modeLabels: Record<DomainRuleMode, string> = {
-  'always-stream': 'Always Stream: pages and images',
-  'pages-only': 'Pages Only: pages, no images',
-  block: 'Block Domain: nothing',
-}
 
 const settings = computed(() => props.status.passiveCapture)
 const newDomain = shallowRef('')
@@ -221,7 +215,7 @@ async function removeRule(domain: string) {
             class="h-10 rounded-lg border border-neutral-400 bg-white px-2 text-sm text-neutral-900 outline-none focus-visible:ring-3 focus-visible:ring-violet-500/50 dark:border-neutral-600 dark:bg-neutral-900 dark:text-neutral-100"
           >
             <option v-for="mode in domainRuleModes" :key="mode" :value="mode">
-              {{ modeLabels[mode] }}
+              {{ domainRuleModeLabels[mode] }}
             </option>
           </select>
         </div>
@@ -260,7 +254,7 @@ async function removeRule(domain: string) {
           @change="changeRule(rule.domain, $event)"
         >
           <option v-for="mode in domainRuleModes" :key="mode" :value="mode">
-            {{ modeLabels[mode] }}
+            {{ domainRuleModeLabels[mode] }}
           </option>
         </select>
         <ActionButton :disabled="isBusy" @click="removeRule(rule.domain)">

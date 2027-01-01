@@ -35,7 +35,7 @@ describe('PopupApp', () => {
   it('says when the extension is not connected to a server', async () => {
     const wrapper = mount(PopupApp)
 
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Not connected to a server'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Not connected'))
     wrapper.unmount()
   })
 
@@ -48,7 +48,7 @@ describe('PopupApp', () => {
     const wrapper = mount(PopupApp)
 
     await vi.waitFor(() => expect(wrapper.text()).toContain(`Connected to ${serverOrigin}`))
-    expect(wrapper.text()).toContain('1 capture waiting to send')
+    expect(wrapper.text()).toContain('1 waiting to send')
     wrapper.unmount()
   })
 })
@@ -58,18 +58,21 @@ describe('PopupApp passive capture', () => {
     await harness.pair(service)
     const withoutAccess = mount(PopupApp)
     await vi.waitFor(() =>
-      expect(withoutAccess.text()).toContain('Passive capture needs website access in settings'),
+      expect(withoutAccess.text()).toContain('Passive capture needs access to websites.'),
     )
     withoutAccess.unmount()
 
     harness.grantWebsiteAccess()
     const wrapper = mount(PopupApp)
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Passive capture on'))
+    await vi.waitFor(() => expect(wrapper.find('[role="switch"]').exists()).toBe(true))
+    expect((wrapper.get('[role="switch"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.text()).not.toContain('Passive capture needs access to websites.')
     wrapper.unmount()
 
     await service.handleRequest({ type: 'passive/set-paused', paused: true })
     const paused = mount(PopupApp)
-    await vi.waitFor(() => expect(paused.text()).toContain('Passive capture paused'))
+    await vi.waitFor(() => expect(paused.find('[role="switch"]').exists()).toBe(true))
+    expect((paused.get('[role="switch"]').element as HTMLInputElement).checked).toBe(false)
     paused.unmount()
   })
 })
@@ -93,7 +96,7 @@ describe('PopupApp Save to Vault', () => {
         'Saved. It goes to Vault as soon as the server answers.',
       ),
     )
-    await vi.waitFor(() => expect(wrapper.text()).toContain('1 capture waiting to send'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('1 waiting to send'))
     harness.server.captureMode = 'online'
     await service.deliverNow()
     await vi.waitFor(() => expect(harness.server.acceptedCaptures).toHaveLength(1))

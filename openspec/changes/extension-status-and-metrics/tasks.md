@@ -23,7 +23,7 @@
 
 ## 5. Interactive Popup Status HUD and Quick Controls
 
-- [ ] 5.1 Build reusable UI components (`src/extension/src/components/RecentActivityList.vue` and `src/extension/src/components/PopupStatusPanel.vue`) and update `src/extension/src/composables/useExtensionStatus.ts` and `src/extension/src/entrypoints/popup/PopupApp.vue` to show the sync health pill, quick pause switch, current-page status card with quick domain rule selector, conditional delivery/quarantine/full/website-access alert banner with inline action, compact today counters, expandable 5-item recent activity list, and last synced timestamp above `Save to Vault`.
+- [x] 5.1 Build reusable UI components (`src/extension/src/components/RecentActivityList.vue` and `src/extension/src/components/PopupStatusPanel.vue`) and update `src/extension/src/composables/useExtensionStatus.ts` and `src/extension/src/entrypoints/popup/PopupApp.vue` to show the sync health pill, quick pause switch, current-page status card with quick domain rule selector, conditional delivery/quarantine/full/website-access alert banner with inline action, compact today counters, expandable 5-item recent activity list, and last synced timestamp above `Save to Vault`.
 - [ ] 5.2 Update and expand `src/extension/src/entrypoints/popup/PopupApp.test.ts` to verify sync pills, current-tab observing/captured/skipped states, pausing and setting/removing a domain rule from the popup, inline delivery retry and website-access actions, compact today counts, and expanding the 5-item recent activity list; verify `pnpm --filter extension test -- PopupApp` passes.
 
 ## 6. Settings Metrics Dashboard and Activity Log

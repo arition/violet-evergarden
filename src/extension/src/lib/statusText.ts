@@ -8,6 +8,7 @@ import type {
   RecentActivityItem,
 } from './extensionStatus'
 import { maxDomainRules } from './passiveCapturePolicy'
+import type { DomainRuleMode } from './passiveCapturePolicy'
 import type { VaultSaveProblem } from './vaultCapture'
 
 /**
@@ -114,6 +115,13 @@ export function describeQuarantine(reason: QuarantineReason): string {
     case 'unsupported':
       return 'The server doesn’t accept the capture’s format'
   }
+}
+
+/** Names each domain rule mode and what it captures, for rule pickers in settings and the popup. */
+export const domainRuleModeLabels: Record<DomainRuleMode, string> = {
+  'always-stream': 'Always Stream: pages and images',
+  'pages-only': 'Pages Only: pages, no images',
+  block: 'Block Domain: nothing',
 }
 
 /** Explains why passive capture is off in the current tab. */
