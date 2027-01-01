@@ -19,6 +19,9 @@ internal enum TelegramBotStatus
     /// <summary>The bot has usable credentials and a paired owner account.</summary>
     Running,
 
+    /// <summary>Telegram rejected the bot token during polling.</summary>
+    AuthError,
+
     /// <summary>Configuration conflicts, an invalid Bot API origin, or missing encryption keys prevent using the bot.</summary>
     Blocked,
 }

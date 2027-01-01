@@ -63,6 +63,7 @@ internal static class OwnerAuthEndpoints
         routes.MapDeviceAuth();
         routes.MapSignedResourceIssuance();
         routes.MapDeepEnrichmentRoutes();
+        routes.MapTelegramBotRoutes();
     }
 
     /// <summary>Maps a cookie-independent extension pairing step with a separate rate quota.</summary>

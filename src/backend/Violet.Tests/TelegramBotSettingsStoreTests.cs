@@ -16,9 +16,9 @@ namespace Violet.Tests;
 /// <summary>Exercises Telegram bot settings through the production HTTP client and an isolated PostgreSQL schema.</summary>
 public sealed class TelegramBotSettingsStoreTests
 {
-    private const string Token = "123456789:synthetic-token";
-    private const string RotatedToken = "123456789:replacement-token";
-    private const string OtherBotToken = "987654321:other-token";
+    internal const string Token = "123456789:synthetic-token";
+    internal const string RotatedToken = "123456789:replacement-token";
+    internal const string OtherBotToken = "987654321:other-token";
     private const string OwnerId = "4294967301";
     private const string CustomApiBaseUrl = "http://bot-api.test:8081";
 
@@ -360,7 +360,7 @@ public sealed class TelegramBotSettingsStoreTests
     }
 
     /// <summary>Answers <c>getMe</c> and <c>getWebhookInfo</c> in memory and rejects any unexpected Bot API call.</summary>
-    private sealed class FakeBotApi : HttpMessageHandler
+    internal sealed class FakeBotApi : HttpMessageHandler
     {
         internal string? Failure { get; set; }
         internal List<Uri> Requests { get; } = [];
