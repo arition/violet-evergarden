@@ -33,4 +33,4 @@
 
 ## 7. Cross-Target Verification
 
-- [ ] 7.1 Run formatting, linting, typechecking, the full extension test suite, and all three browser builds (`pnpm --filter extension format:check`, `pnpm --filter extension lint`, `pnpm --filter extension typecheck`, `pnpm --filter extension test`, `pnpm --filter extension build`, `pnpm --filter extension build:edge`, `pnpm --filter extension build:firefox`) and verify every check succeeds cleanly.
+- [x] 7.1 Run formatting, linting, typechecking, the full extension test suite, and all three browser builds (`pnpm --filter extension format:check`, `pnpm --filter extension lint`, `pnpm --filter extension typecheck`, `pnpm --filter extension test`, `pnpm --filter extension build`, `pnpm --filter extension build:edge`, `pnpm --filter extension build:firefox`) and verify every check succeeds cleanly.
