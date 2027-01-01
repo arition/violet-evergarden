@@ -1,8 +1,8 @@
 import type { CaptureKind, CaptureTier } from './captureContract'
 import type {
-  DomainRule,
   PassiveCaptureOffReason,
   PassiveCaptureSettings,
+  TabDomainRules,
 } from './passiveCapturePolicy'
 
 /**
@@ -24,7 +24,10 @@ export interface OutboxLimits {
  * Why the server refused a capture: `invalid` (400), `conflict` (409),
  * `too-large` (413) or `unsupported` (415).
  */
-export type QuarantineReason = 'invalid' | 'conflict' | 'too-large' | 'unsupported'
+export const quarantineReasons = ['invalid', 'conflict', 'too-large', 'unsupported'] as const
+
+/** One of the reasons the server refused a capture. */
+export type QuarantineReason = (typeof quarantineReasons)[number]
 
 /** A count for each retention tier, keyed by the lowercase tier name. */
 export interface PendingByTier {
@@ -45,6 +48,13 @@ export interface OutboxSummary {
   entryCount: number
   usedBytes: number
   limits: OutboxLimits
+}
+
+/** True when the outbox has reached its entry or byte limit, so new captures are refused. */
+export function isOutboxFull(outbox: OutboxSummary): boolean {
+  return (
+    outbox.entryCount >= outbox.limits.maxEntries || outbox.usedBytes >= outbox.limits.maxTotalBytes
+  )
 }
 
 /**
@@ -265,14 +275,8 @@ export interface CurrentTabSessionProgress {
 }
 
 /** Fields shared by every current-tab status. */
-interface CurrentTabBase {
+interface CurrentTabBase extends TabDomainRules {
   tabId: number
-  /** Canonical host of the tab's page, or null when the URL is missing or not `http(s)`. */
-  host: string | null
-  /** The owner rule that applies to the host, possibly set on a parent domain. */
-  effectiveRule: DomainRule | null
-  /** The owner rule set on exactly this host, if there is one. */
-  exactHostRule: DomainRule | null
 }
 
 /** Passive capture status of one tab, as the popup shows it. */

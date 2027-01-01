@@ -4,6 +4,7 @@ import { browser } from 'wxt/browser'
 import ActionButton from '@/components/ActionButton.vue'
 import ConfirmButton from '@/components/ConfirmButton.vue'
 import type { BackgroundAction } from '@/composables/useExtensionStatus'
+import { isOutboxFull } from '@/lib/extensionStatus'
 import type { ExtensionStatus } from '@/lib/extensionStatus'
 import { parseServerOrigin } from '@/lib/serverOrigin'
 import {
@@ -26,11 +27,7 @@ const props = defineProps<{
 
 const outbox = computed(() => props.status.outbox)
 const connection = computed(() => props.status.connection)
-const isFull = computed(
-  () =>
-    outbox.value.entryCount >= outbox.value.limits.maxEntries ||
-    outbox.value.usedBytes >= outbox.value.limits.maxTotalBytes,
-)
+const isFull = computed(() => isOutboxFull(outbox.value))
 const hasConflicts = computed(() =>
   outbox.value.quarantined.some((group) => group.reason === 'conflict'),
 )

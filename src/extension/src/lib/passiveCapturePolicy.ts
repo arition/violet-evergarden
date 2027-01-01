@@ -11,14 +11,15 @@ import type { SensitiveSiteCategory } from './sensitiveSites'
  */
 
 /**
- * What the owner chose for a domain and its subdomains:
+ * Modes the owner can choose for a domain and its subdomains:
  * - `always-stream` (Always Stream): pages and viewport images.
  * - `pages-only` (Pages Only): readable pages, no viewport images.
  * - `block` (Block Domain): nothing.
  */
-export type DomainRuleMode = 'always-stream' | 'pages-only' | 'block'
+export const domainRuleModes = ['always-stream', 'pages-only', 'block'] as const
 
-export const domainRuleModes: readonly DomainRuleMode[] = ['always-stream', 'pages-only', 'block']
+/** One of the owner's passive capture modes for a domain. */
+export type DomainRuleMode = (typeof domainRuleModes)[number]
 
 /** An owner rule for one canonical domain, as `parseRuleDomain` returns it. */
 export interface DomainRule {
@@ -112,16 +113,59 @@ export function evaluatePassiveCapture(
   if (category !== null) {
     return { capture: 'none', reason: category }
   }
-  const host = formatComparableHost(url)
-  const matchingRules = state.settings.rules.filter((rule) => isHostWithin(host, rule.domain))
-  if (matchingRules.some((rule) => rule.mode === 'block')) {
+  const rule = findEffectiveRule(formatComparableHost(url), state.settings.rules)
+  if (rule?.mode === 'block') {
     return { capture: 'none', reason: 'blocked-domain' }
   }
-  const rule = pickMostSpecificRule(matchingRules)
   if (rule?.mode === 'pages-only') {
     return { capture: 'pages', rule }
   }
   return { capture: 'pages-and-images', rule }
+}
+
+/** The owner rules that apply to a tab's host, for showing and changing them in the popup. */
+export interface TabDomainRules {
+  /** Canonical host of the page, or null when the URL is missing, invalid or not `http(s)`. */
+  host: string | null
+  /**
+   * The rule `evaluatePassiveCapture` applies to the host, possibly set on a parent domain.
+   * Global pause and built-in exclusions are checked separately and can still skip the page.
+   */
+  effectiveRule: DomainRule | null
+  /** The rule set on exactly this host, if there is one. */
+  exactHostRule: DomainRule | null
+}
+
+/**
+ * Finds the canonical host of a tab URL and the owner rules that match it. The effective rule
+ * follows the same precedence as `evaluatePassiveCapture`, so a parent `Block Domain` rule
+ * wins even when the host has its own `Always Stream` rule.
+ */
+export function inspectTabDomainRules(
+  url: string | undefined,
+  settings: { readonly rules: readonly DomainRule[]; readonly paused?: boolean },
+): TabDomainRules {
+  const pageUrl = parsePageUrl(url)
+  if (pageUrl === null) {
+    return { host: null, effectiveRule: null, exactHostRule: null }
+  }
+  const host = formatComparableHost(pageUrl)
+  return {
+    host,
+    effectiveRule: findEffectiveRule(host, settings.rules),
+    exactHostRule: settings.rules.find((rule) => rule.domain === host) ?? null,
+  }
+}
+
+/**
+ * Picks the owner rule that decides a host. A `Block Domain` rule at any level wins, so a
+ * blocked parent domain cannot be reopened by a subdomain rule. Otherwise the most specific
+ * matching rule applies.
+ */
+function findEffectiveRule(host: string, rules: readonly DomainRule[]): DomainRule | null {
+  const matchingRules = rules.filter((rule) => isHostWithin(host, rule.domain))
+  const blockRules = matchingRules.filter((rule) => rule.mode === 'block')
+  return pickMostSpecificRule(blockRules.length > 0 ? blockRules : matchingRules)
 }
 
 /**
@@ -172,7 +216,7 @@ export function readPassiveCaptureSettings(stored: unknown): PassiveCaptureSetti
     return { paused: true, rules: [] }
   }
   const record = stored as Record<string, unknown>
-  const storedRules = Array.isArray(record.rules) ? (record.rules as unknown[]) : []
+  const storedRules: unknown[] = Array.isArray(record.rules) ? record.rules : []
   // One rule per domain; if a domain appears twice, the more restrictive mode is kept.
   const rulesByDomain = new Map<string, DomainRule>()
   for (const rule of storedRules.filter(isDomainRule)) {

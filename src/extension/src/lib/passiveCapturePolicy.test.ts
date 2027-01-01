@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   defaultPassiveCaptureSettings,
   evaluatePassiveCapture,
+  inspectTabDomainRules,
   parseRuleDomain,
   readPassiveCaptureSettings,
   withDomainRule,
@@ -488,6 +489,120 @@ describe('readPassiveCaptureSettings', () => {
         ],
       }),
     ).toEqual({ paused: true, rules: [{ domain: 'example.com', mode: 'block' }] })
+  })
+})
+
+describe('inspectTabDomainRules', () => {
+  /** Inspects a URL against the given domain rules. */
+  function inspect(url: string | undefined, rules: DomainRule[] = []) {
+    return inspectTabDomainRules(url, { rules })
+  }
+
+  it('reports the canonical host and no rules on an ordinary page', () => {
+    expect(inspect('https://WWW.Example.com.:8443/path?q=1#top')).toEqual({
+      host: 'www.example.com',
+      effectiveRule: null,
+      exactHostRule: null,
+    })
+  })
+
+  it('converts international and IP hosts to the form rules use', () => {
+    expect(inspect('https://www.BÜCHER.de/').host).toBe('www.xn--bcher-kva.de')
+    expect(inspect('http://203.0.113.5:8080/').host).toBe('203.0.113.5')
+    expect(inspect('http://[2001:DB8:0::1]/').host).toBe('[2001:db8::1]')
+  })
+
+  it.each([undefined, '', 'not a url', 'chrome://settings/', 'file:///notes.html'])(
+    'has no host for the non-web URL %j',
+    (url) => {
+      expect(inspect(url, [{ domain: 'example.com', mode: 'block' }])).toEqual({
+        host: null,
+        effectiveRule: null,
+        exactHostRule: null,
+      })
+    },
+  )
+
+  it('reports a rule set on exactly this host as both effective and exact', () => {
+    const rule: DomainRule = { domain: 'news.example.com', mode: 'pages-only' }
+
+    expect(inspect('https://news.example.com/', [rule])).toEqual({
+      host: 'news.example.com',
+      effectiveRule: rule,
+      exactHostRule: rule,
+    })
+  })
+
+  it('reports a parent domain rule as effective without an exact rule', () => {
+    const rule: DomainRule = { domain: 'example.com', mode: 'always-stream' }
+
+    expect(inspect('https://a.b.example.com/', [rule])).toEqual({
+      host: 'a.b.example.com',
+      effectiveRule: rule,
+      exactHostRule: null,
+    })
+  })
+
+  it('picks the most specific rule when several domains match', () => {
+    const rules: DomainRule[] = [
+      { domain: 'example.com', mode: 'pages-only' },
+      { domain: 'art.example.com', mode: 'always-stream' },
+    ]
+
+    expect(inspect('https://cdn.art.example.com/', rules).effectiveRule).toEqual(rules[1])
+  })
+
+  it('lets a parent Block Domain rule win over a rule on the host itself', () => {
+    const rules: DomainRule[] = [
+      { domain: 'example.com', mode: 'block' },
+      { domain: 'art.example.com', mode: 'always-stream' },
+    ]
+
+    expect(inspect('https://art.example.com/', rules)).toEqual({
+      host: 'art.example.com',
+      effectiveRule: rules[0],
+      exactHostRule: rules[1],
+    })
+  })
+
+  it('ignores rules that only share a suffix without a label boundary', () => {
+    expect(inspect('https://badexample.com/', [{ domain: 'example.com', mode: 'block' }])).toEqual({
+      host: 'badexample.com',
+      effectiveRule: null,
+      exactHostRule: null,
+    })
+  })
+
+  it('still reports rules when paused or when a built-in exclusion keeps the page out', () => {
+    const rule: DomainRule = { domain: 'mybank.example', mode: 'always-stream' }
+
+    expect(outcome('https://mybank.example/', [rule])).toBe('banking')
+    expect(inspect('https://mybank.example/', [rule]).effectiveRule).toEqual(rule)
+    expect(
+      inspectTabDomainRules('https://mybank.example/', { paused: true, rules: [rule] }),
+    ).toEqual({
+      host: 'mybank.example',
+      effectiveRule: rule,
+      exactHostRule: rule,
+    })
+  })
+
+  it('agrees with evaluatePassiveCapture about the rule that decides', () => {
+    const rules: DomainRule[] = [
+      { domain: 'example.com', mode: 'pages-only' },
+      { domain: 'art.example.com', mode: 'always-stream' },
+      { domain: 'text.art.example.com', mode: 'pages-only' },
+    ]
+
+    for (const url of [
+      'https://example.com/',
+      'https://art.example.com/',
+      'https://text.art.example.com/',
+    ]) {
+      const decision = decide(url, { rules })
+      const decidingRule = decision.capture === 'none' ? null : decision.rule
+      expect(inspect(url, rules).effectiveRule).toEqual(decidingRule)
+    }
   })
 })
 

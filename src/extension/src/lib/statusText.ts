@@ -1,7 +1,19 @@
 import type { BackgroundProblem } from './backgroundMessages'
-import type { DeliveryStatus, QuarantineReason } from './extensionStatus'
+import { isOutboxFull, localDayKey, quarantineReasons } from './extensionStatus'
+import type {
+  DeliveryStatus,
+  ExtensionStatus,
+  PassiveTabOffReason,
+  QuarantineReason,
+  RecentActivityItem,
+} from './extensionStatus'
 import { maxDomainRules } from './passiveCapturePolicy'
 import type { VaultSaveProblem } from './vaultCapture'
+
+/**
+ * User-facing status copy, sync health derivation, and byte and timestamp formatters shared by
+ * extension surfaces.
+ */
 
 /** Explains why a settings action failed, in words the owner can act on. */
 export function describeProblem(
@@ -104,6 +116,136 @@ export function describeQuarantine(reason: QuarantineReason): string {
   }
 }
 
+/** Explains why passive capture is off in the current tab. */
+export function describePassiveOffReason(reason: PassiveTabOffReason): string {
+  switch (reason) {
+    case 'not-paired':
+      return 'Connect to a Violet server to start passive capture.'
+    case 'website-access-missing':
+      return 'Passive capture needs access to websites. Allow it to start capturing.'
+    case 'private-tab':
+      return 'Pages in private windows aren’t captured.'
+    case 'unsupported-url':
+      return 'Only web pages (http and https) are captured.'
+    case 'paused':
+      return 'Passive capture is paused.'
+    case 'local-network':
+      return 'Pages on your local network aren’t captured.'
+    case 'violet-server':
+      return 'Violet’s own pages aren’t captured.'
+    case 'sign-in':
+      return 'Sign-in and account pages aren’t captured.'
+    case 'webmail':
+      return 'Webmail pages aren’t captured.'
+    case 'banking':
+      return 'Banking and payment pages aren’t captured.'
+    case 'blocked-domain':
+      return 'A Block Domain rule covers this site.'
+    case 'settings-unavailable':
+      return 'The passive capture settings couldn’t be read, so capture stays off.'
+  }
+}
+
+/**
+ * The state of syncing with the server, as the popup's health pill shows it:
+ * - `not-connected`, `awaiting-approval`, `token-rejected`: no usable pairing yet.
+ * - `syncing`: captures are being sent or are waiting for the next send.
+ * - `retrying`: a send failed and will run again on its own.
+ * - `offline`: the server can't be reached; sending resumes when it answers.
+ * - `attention`: the owner has to act, because delivery stopped, the server refused
+ *   captures, or the outbox is full.
+ * - `synced`: everything queued has reached the server.
+ */
+export type SyncHealth =
+  | 'synced'
+  | 'syncing'
+  | 'retrying'
+  | 'offline'
+  | 'attention'
+  | 'awaiting-approval'
+  | 'token-rejected'
+  | 'not-connected'
+
+/** Derives the sync health state from the current extension status. */
+export function syncHealthOf(status: ExtensionStatus): SyncHealth {
+  if (status.connection === null) {
+    if (status.pairing !== null) {
+      return 'awaiting-approval'
+    }
+    return status.issue === null ? 'not-connected' : 'token-rejected'
+  }
+  if (status.syncing) {
+    return 'syncing'
+  }
+  if (status.delivery !== null) {
+    // No retry time means the courier gave up until the owner fixes something.
+    if (status.delivery.nextAttemptAt === null) {
+      return 'attention'
+    }
+    return status.delivery.problem === 'unreachable' ? 'offline' : 'retrying'
+  }
+  if (status.outbox.quarantined.some((group) => group.count > 0) || isOutboxFull(status.outbox)) {
+    return 'attention'
+  }
+  return status.outbox.pending > 0 ? 'syncing' : 'synced'
+}
+
+/** Short label for a sync health state. */
+export function describeSyncHealth(health: SyncHealth): string {
+  switch (health) {
+    case 'synced':
+      return 'Synced'
+    case 'syncing':
+      return 'Syncing'
+    case 'retrying':
+      return 'Retrying'
+    case 'offline':
+      return 'Offline'
+    case 'attention':
+      return 'Attention'
+    case 'awaiting-approval':
+      return 'Waiting for approval'
+    case 'token-rejected':
+      return 'Token rejected'
+    case 'not-connected':
+      return 'Not connected'
+  }
+}
+
+/** Says where a capture in the recent activity log ended up, with the reason when it failed. */
+export function describeActivityOutcome(
+  item: Pick<RecentActivityItem, 'outcome' | 'reason'>,
+): string {
+  switch (item.outcome) {
+    case 'queued':
+      return 'Waiting to send'
+    case 'delivered':
+      return 'Sent'
+    case 'deduped':
+      return 'Sent, image already on the server'
+    case 'quarantined':
+      return isQuarantineReason(item.reason)
+        ? describeQuarantine(item.reason)
+        : 'The server refused the capture'
+    case 'dropped':
+      if (item.reason === 'outbox-full') {
+        return 'Not saved because the outbox was full'
+      }
+      if (item.reason === 'too-large') {
+        return 'Not saved because it was too large to queue'
+      }
+      return 'Not saved'
+  }
+}
+
+/** Narrows an activity reason to one of the server's quarantine reasons. */
+function isQuarantineReason(reason: RecentActivityItem['reason']): reason is QuarantineReason {
+  return reason !== null && (quarantineReasons as readonly string[]).includes(reason)
+}
+
+const kibibyte = 1024
+const mebibyte = kibibyte * 1024
+
 const sizeFormat = new Intl.NumberFormat(undefined, {
   style: 'unit',
   unit: 'megabyte',
@@ -112,7 +254,23 @@ const sizeFormat = new Intl.NumberFormat(undefined, {
 
 /** Formats a byte count in binary megabytes, the unit the outbox limits use. */
 export function formatSize(bytes: number): string {
-  return sizeFormat.format(bytes / (1024 * 1024))
+  return sizeFormat.format(bytes / mebibyte)
+}
+
+const byteCountFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
+
+/**
+ * Formats a byte count compactly in binary units (`B`, `KB`, or `MB`), such as `512 B`,
+ * `1.5 KB` or `2.3 MB`, for capture sizes and metric byte totals.
+ */
+export function formatBytes(bytes: number): string {
+  if (bytes < kibibyte) {
+    return `${byteCountFormat.format(bytes)} B`
+  }
+  if (bytes < mebibyte) {
+    return `${byteCountFormat.format(bytes / kibibyte)} KB`
+  }
+  return `${byteCountFormat.format(bytes / mebibyte)} MB`
 }
 
 /** Formats a count of captures with singular or plural noun. */
@@ -134,4 +292,34 @@ export function formatTime(timestamp: number): string {
 /** Formats a date and time, such as when the extension was connected. */
 export function formatDateTime(timestamp: number): string {
   return dateTimeFormat.format(timestamp)
+}
+
+const minuteMs = 60 * 1000
+const hourMs = 60 * minuteMs
+const dayMs = 24 * hourMs
+
+/**
+ * Formats how long ago something happened: `just now` under a minute, then `5m ago` and
+ * `3h ago`, then the date and time from a day on. Times slightly in the future, from clock
+ * drift, read as `just now`.
+ */
+export function formatRelativeTime(timestamp: number, now: number): string {
+  const elapsedMs = now - timestamp
+  if (elapsedMs < minuteMs) {
+    return 'just now'
+  }
+  if (elapsedMs < hourMs) {
+    return `${Math.floor(elapsedMs / minuteMs)}m ago`
+  }
+  if (elapsedMs < dayMs) {
+    return `${Math.floor(elapsedMs / hourMs)}h ago`
+  }
+  return formatDateTime(timestamp)
+}
+
+/** Formats a timestamp as a clock time when it falls on today's local date, else with the date. */
+export function formatShortTimestamp(timestamp: number, now: number): string {
+  return localDayKey(timestamp) === localDayKey(now)
+    ? formatTime(timestamp)
+    : formatDateTime(timestamp)
 }
