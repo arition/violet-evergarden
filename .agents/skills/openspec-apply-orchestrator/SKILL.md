@@ -1,6 +1,6 @@
 ---
 name: openspec-apply-orchestrator
-description: Orchestrates OpenSpec change implementation across subagents one task at a time. Routes purely backend tasks to floway/gpt-6.2-sol, tasks involving frontend to floway/claude-opus-5-5, runs the cleanup skill on current changes with floway/gemini-4-carbon after each task, commits the completed task, and proceeds to the next task. Use when applying an OpenSpec change through orchestrated subagents or when asked to run the apply change orchestrator.
+description: Orchestrates OpenSpec change implementation across subagents one task at a time. Routes purely backend tasks to floway/gpt-6.3-astra, tasks involving frontend to floway/claude-opus-5-5, runs the cleanup skill on current changes with gemini-4-carbon after each task, commits the completed task, and proceeds to the next task. Use when applying an OpenSpec change through orchestrated subagents or when asked to run the apply change orchestrator.
 compatibility: Requires openspec CLI, git, and pi-subagents.
 ---
 
@@ -10,13 +10,13 @@ Apply an OpenSpec change one task at a time from the parent session. The parent 
 
 ## Model and skill routing
 
-Use exact `provider/id` values from `subagent({ action: "models" })` on every launch:
+Check `subagent({ action: "models" })` before launching. Pin `floway/` for GPT and Claude models, and allow any configured provider for Gemini models (pass bare `gemini-4-carbon` or a matching `<provider>/gemini-4-carbon` entry from the active registry):
 
 | Stage | Condition | Agent | Model | Skills |
 | --- | --- | --- | --- | --- |
-| Implement | Purely backend, CLI, database, worker, container, or non-UI infrastructure | `worker` | `floway/gpt-6.2-sol` | `context7-mcp, humanizer` |
+| Implement | Purely backend, CLI, database, worker, container, or non-UI infrastructure | `worker` | `floway/gpt-6.3-astra` | `context7-mcp, humanizer` |
 | Implement | Touches any frontend, web UI, browser extension UI, components, styles, routes, or client-side code (including full-stack tasks) | `worker` | `floway/claude-opus-5-5` | `context7-mcp, humanizer, vue, vue-router-best-practices, vue-testing-best-practices, web-design-guidelines, ui-animation, modern-web-guidance` |
-| Cleanup | Every task after implementation passes | `worker` | `floway/gemini-4-carbon` | `cleanup, humanizer` |
+| Cleanup | Every task after implementation passes | `worker` | `gemini-4-carbon` | `cleanup, humanizer` |
 
 If `subagent({ action: "models" })` reports that one of these model IDs was renamed or is unavailable, stop and report the exact registry error instead of substituting another model silently.
 
@@ -47,7 +47,7 @@ For each pending task (`done: false`):
 Inspect the task description and matching spec or design sections:
 
 - Frontend-involved (`floway/claude-opus-5-5`): work under web or extension UI directories (such as `src/web`, `src/extension`, `components/`, `pages/`, `views/`, `.vue`, `.tsx`, `.css`, `.scss`), browser DOM/storage/content scripts, client routing, UI tests, or mixed tasks that combine backend and frontend edits.
-- Purely backend (`floway/gpt-6.2-sol`): server APIs, domain logic, database schemas and migrations, background workers, CLI/services, Docker/deployment manifests, or root workspace files with no UI surface.
+- Purely backend (`floway/gpt-6.3-astra`): server APIs, domain logic, database schemas and migrations, background workers, CLI/services, Docker/deployment manifests, or root workspace files with no UI surface.
 
 Announce the current task (`N/M`), classification (`backend` or `frontend`), and target model before launching.
 
@@ -70,7 +70,7 @@ When the implementation child returns:
 
 ### 3. Run the cleanup subagent on current changes
 
-For every completed task, whether backend or frontend, launch `worker` with `model: "floway/gemini-4-carbon"` and `options: { skill: "cleanup, humanizer" }`:
+For every completed task, whether backend or frontend, launch `worker` with `model: "gemini-4-carbon"` (or any configured `<provider>/gemini-4-carbon` from `subagent({ action: "models" })`) and `options: { skill: "cleanup, humanizer" }`:
 
 - Scope the cleanup to the current uncommitted changes (`git status --short` and `git diff HEAD`) plus direct call sites affected by any symbol or file rename within this task.
 - Instruct the child to read `.agents/skills/cleanup/SKILL.md` (and its `references/` files when renaming or moving files) and `.agents/skills/humanizer/SKILL.md` before editing.
@@ -98,7 +98,7 @@ if (!impl.ok) {
 const clean = await runs.run("cleanup", {
   label: args.cleanupLabel,
   agent: "worker",
-  model: "floway/gemini-4-carbon",
+  model: args.cleanupModel ?? "gemini-4-carbon",
   skill: "cleanup, humanizer",
   cwd: args.cwd,
   task: args.cleanupBrief + "\n\nImplementation summary:\n" + impl.output,
@@ -113,7 +113,7 @@ return {
 
 ### 4. Verify, mark OpenSpec task complete, and commit
 
-After `floway/gemini-4-carbon` finishes cleanup:
+After `gemini-4-carbon` finishes cleanup:
 
 1. Verify worktree and checks. Confirm the formatter and test suite passed in the cleanup report, and run a host check if anything looks uncertain.
 2. Update the OpenSpec checkbox. Read the task's `sourcePath` around `line` from `openspec instructions apply --change "<name>" --json`. If line numbers shifted, rerun `openspec instructions apply --change "<name>" --json` first. Change `- [ ]` to `- [x]` for that task only.

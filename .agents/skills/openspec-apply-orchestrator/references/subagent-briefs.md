@@ -2,12 +2,12 @@
 
 Every subagent starts with a fresh context and cannot see the parent's conversation history. Include concrete file paths, OpenSpec context paths, scope boundaries, and verification commands in every brief.
 
-## 1. Purely backend implementation (`floway/gpt-6.2-sol`)
+## 1. Purely backend implementation (`floway/gpt-6.3-astra`)
 
 Launch parameters:
 
 - `agent`: `"worker"`
-- `model`: `"floway/gpt-6.2-sol"`
+- `model`: `"floway/gpt-6.3-astra"`
 - `label`: `"Implement task <id>"` (keep to 2-4 words)
 - `options`: `{ skill: "context7-mcp, humanizer" }`
 
@@ -77,12 +77,12 @@ Escalation:
 - If the spec is ambiguous or needs an unapproved UX/product decision, use `contact_supervisor` with `reason: "need_decision"` or stop and report the blocker.
 ```
 
-## 3. Post-task cleanup (`floway/gemini-4-carbon`)
+## 3. Post-task cleanup (`gemini-4-carbon`)
 
 Launch parameters:
 
 - `agent`: `"worker"`
-- `model`: `"floway/gemini-4-carbon"`
+- `model`: `"gemini-4-carbon"` (or any configured `<provider>/gemini-4-carbon`)
 - `label`: `"Clean task <id>"`
 - `options`: `{ skill: "cleanup, humanizer" }`
 
