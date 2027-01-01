@@ -24,4 +24,4 @@
 
 ## 5. End-to-End Verification
 
-- [ ] 5.1 Run full backend tests (`dotnet test src/backend/Violet.sln`), frontend formatting/lint/type-check/unit tests (`pnpm --dir src/web run type-check` and `pnpm --dir src/web run test:unit`), and verify existing deployment-mode Telegram E2E compatibility (`compose.e2e.yml`) remains intact
+- [x] 5.1 Run full backend tests (`dotnet test src/backend/Violet.sln`), frontend formatting/lint/type-check/unit tests (`pnpm --dir src/web run type-check` and `pnpm --dir src/web run test:unit`), and verify existing deployment-mode Telegram E2E compatibility (`compose.e2e.yml`) remains intact
