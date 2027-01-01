@@ -53,6 +53,7 @@ import {
   savePassiveCaptureSettings,
 } from './passiveCaptureSettings'
 import { PassiveTabSessions } from './passiveTabSessions'
+import { ToolbarBadge } from './toolbarBadge'
 import { VaultCapture } from './vaultCapture'
 import type { VaultCaptureOptions } from './vaultCapture'
 
@@ -69,6 +70,8 @@ export interface BackgroundServiceOptions {
   createPairingId?: () => string
   createPassiveSessionId?: () => string
   vault?: VaultCaptureOptions
+  /** Global toolbar badge controller. Defaults to the browser's toolbar action. */
+  badge?: ToolbarBadge
 }
 
 /** Result of queueing a capture from background code. */
@@ -91,13 +94,19 @@ export class BackgroundService {
   private readonly outbox: CaptureOutbox
   private readonly metrics: ExtensionMetricsStore
   private readonly courier: OutboxCourier
+  private readonly badge: ToolbarBadge
   private readonly now: () => number
   private readonly createPairingId: () => string
   private passiveSettingsQueue: Promise<void> = Promise.resolve()
+  /** Serializes badge refreshes so each status read starts after the previous badge update finishes. */
+  private badgeRefreshTail: Promise<void> = Promise.resolve()
+  /** Queued refresh that has not read status yet, shared by callers until it starts. */
+  private pendingBadgeRefresh: Promise<ExtensionStatus> | null = null
 
   constructor(options: BackgroundServiceOptions) {
     this.outbox = options.outbox
     this.metrics = options.metrics
+    this.badge = options.badge ?? new ToolbarBadge()
     this.now = options.now ?? Date.now
     this.createPairingId = options.createPairingId ?? (() => crypto.randomUUID())
     this.courier = new OutboxCourier(
@@ -138,21 +147,104 @@ export class BackgroundService {
         this.metrics.recordDropped({ ...activity, reason: dropReason }, now),
       )
     }
+    void this.refreshBadge()
     return result
   }
 
-  /** Courier callbacks that record deliveries, server refusals, and retries in `metrics`. */
+  /**
+   * Courier callbacks that record delivery outcomes in `metrics` and trigger non-blocking toolbar
+   * badge refreshes so badge I/O never slows outbox draining.
+   */
   private buildDeliveryHooks(): OutboxCourierHooks {
-    return {
-      onDelivered: ({ delivery, bytesSent, savedBytes, at }) =>
-        this.metrics.recordDelivered(
-          { ...toFinishedActivity(delivery), bytesSent, savedBytes },
-          at,
-        ),
-      onQuarantined: ({ delivery, reason, at }) =>
-        this.metrics.recordQuarantined({ ...toFinishedActivity(delivery), reason }, at),
-      onRetry: ({ at }) => this.metrics.recordRetry(at),
+    const refreshBadge = () => {
+      void this.refreshBadge()
     }
+    return {
+      onDeliveryStateChange: refreshBadge,
+      onDelivered: async ({ delivery, bytesSent, savedBytes, at }) => {
+        await this.recordMetric(() =>
+          this.metrics.recordDelivered(
+            { ...toFinishedActivity(delivery), bytesSent, savedBytes },
+            at,
+          ),
+        )
+        refreshBadge()
+      },
+      onQuarantined: async ({ delivery, reason, at }) => {
+        await this.recordMetric(() =>
+          this.metrics.recordQuarantined({ ...toFinishedActivity(delivery), reason }, at),
+        )
+        refreshBadge()
+      },
+      onRetry: async ({ at }) => {
+        await this.recordMetric(() => this.metrics.recordRetry(at))
+        refreshBadge()
+      },
+      onCredentialsRejected: refreshBadge,
+    }
+  }
+
+  /**
+   * Redraws the global toolbar badge and tooltip from fresh status. Refreshes run in order so an
+   * older status never overwrites a newer one, and callers that arrive before a queued refresh
+   * starts share that run. Never rejects.
+   */
+  refreshBadge(): Promise<void> {
+    return this.refreshBadgeStatus().then(
+      () => undefined,
+      () => undefined,
+    )
+  }
+
+  /**
+   * Reads fresh status in badge-refresh order, updates the toolbar badge, and returns that status
+   * snapshot.
+   */
+  private refreshBadgeStatus(): Promise<ExtensionStatus> {
+    if (this.pendingBadgeRefresh !== null) {
+      return this.pendingBadgeRefresh
+    }
+    const refresh = this.badgeRefreshTail.then(async () => {
+      this.pendingBadgeRefresh = null
+      const status = await this.status()
+      try {
+        await this.badge.update(status)
+      } catch {
+        // Badge failures never fail status reads or background requests.
+      }
+      return status
+    })
+    this.pendingBadgeRefresh = refresh
+    this.badgeRefreshTail = refresh.then(
+      () => undefined,
+      () => undefined,
+    )
+    return refresh
+  }
+
+  /**
+   * Resumes queued delivery, refreshes tab observers, and redraws the toolbar badge after the
+   * background starts or wakes (browsers clear transient badge state on restart).
+   */
+  async handleStartup(): Promise<void> {
+    await Promise.all([this.resume(), this.passiveTabs.refreshAll()])
+    await this.refreshBadge()
+  }
+
+  /**
+   * Delivers queued captures immediately, refreshes tab observers, and updates the toolbar badge
+   * after the owner grants server or website access.
+   */
+  async handlePermissionsAdded(): Promise<void> {
+    await Promise.all([this.deliverNow(), this.passiveTabs.refreshAll()])
+    await this.refreshBadge()
+  }
+
+  /**
+   * Refreshes tab observers and updates the toolbar badge after the owner revokes a permission.
+   */
+  async handlePermissionsRemoved(): Promise<void> {
+    await Promise.all([this.passiveTabs.refreshAll(), this.refreshBadge()])
   }
 
   /** Runs a metrics write and ignores its failure so counting never blocks a capture. */
@@ -241,12 +333,14 @@ export class BackgroundService {
     }
   }
 
-  /** Handles the outbox retry and pairing poll alarms. */
-  async handleAlarm(name: string) {
+  /** Handles the outbox retry and pairing poll alarms, then updates the toolbar badge. */
+  async handleAlarm(name: string): Promise<void> {
     if (name === outboxRetryAlarm) {
       await this.resume()
+      await this.refreshBadge()
     } else if (name === pairingPollAlarm) {
       await this.pollPairing()
+      await this.refreshBadge()
     }
   }
 
@@ -276,22 +370,21 @@ export class BackgroundService {
     }
   }
 
-  /** Carries out one request from an extension page and replies with fresh status. */
+  /**
+   * Carries out one request from an extension page, updates the toolbar badge, and replies with
+   * the fresh status snapshot.
+   */
   async handleRequest(request: BackgroundRequest): Promise<BackgroundReply> {
     const outcome = await this.carryOut(request)
-    if (request.type === 'tab/status') {
-      const [status, tabStatus] = await Promise.all([this.status(), this.tabStatus(request.tabId)])
-      return {
-        status,
-        problem: outcome.problem,
-        retryAfterSeconds: outcome.retryAfterSeconds,
-        tabStatus,
-      }
-    }
+    const [status, tabStatus] = await Promise.all([
+      this.refreshBadgeStatus(),
+      request.type === 'tab/status' ? this.tabStatus(request.tabId) : undefined,
+    ])
     return {
-      status: await this.status(),
+      status,
       problem: outcome.problem,
       retryAfterSeconds: outcome.retryAfterSeconds,
+      ...(tabStatus !== undefined ? { tabStatus } : {}),
     }
   }
 

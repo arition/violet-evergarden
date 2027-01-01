@@ -86,26 +86,18 @@ export default defineBackground(() => {
       void service.then((background) => background.passiveTabs.observeFocusedTab())
     }
   })
-  // Taking website access back stops every observer straight away.
   browser.permissions.onRemoved.addListener(() => {
-    void service.then((background) => background.passiveTabs.refreshAll())
+    void service.then((background) => background.handlePermissionsRemoved())
   })
 
   browser.alarms.onAlarm.addListener((alarm) => {
     void service.then((background) => background.handleAlarm(alarm.name))
   })
 
-  // Granting the server origin again lets delivery continue straight away, and granting
-  // website access starts observing the active tab.
   browser.permissions.onAdded.addListener(() => {
-    void service.then((background) =>
-      Promise.all([background.deliverNow(), background.passiveTabs.refreshAll()]),
-    )
+    void service.then((background) => background.handlePermissionsAdded())
   })
 
-  // The worker starts fresh after a browser restart or suspension; resume any queued delivery
-  // and pick up the active tab.
-  void service.then((background) =>
-    Promise.all([background.resume(), background.passiveTabs.refreshAll()]),
-  )
+  // Recover queued delivery, active-tab observation, and the toolbar badge on worker startup.
+  void service.then((background) => background.handleStartup())
 })

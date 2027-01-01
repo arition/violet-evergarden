@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { emptyExtensionMetrics, quarantineReasons } from './extensionStatus'
-import type {
-  ExtensionStatus,
-  OutboxSummary,
-  PassiveTabOffReason,
-  RecentActivityItem,
-} from './extensionStatus'
+import { buildExtensionStatus, buildOutboxSummary, statusFixtureNow } from '@/test/statusFixtures'
+import { quarantineReasons } from './extensionStatus'
+import type { ExtensionStatus, PassiveTabOffReason, RecentActivityItem } from './extensionStatus'
 import {
   describeActivityOutcome,
   describePassiveOffReason,
@@ -20,43 +16,9 @@ import {
 } from './statusText'
 import type { SyncHealth } from './statusText'
 
-const now = new Date(2025, 5, 15, 14, 30).getTime()
+const now = statusFixtureNow
 const minuteMs = 60 * 1000
 const hourMs = 60 * minuteMs
-
-/** Default empty outbox summary with optional field overrides. */
-function outboxWith(overrides: Partial<OutboxSummary> = {}): OutboxSummary {
-  return {
-    pending: 0,
-    pendingByTier: { stream: 0, vault: 0 },
-    quarantined: [],
-    held: [],
-    entryCount: 0,
-    usedBytes: 0,
-    limits: { maxEntries: 100, maxEntryBytes: 1024, maxTotalBytes: 10_240 },
-    ...overrides,
-  }
-}
-
-/** A paired, healthy, idle status; `overrides` replaces whole top-level fields. */
-function statusWith(overrides: Partial<ExtensionStatus> = {}): ExtensionStatus {
-  return {
-    connection: {
-      serverOrigin: 'https://violet.example.test',
-      deviceName: 'Laptop',
-      connectedAt: now - hourMs,
-    },
-    issue: null,
-    pairing: null,
-    outbox: outboxWith(),
-    delivery: null,
-    passiveCapture: { paused: false, rules: [] },
-    websiteAccess: true,
-    syncing: false,
-    metrics: emptyExtensionMetrics(now),
-    ...overrides,
-  }
-}
 
 const unpaired = { connection: null } satisfies Partial<ExtensionStatus>
 
@@ -127,7 +89,7 @@ describe('syncHealthOf', () => {
     ['an idle, empty outbox', {}, 'synced'],
     [
       'zero-count quarantine groups',
-      { outbox: outboxWith({ quarantined: [{ reason: 'invalid', count: 0 }] }) },
+      { outbox: buildOutboxSummary({ quarantined: [{ reason: 'invalid', count: 0 }] }) },
       'synced',
     ],
     [
@@ -138,7 +100,7 @@ describe('syncHealthOf', () => {
       },
       'syncing',
     ],
-    ['pending captures waiting to send', { outbox: outboxWith({ pending: 3 }) }, 'syncing'],
+    ['pending captures waiting to send', { outbox: buildOutboxSummary({ pending: 3 }) }, 'syncing'],
     [
       'an unreachable server with a retry scheduled',
       { delivery: { problem: 'unreachable', failures: 2, nextAttemptAt: now + minuteMs } },
@@ -156,13 +118,21 @@ describe('syncHealthOf', () => {
     ],
     [
       'captures refused by the server',
-      { outbox: outboxWith({ quarantined: [{ reason: 'invalid', count: 1 }] }) },
+      { outbox: buildOutboxSummary({ quarantined: [{ reason: 'invalid', count: 1 }] }) },
       'attention',
     ],
-    ['an outbox full by entry count', { outbox: outboxWith({ entryCount: 100 }) }, 'attention'],
-    ['an outbox full by byte size', { outbox: outboxWith({ usedBytes: 10_240 }) }, 'attention'],
+    [
+      'an outbox full by entry count',
+      { outbox: buildOutboxSummary({ entryCount: 100 }) },
+      'attention',
+    ],
+    [
+      'an outbox full by byte size',
+      { outbox: buildOutboxSummary({ usedBytes: 10_240 }) },
+      'attention',
+    ],
   ])('reports %s', (_name, overrides, expected) => {
-    expect(syncHealthOf(statusWith(overrides))).toBe(expected)
+    expect(syncHealthOf(buildExtensionStatus(overrides))).toBe(expected)
   })
 })
 
