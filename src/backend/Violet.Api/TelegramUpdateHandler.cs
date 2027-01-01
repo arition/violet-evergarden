@@ -3,10 +3,17 @@ using Violet.Infrastructure.Search;
 
 namespace Violet.Api;
 
-/// <summary>Routes authorized messages to recall, tag replies, or ordinary Vault capture.</summary>
+/// <summary>Handles help, recall, tag replies, and Vault capture in the owner's private chat.</summary>
 internal sealed class TelegramUpdateHandler(TelegramCaptureHandler capture, TelegramItemReplies replies, TelegramItemActions actions,
     HybridSearch hybrid, ImageSearch images, TelegramUpdateAttempt attempt) : ITelegramUpdateHandler
 {
+    /// <summary>Plain-text capture and recall guide sent after pairing and on <c>/help</c> or <c>/start</c>.</summary>
+    internal const string UsageGuide =
+        "Send URLs, photos, or uncompressed image files to save them to Vault. You can also forward messages with links or images.\n" +
+        "/search <query> finds saved pages and images.\n" +
+        "/similar finds similar images. Use it as a photo caption or reply to an image.\n" +
+        "/help shows this guide.";
+
     private static readonly TimeSpan RecallTimeout = TimeSpan.FromSeconds(20);
     private const string SimilarUsage = "Send a photo with the caption /similar, or reply /similar to an image.";
 
@@ -18,22 +25,28 @@ internal sealed class TelegramUpdateHandler(TelegramCaptureHandler capture, Tele
             return;
         }
         var text = (message.Text ?? message.Caption).AsSpan().TrimStart();
-        if (!text.StartsWith("/", StringComparison.Ordinal))
+        if (!text.StartsWith('/'))
         {
             await capture.HandleMessageAsync(message, transport, cancellationToken);
             return;
         }
-        var commandEnd = 0;
-        while (commandEnd < text.Length && !char.IsWhiteSpace(text[commandEnd]))
+
+        var command = ParseCommand(text, out var arguments);
+        if (command is "/help" or "/start")
         {
-            commandEnd++;
+            attempt.Notice = "Could not send the guide. Try /help again.";
+            await transport.ReplyAsync(message, UsageGuide, null, cancellationToken);
+            return;
         }
-        var command = text[..commandEnd];
-        var arguments = text[commandEnd..].Trim();
+        if (command is not ("/search" or "/similar"))
+        {
+            return;
+        }
+
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(RecallTimeout);
         attempt.Notice = "Could not complete the search.";
-        if (command.SequenceEqual("/search"))
+        if (command is "/search")
         {
             if (!WorkspaceReadEndpoints.IsValidSearchQuery(arguments))
             {
@@ -46,9 +59,13 @@ internal sealed class TelegramUpdateHandler(TelegramCaptureHandler capture, Tele
             await replies.SendResultsAsync(message, message.From!.Id, hits.Select(hit => new TelegramItemHit(hit.Id, hit.Kind, hit.Tier,
                 hit.Title, hit.CanonicalUrl, hit.SourcePageUrl, hit.Preview?.AssetId)), "No matching items.", transport, deadline.Token);
         }
-        else if (command.SequenceEqual("/similar"))
+        else if (!arguments.IsEmpty)
         {
-            await FindUploadedAsync(message, arguments.IsEmpty, transport, deadline.Token);
+            await transport.ReplyAsync(message, SimilarUsage, null, deadline.Token);
+        }
+        else
+        {
+            await ReplyWithSimilarImagesAsync(message, transport, deadline.Token);
         }
     }
 
@@ -56,16 +73,32 @@ internal sealed class TelegramUpdateHandler(TelegramCaptureHandler capture, Tele
     public Task HandleCallbackAsync(CallbackQuery callback, TelegramBotTransport transport, CancellationToken cancellationToken) =>
         actions.HandleCallbackAsync(callback, transport, cancellationToken);
 
-    /// <summary>Downloads at most one query image and never passes it to capture or blob storage.</summary>
-    private async Task FindUploadedAsync(Message message, bool hasNoArguments, TelegramBotTransport transport,
-        CancellationToken cancellationToken)
+    /// <summary>Splits a slash command from its arguments and strips an optional <c>@username</c> target on the command token.</summary>
+    private static ReadOnlySpan<char> ParseCommand(ReadOnlySpan<char> text, out ReadOnlySpan<char> arguments)
+    {
+        var commandEnd = 0;
+        while (commandEnd < text.Length && !char.IsWhiteSpace(text[commandEnd]))
+        {
+            commandEnd++;
+        }
+        arguments = text[commandEnd..].Trim();
+        var command = text[..commandEnd];
+        var mentionIndex = command.IndexOf('@');
+        return mentionIndex > 1 && mentionIndex + 1 < command.Length &&
+            TelegramBotTokenValidator.IsValidBotUsername(command[(mentionIndex + 1)..].ToString())
+                ? command[..mentionIndex]
+                : command;
+    }
+
+    /// <summary>Downloads at most one query image and replies with similar library items without storing the query.</summary>
+    private async Task ReplyWithSimilarImagesAsync(Message message, TelegramBotTransport transport, CancellationToken cancellationToken)
     {
         var queryImage = TelegramImageFile.Select(message);
         if (queryImage is null && message.ReplyToMessage is { } reply && TelegramOwnerAllowlist.IsOwnerChat(reply, message.Chat.Id))
         {
             queryImage = TelegramImageFile.Select(reply);
         }
-        if (!hasNoArguments || queryImage is null)
+        if (queryImage is null)
         {
             await transport.ReplyAsync(message, SimilarUsage, null, cancellationToken);
             return;

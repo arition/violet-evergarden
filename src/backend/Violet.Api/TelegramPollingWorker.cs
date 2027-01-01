@@ -9,14 +9,7 @@ namespace Violet.Api;
 internal sealed class TelegramPollingWorker(TelegramBotConfiguration configuration, IHttpClientFactory clients,
     TelegramOwnerAllowlist allowlist, IServiceScopeFactory scopes, TelegramBotRuntime runtime, ILogger<TelegramPollingWorker> logger) : BackgroundService
 {
-    private const string PairingConfirmation = """
-        Paired with Violet.
-
-        Send links, photos, uncompressed image files, or forwarded messages to save them to your Vault.
-        /search <query> finds saved pages and images.
-        /similar finds similar images. Use it as a photo caption or reply to an image.
-        /help shows this guide.
-        """;
+    private const string PairingConfirmation = "Paired with Violet.\n\n" + TelegramUpdateHandler.UsageGuide;
     private const int PollTimeoutSeconds = 25;
     private const int BatchSize = 20;
     private const int MaxRetrySeconds = 30;

@@ -26,6 +26,45 @@ public sealed class TelegramRecallTests
     private const string ImageUrl = "https://images.test/orchard.png";
     private const string StaleAction = "This action is no longer available.";
 
+    /// <summary>Only the owner gets the plain-text guide, including when Telegram appends a valid bot username.</summary>
+    [Fact]
+    public async Task HelpAndStartShowCaptureAndSearchGuideOnlyInOwnerChat()
+    {
+        using var telegram = new TelegramFixture();
+        using var origin = new UrlCaptureFixture(_ => throw new InvalidOperationException("Help must not fetch links."));
+        await using var database = await OwnerBootstrapTestDatabase.CreateAsync();
+        using var storage = new TestBlobDirectory();
+        await using var app = CreateApp(database, storage, telegram, origin, signingKey: null);
+        app.StartServer();
+
+        await telegram.SendAsync(
+            Message(1, new { text = "/help" }),
+            Message(2, new { text = "/start" }),
+            Message(3, new { text = "/help@example_bot" }),
+            Message(4, new { text = "/start@example_bot https://publication.test/ignored" }),
+            Message(5, new { text = "/help@invalid-bot https://publication.test/ignored" }),
+            Message(6, new { text = "/help" }, OtherId, OtherId),
+            Message(7, new { text = "/start" }, chatType: "group"));
+
+        Assert.Equal([1, 2, 3, 4], telegram.Replies.Select(ReplyTo));
+        Assert.All(telegram.Sent, reply =>
+        {
+            Assert.Contains("Vault", reply.Text);
+            Assert.Contains("URLs", reply.Text);
+            Assert.Contains("photos", reply.Text);
+            Assert.Contains("uncompressed image files", reply.Text);
+            Assert.Contains("forward", reply.Text);
+            Assert.Contains("/search <query>", reply.Text);
+            Assert.Contains("/similar", reply.Text);
+            Assert.Contains("/help", reply.Text);
+            Assert.DoesNotContain("Paired with Violet", reply.Text);
+            Assert.DoesNotContain("\r", reply.Text);
+            Assert.False(reply.Body.TryGetProperty("parse_mode", out _));
+            Assert.False(reply.Body.TryGetProperty("reply_markup", out _));
+            Assert.True(reply.Body.GetProperty("link_preview_options").GetProperty("is_disabled").GetBoolean());
+        });
+    }
+
     /// <summary>Search returns stored pages and images, with plain titles, signed links, and the matching actions.</summary>
     [Fact]
     public async Task SearchRecallsPageAndImageWithSignedResources()
@@ -78,7 +117,7 @@ public sealed class TelegramRecallTests
             Message(2, new { text = "/search quince" }, OtherId),
             Message(3, new { text = "/search quince" }, chatType: "group"),
             Message(4, new { text = "/search " + new string('q', 513) }),
-            Message(5, new { text = "/search absentword" }));
+            Message(5, new { text = "/search@example_bot absentword" }));
         Assert.Equal([1, 1, 4, 5], telegram.Replies.Select(ReplyTo));
         var pageResult = Assert.Single(telegram.Sent, reply => reply.Text.Contains("Quince <b>orchard</b>  notes", StringComparison.Ordinal));
         var imageResult = Assert.Single(telegram.Sent, reply => reply.Text.Contains("Quince illustration", StringComparison.Ordinal));
@@ -148,7 +187,7 @@ public sealed class TelegramRecallTests
         await using var db = database.CreateContext();
         var initial = await LibraryCountsAsync(db);
         await telegram.SendAsync(
-            Message(1, new { caption = "/similar", photo = new[] { Photo("small", 4, 2), Photo("novel", 24, 12) } }),
+            Message(1, new { caption = "/similar@example_bot", photo = new[] { Photo("small", 4, 2), Photo("novel", 24, 12) } }),
             Message(2, new { text = "/similar", reply_to_message = ImageMessage(99, Document("stored", "image/png", png.Length)) }),
             Message(3, new { text = "/similar", reply_to_message = ImageMessage(99, Document("different-chat", "image/png"), OtherId) }),
             Message(4, new { caption = "/similar", document = Document("too-large", "image/png", 8_388_609) }),
