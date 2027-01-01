@@ -7,7 +7,7 @@
 
 ## 2. Settings Service, Validation & Owner Endpoints
 
-- [ ] 2.1 Implement `TelegramBotSettingsStore` / configuration precedence (`Deployment`, `Owner`, `Unavailable` when both deployment credentials and key directory are set, deployment-only `TelegramBot:ApiBaseUrl`), token validation via Telegram `getMe` and `getWebhookInfo` (rejecting active webhooks without mutating them, preserving paired owner on same-bot rotation, clearing pairing on different-bot switch), and 5-minute SHA-256 pairing challenge creation/cancellation/consumption; verify with backend unit/integration tests
+- [x] 2.1 Implement `TelegramBotSettingsStore` / configuration precedence (`Deployment`, `Owner`, `Unavailable` when both deployment credentials and key directory are set, deployment-only `TelegramBot:ApiBaseUrl`), token validation via Telegram `getMe` and `getWebhookInfo` (rejecting active webhooks without mutating them, preserving paired owner on same-bot rotation, clearing pairing on different-bot switch), and 5-minute SHA-256 pairing challenge creation/cancellation/consumption; verify with backend unit/integration tests
 - [ ] 2.2 Add owner-authenticated endpoints under `/api/auth/telegram` (`GET /settings`, `PUT /token`, `DELETE /token`, `POST /pairing`, `DELETE /pairing`, `DELETE /owner` with `HttpLoggingFields.None` and `signedLinksEnabled` reporting) in `OwnerAuthEndpoints`, and verify with API integration tests covering auth, mode enforcement, secret non-echoing, and webhook rejection
 
 ## 3. Dynamic Polling Lifecycle, Pairing Handshake & In-Bot Help

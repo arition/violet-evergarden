@@ -1,14 +1,16 @@
+using System.Net;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
+using Telegram.Bot.Exceptions;
 
 namespace Violet.Api;
 
-/// <summary>Registers Telegram bot key storage and the outbound polling pipeline.</summary>
+/// <summary>Registers Telegram bot configuration, encrypted settings storage, and outbound polling services.</summary>
 internal static class TelegramBotServices
 {
     internal const string HttpClientName = "TelegramBot";
 
-    /// <summary>Keeps the token-bearing Bot API URL out of HTTP logging and request tracing.</summary>
+    /// <summary>Keeps token-bearing Bot API URLs out of HTTP logging and distributed request tracing.</summary>
     public static void AddTelegramBot(this IServiceCollection services)
     {
         services.AddHttpClient(HttpClientName, client =>
@@ -33,6 +35,9 @@ internal static class TelegramBotServices
             },
         });
         services.AddSingleton<ITelegramBotKeyRing, TelegramBotKeyRing>();
+        services.AddSingleton<TelegramBotConfiguration>();
+        services.AddSingleton<TelegramBotTokenValidator>();
+        services.AddScoped<TelegramBotSettingsStore>();
         services.AddScoped<TelegramUpdateAttempt>();
         services.AddSingleton<TelegramOwnerAllowlist>();
         services.AddSingleton<TelegramActionState>();
@@ -42,4 +47,9 @@ internal static class TelegramBotServices
         services.AddScoped<ITelegramUpdateHandler, TelegramUpdateHandler>();
         services.AddHostedService<TelegramPollingWorker>();
     }
+
+    /// <summary>Returns true when Telegram rejects the bot token with HTTP 401 or 404.</summary>
+    internal static bool IsRejectedBotToken(Exception exception) =>
+        exception is ApiRequestException { ErrorCode: 401 or 404 } or
+            RequestException { HttpStatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.NotFound };
 }

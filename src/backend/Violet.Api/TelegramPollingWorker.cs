@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Net;
 using Telegram.Bot;
 using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
@@ -8,40 +6,35 @@ using Telegram.Bot.Types.Enums;
 namespace Violet.Api;
 
 /// <summary>Long-polls the Bot API and acknowledges batches after the allowlist has handled them.</summary>
-internal sealed class TelegramPollingWorker(IConfiguration configuration, IHttpClientFactory clients,
+internal sealed class TelegramPollingWorker(TelegramBotConfiguration configuration, IHttpClientFactory clients,
     TelegramOwnerAllowlist allowlist, ILogger<TelegramPollingWorker> logger) : BackgroundService
 {
     private const int PollTimeoutSeconds = 25;
     private const int BatchSize = 20;
     private const int MaxRetrySeconds = 30;
     private const int MaxRateLimitSeconds = 60;
-    private const long MaxTelegramUserId = (1L << 52) - 1;
     private static readonly UpdateType[] AllowedUpdates = [UpdateType.Message, UpdateType.CallbackQuery];
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var token = configuration["TelegramBot:Token"];
-        var ownerUserIdText = configuration["TelegramBot:OwnerUserId"];
-        if (string.IsNullOrEmpty(token) || !IsTokenFormatValid(token) ||
-            !long.TryParse(ownerUserIdText, NumberStyles.None, CultureInfo.InvariantCulture, out var ownerUserId) ||
-            ownerUserId is <= 0 or > MaxTelegramUserId)
+        if (configuration.Management == TelegramBotManagement.Owner)
         {
-            if (!string.IsNullOrEmpty(token) || !string.IsNullOrEmpty(ownerUserIdText))
-            {
-                logger.LogWarning("Telegram polling is off. Set a valid bot token and numeric owner user ID.");
-            }
             return;
         }
-        var apiBaseUrl = configuration["TelegramBot:ApiBaseUrl"];
-        if (apiBaseUrl is not null && !IsApiBaseUrlValid(apiBaseUrl))
+        if (!configuration.HasValidApiBaseUrl)
         {
             logger.LogWarning("Telegram polling is off. Set TelegramBot:ApiBaseUrl to an HTTP(S) origin without a path, or remove it.");
             return;
         }
+        if (configuration.DeploymentToken is not { } token || configuration.DeploymentOwnerUserId is not { } ownerUserId)
+        {
+            logger.LogWarning("Telegram polling is off. Set a valid bot token and numeric owner user ID without an owner key directory.");
+            return;
+        }
 
         using var http = clients.CreateClient(TelegramBotServices.HttpClientName);
-        var options = new TelegramBotClientOptions(token, apiBaseUrl) { RetryThreshold = 0 };
+        var options = configuration.CreateClientOptions(token);
         var bot = new TelegramBotClient(options, http);
         var transport = new TelegramBotTransport(http, bot, options);
         try
@@ -70,8 +63,7 @@ internal sealed class TelegramPollingWorker(IConfiguration configuration, IHttpC
             {
                 stoppingToken.ThrowIfCancellationRequested();
                 // SDK errors can include the token-bearing URL or an API response. Log only fixed text.
-                if (exception is ApiRequestException { ErrorCode: 401 or 404 } or
-                    RequestException { HttpStatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.NotFound })
+                if (TelegramBotServices.IsRejectedBotToken(exception))
                 {
                     logger.LogWarning("Telegram rejected the bot credentials. Polling stopped until restart.");
                     return;
@@ -127,32 +119,5 @@ internal sealed class TelegramPollingWorker(IConfiguration configuration, IHttpC
                 offset = nextOffset;
             }
         }
-    }
-
-    /// <summary>
-    /// Accepts the origin of a self-hosted Bot API server, such as <c>http://bot-api:8081</c>. The SDK appends
-    /// <c>/bot{token}</c> to it, so a path, query, fragment, or user info is refused instead of silently dropped.
-    /// </summary>
-    private static bool IsApiBaseUrlValid(string value) =>
-        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.Host.Length != 0 &&
-        uri.UserInfo.Length == 0 && uri.AbsolutePath == "/" && uri.Query.Length == 0 && uri.Fragment.Length == 0;
-
-    /// <summary>Checks the token shape locally before using it as part of a Bot API URL.</summary>
-    private static bool IsTokenFormatValid(string token)
-    {
-        var separator = token.IndexOf(':');
-        if (separator is < 1 or > 16 || separator == token.Length - 1 ||
-            !long.TryParse(token.AsSpan(0, separator), NumberStyles.None, CultureInfo.InvariantCulture, out var botId) || botId <= 0)
-        {
-            return false;
-        }
-        foreach (var character in token.AsSpan(separator + 1))
-        {
-            if (!char.IsAsciiLetterOrDigit(character) && character is not ('-' or '_'))
-            {
-                return false;
-            }
-        }
-        return true;
     }
 }
