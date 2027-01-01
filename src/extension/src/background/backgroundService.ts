@@ -6,6 +6,7 @@ import type {
   BackgroundRequest,
 } from '@/lib/backgroundMessages'
 import type { QueuedCapture } from '@/lib/captureContract'
+import { emptyExtensionMetrics } from '@/lib/extensionStatus'
 import type { ExtensionStatus } from '@/lib/extensionStatus'
 import {
   evaluatePassiveCapture,
@@ -174,23 +175,32 @@ export class BackgroundService {
       delivery,
       passiveCapture,
       websiteAccess,
+      // Placeholders until the courier reports delivery and a metrics store exists.
+      syncing: false,
+      metrics: emptyExtensionMetrics(this.now()),
     }
   }
 
   /** Carries out one request from an extension page and replies with fresh status. */
   async handleRequest(request: BackgroundRequest): Promise<BackgroundReply> {
     const outcome = await this.carryOut(request)
-    return {
+    const reply: BackgroundReply = {
       status: await this.status(),
       problem: outcome.problem,
       retryAfterSeconds: outcome.retryAfterSeconds,
     }
+    if (request.type === 'tab/status') {
+      // Tab status is not evaluated yet, so the popup treats the tab as unknown.
+      reply.tabStatus = null
+    }
+    return reply
   }
 
   /** Performs the request and reports its problem, if any. */
   private async carryOut(request: BackgroundRequest): Promise<RequestOutcome> {
     switch (request.type) {
       case 'status':
+      case 'tab/status':
         return succeeded
       case 'pairing/poll':
         return this.pollPairing()
@@ -302,6 +312,9 @@ export class BackgroundService {
           ok: true,
           settings: withoutDomainRule(settings, request.domain),
         }))
+      case 'metrics/reset':
+        // Metrics are not persisted yet, so reset has nothing to clear.
+        return succeeded
     }
   }
 

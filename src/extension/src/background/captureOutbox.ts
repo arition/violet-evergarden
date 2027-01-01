@@ -191,6 +191,8 @@ export class CaptureOutbox {
     }
     return {
       pending,
+      // Entries do not record their tier yet, so every pending capture counts as Stream.
+      pendingByTier: { stream: pending, vault: 0 },
       quarantined: [...quarantined].map(([reason, count]) => ({ reason, count })),
       held: [...held].map(([serverOrigin, count]) => ({ serverOrigin, count })),
       entryCount: entries.length,

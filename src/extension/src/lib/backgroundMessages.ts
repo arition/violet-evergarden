@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser'
-import type { ExtensionStatus } from './extensionStatus'
+import type { CurrentTabStatus, ExtensionStatus } from './extensionStatus'
 import { domainRuleModes } from './passiveCapturePolicy'
 import type { DomainRuleMode } from './passiveCapturePolicy'
 
@@ -23,6 +23,8 @@ export type BackgroundRequest =
   | { type: 'passive/set-paused'; paused: boolean }
   | { type: 'passive/set-rule'; domain: string; mode: DomainRuleMode }
   | { type: 'passive/remove-rule'; domain: string }
+  | { type: 'tab/status'; tabId: number }
+  | { type: 'metrics/reset' }
 
 /**
  * Why a request did not do what was asked. Pairing problems come from the server's answer;
@@ -52,36 +54,27 @@ export interface BackgroundReply {
   problem: BackgroundProblem | null
   /** Seconds the server asked the extension to wait, when it was throttled. */
   retryAfterSeconds: number | null
+  /** Passive capture status of the requested tab. Present on `tab/status` replies. */
+  tabStatus?: CurrentTabStatus | null
 }
-
-const requestTypes = new Set<BackgroundRequest['type']>([
-  'status',
-  'pairing/start',
-  'pairing/poll',
-  'pairing/open-approval',
-  'pairing/cancel',
-  'token/save',
-  'disconnect',
-  'outbox/deliver',
-  'outbox/retry-conflicts',
-  'outbox/adopt-held',
-  'outbox/discard-held',
-  'outbox/discard-quarantined',
-  'passive/set-paused',
-  'passive/set-rule',
-  'passive/remove-rule',
-])
 
 /** Checks the shape of a runtime message before the background acts on it. */
 export function isBackgroundRequest(message: unknown): message is BackgroundRequest {
-  if (typeof message !== 'object' || message === null || !('type' in message)) {
+  if (typeof message !== 'object' || message === null) {
     return false
   }
   const record = message as Record<string, unknown>
-  if (!requestTypes.has(record.type as BackgroundRequest['type'])) {
-    return false
-  }
-  switch (record.type) {
+  const type = record.type as BackgroundRequest['type']
+  switch (type) {
+    case 'status':
+    case 'pairing/poll':
+    case 'pairing/open-approval':
+    case 'pairing/cancel':
+    case 'disconnect':
+    case 'outbox/deliver':
+    case 'outbox/discard-quarantined':
+    case 'metrics/reset':
+      return true
     case 'pairing/start':
       return typeof record.serverUrl === 'string' && typeof record.deviceName === 'string'
     case 'token/save':
@@ -102,9 +95,19 @@ export function isBackgroundRequest(message: unknown): message is BackgroundRequ
       )
     case 'passive/remove-rule':
       return typeof record.domain === 'string'
+    case 'tab/status':
+      // Browser tab IDs are non-negative safe integers.
+      return (
+        typeof record.tabId === 'number' && Number.isSafeInteger(record.tabId) && record.tabId >= 0
+      )
     default:
-      return true
+      return isUnhandledRequestType(type)
   }
+}
+
+/** Rejects unknown runtime message types while checking at compile time that every variant is handled. */
+function isUnhandledRequestType(_type: never): false {
+  return false
 }
 
 /** Sends a request to the background and waits for its reply. */
@@ -114,4 +117,13 @@ export async function requestBackground(request: BackgroundRequest): Promise<Bac
     throw new Error('The extension background did not answer.')
   }
   return reply
+}
+
+/**
+ * Asks the background for a tab's passive capture status. Returns null when the tab cannot be
+ * read, for example after it closed.
+ */
+export async function requestTabStatus(tabId: number): Promise<CurrentTabStatus | null> {
+  const reply = await requestBackground({ type: 'tab/status', tabId })
+  return reply.tabStatus ?? null
 }

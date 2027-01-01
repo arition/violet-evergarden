@@ -2,7 +2,7 @@
 
 ## 1. Shared Contracts and Formatting Helpers
 
-- [ ] 1.1 Define shared status, metrics, activity, and current-tab status types in `src/extension/src/lib/extensionStatus.ts` (adding `syncing`, `metrics`, `pendingByTier` on `OutboxSummary`, `ExtensionMetrics`, `CaptureCounters`, `RecentActivityItem`, and `CurrentTabStatus`), update `src/extension/src/lib/backgroundMessages.ts` with `tab/status` and `metrics/reset` requests and validators, and verify with unit tests covering message validation and default zeroed counters.
+- [x] 1.1 Define shared status, metrics, activity, and current-tab status types in `src/extension/src/lib/extensionStatus.ts` (adding `syncing`, `metrics`, `pendingByTier` on `OutboxSummary`, `ExtensionMetrics`, `CaptureCounters`, `RecentActivityItem`, and `CurrentTabStatus`), update `src/extension/src/lib/backgroundMessages.ts` with `tab/status` and `metrics/reset` requests and validators, and verify with unit tests covering message validation and default zeroed counters.
 - [ ] 1.2 Add domain rule inspection helpers in `src/extension/src/lib/passiveCapturePolicy.ts` (returning canonical host, matching effective rule, and exact-host rule) and plain-language descriptions/formatters in `src/extension/src/lib/statusText.ts` (passive skip reasons, sync health labels, activity outcomes, byte sizes, and relative/clock timestamps), and verify with unit tests in `passiveCapturePolicy.test.ts` and `statusText.test.ts`.
 
 ## 2. IndexedDB Metrics and Activity Store
