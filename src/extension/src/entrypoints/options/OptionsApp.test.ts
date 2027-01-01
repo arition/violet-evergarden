@@ -3,6 +3,12 @@ import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import type { BackgroundService } from '@/background/backgroundService'
+import { isBackgroundRequest } from '@/lib/backgroundMessages'
+import type { BackgroundReply } from '@/lib/backgroundMessages'
+import type { QueuedCapture, WebpageCaptureRequest } from '@/lib/captureContract'
+import { emptyExtensionMetrics } from '@/lib/extensionStatus'
+import type { CaptureCounters, ExtensionStatus, OutboxLimits } from '@/lib/extensionStatus'
+import { formatBytes, formatDateTime } from '@/lib/statusText'
 import { BackgroundHarness, serverOrigin } from '@/test/backgroundHarness'
 import { installDialogMethods } from '@/test/dialogStub'
 import { imageCapture, webpageCapture } from '@/test/captureFixtures'
@@ -11,6 +17,7 @@ import {
   fixtureDeviceToken,
   fixtureManualToken,
 } from '@/test/fakeVioletServer'
+import { buildExtensionStatus, statusFixtureNow } from '@/test/statusFixtures'
 import OptionsApp from './OptionsApp.vue'
 
 let harness: BackgroundHarness
@@ -400,5 +407,489 @@ describe('OptionsApp passive capture', () => {
     expect(settings.get('#rule-domain').attributes('aria-invalid')).toBe('true')
     expect(document.activeElement?.id).toBe('rule-domain')
     expect((await service.status()).passiveCapture.rules).toEqual([])
+  })
+})
+
+describe('OptionsApp metrics', () => {
+  /** Rows of one metrics table section, mapping row label to Today and All time cell text. */
+  type MetricsGroupRows = Record<string, [today: string, allTime: string]>
+
+  /** Metrics table cells keyed by group heading, then row label. */
+  type MetricsTable = Record<string, MetricsGroupRows>
+
+  /** Rendered text and `<time datetime>` attribute for one row in the metrics timestamp list. */
+  interface TimestampEntry {
+    text: string
+    datetime: string | null
+  }
+
+  const oneMinuteMs = 60_000
+  const oneHourMs = 60 * oneMinuteMs
+  const oneDayMs = 24 * oneHourMs
+
+  const zeroTierRows: MetricsGroupRows = {
+    'Stream pages': ['0', '0'],
+    'Stream images': ['0', '0'],
+    'Vault pages': ['0', '0'],
+    'Vault images': ['0', '0'],
+  }
+
+  /** Metrics table of a fresh or reset browser. */
+  const zeroMetricsTable: MetricsTable = {
+    Captured: zeroTierRows,
+    'Sent to the server': zeroTierRows,
+    Delivery: {
+      'Images already on the server': ['0', '0'],
+      Uploaded: [formatBytes(0), formatBytes(0)],
+      'Saved by deduplication': [formatBytes(0), formatBytes(0)],
+      'Temporary retries': ['0', '0'],
+      'Refused by server': ['0', '0'],
+      'Not saved: outbox full or too large': ['0', '0'],
+    },
+  }
+
+  /** Collapses whitespace runs so text split across template lines reads as rendered. */
+  function normalizeText(element: { text(): string }): string {
+    return element.text().replace(/\s+/g, ' ').trim()
+  }
+
+  /** Returns the Activity and metrics section on the Settings page. */
+  function getMetricsSection(settings: VueWrapper) {
+    return settings.get('section[aria-labelledby="metrics-heading"]')
+  }
+
+  /** Reads the metrics table by group heading and row label into Today and All time pairs. */
+  function readMetricsTable(settings: VueWrapper): MetricsTable {
+    const table: MetricsTable = {}
+    for (const group of getMetricsSection(settings).get('table').findAll('tbody')) {
+      const rows: MetricsGroupRows = {}
+      for (const row of group.findAll('tr')) {
+        const label = row.find('th[scope="row"]')
+        if (!label.exists()) {
+          continue
+        }
+        const [today = '', allTime = ''] = row.findAll('td').map((cell) => cell.text())
+        rows[label.text()] = [today, allTime]
+      }
+      table[group.get('th[scope="rowgroup"]').text()] = rows
+    }
+    return table
+  }
+
+  /** Reads the timestamp summary list under the metrics table, keyed by term label. */
+  function readTimestamps(settings: VueWrapper): Record<string, TimestampEntry> {
+    const list = getMetricsSection(settings).get('dl')
+    const details = list.findAll('dd')
+    return Object.fromEntries(
+      list.findAll('dt').map((term, index) => {
+        const detail = details[index]
+        const time = detail?.find('time')
+        const entry: TimestampEntry = {
+          text: detail?.text() ?? '',
+          datetime: time?.exists() ? (time.attributes('datetime') ?? null) : null,
+        }
+        return [term.text(), entry]
+      }),
+    )
+  }
+
+  /** Formats a millisecond timestamp as its rendered text and ISO `datetime` attribute. */
+  function formatTimestampEntry(timestampMs: number): TimestampEntry {
+    return { text: formatDateTime(timestampMs), datetime: new Date(timestampMs).toISOString() }
+  }
+
+  /** Builds the expected timestamp list before any captures exist or right after a reset. */
+  function buildEmptyTimestamps(startedAt: number): Record<string, TimestampEntry> {
+    return {
+      'Counting since': formatTimestampEntry(startedAt),
+      'Last captured': { text: 'Never', datetime: null },
+      'Last sent': { text: 'Not yet', datetime: null },
+    }
+  }
+
+  /** Reads the normalized text of each recent activity entry, in display order. */
+  function readRecentActivity(settings: VueWrapper): string[] {
+    return getMetricsSection(settings).findAll('ol > li').map(normalizeText)
+  }
+
+  /** Extracts the synthetic capture title from each recent activity entry, in display order. */
+  function readActivityTitles(settings: VueWrapper): Array<string | undefined> {
+    return readRecentActivity(settings).map((text) => text.match(/Synthetic [\w ]+? \d+/)?.[0])
+  }
+
+  /** Reads the outbox summary value shown next to Waiting to send. */
+  function readWaitingToSend(settings: VueWrapper): string {
+    const list = settings.get('section[aria-labelledby="outbox-heading"] dl')
+    const index = list.findAll('dt').findIndex((term) => term.text() === 'Waiting to send')
+    const detail = list.findAll('dd')[index]
+    if (detail === undefined) {
+      throw new Error('The outbox does not show Waiting to send')
+    }
+    return normalizeText(detail)
+  }
+
+  /** Replaces the background listener with a stub that answers every request with `status`. */
+  function serveStatus(status: ExtensionStatus): void {
+    fakeBrowser.runtime.onMessage.removeAllListeners()
+    fakeBrowser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (!isBackgroundRequest(message)) {
+        return false
+      }
+      const reply: BackgroundReply = { status, problem: null, retryAfterSeconds: null }
+      sendResponse(reply)
+      return true
+    })
+  }
+
+  /** Restarts the background over the existing databases with custom outbox limits. */
+  async function restartBackground(outboxLimits: OutboxLimits): Promise<void> {
+    fakeBrowser.runtime.onMessage.removeAllListeners()
+    service = (await harness.start({ outboxLimits })).service
+    harness.connectPages(service)
+  }
+
+  /** Queues each capture through the background, throwing if any capture is refused. */
+  async function queueCaptures(captures: readonly QueuedCapture[]): Promise<void> {
+    for (const capture of captures) {
+      const result = await service.queueCapture(capture)
+      if (!result.ok) {
+        throw new Error(`Expected the capture to be queued, got ${result.reason}.`)
+      }
+    }
+  }
+
+  /** Returns 9:00 local time on the calendar day after `timestampMs`. */
+  function getNextLocalMorning(timestampMs: number): number {
+    const date = new Date(timestampMs)
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 9).getTime()
+  }
+
+  /** Builds a Stream webpage capture with custom request fields. */
+  function buildStreamPageCapture(
+    index: number,
+    overrides: Partial<WebpageCaptureRequest>,
+  ): QueuedCapture {
+    return {
+      kind: 'webpage',
+      request: {
+        tier: 'Stream',
+        url: `https://example.com/articles/${index}`,
+        title: `Synthetic article ${index}`,
+        readableMarkdown: 'Fixture text.',
+        ...overrides,
+      },
+    }
+  }
+
+  /** Builds a Vault webpage capture with an HTML snapshot. */
+  function buildVaultPageCapture(index: number): QueuedCapture {
+    return {
+      kind: 'webpage',
+      request: {
+        tier: 'Vault',
+        url: `https://example.com/saved/${index}`,
+        title: `Synthetic vault page ${index}`,
+        htmlSnapshot: `<p>Saved ${index}</p>`,
+      },
+    }
+  }
+
+  /** Builds a passive viewport image capture with a precomputed hash and sensitive source URL. */
+  function buildViewportImageCapture(sha256: string): QueuedCapture {
+    return {
+      kind: 'image',
+      request: {
+        tier: 'Stream',
+        sha256,
+        bytes: btoa('synthetic viewport image'),
+        url: 'https://images.example.com/cat.png',
+        sourcePageUrl: 'https://example.com/gallery?token=secret#top',
+        title: 'Synthetic gallery 1',
+      },
+    }
+  }
+
+  it('shows zeroed counters and empty history before anything is captured', async () => {
+    const startedAt = harness.now
+    const settings = await mountSettings()
+
+    expect(readMetricsTable(settings)).toEqual(zeroMetricsTable)
+    expect(readTimestamps(settings)).toEqual(buildEmptyTimestamps(startedAt))
+    expect(getMetricsSection(settings).text()).toContain('Nothing captured yet.')
+    expect(readWaitingToSend(settings)).toBe('0 captures')
+  })
+
+  it('shows each Today and All-time counter in its own row', async () => {
+    const today: CaptureCounters = {
+      queued: { stream: { webpage: 1, image: 2 }, vault: { webpage: 3, image: 4 } },
+      delivered: { stream: { webpage: 5, image: 6 }, vault: { webpage: 7, image: 8 } },
+      dedupHits: 9,
+      bytesUploaded: 512,
+      bytesSaved: 1_536,
+      retries: 10,
+      quarantined: 11,
+      dropped: 12,
+    }
+    const allTime: CaptureCounters = {
+      queued: { stream: { webpage: 101, image: 102 }, vault: { webpage: 103, image: 104 } },
+      delivered: { stream: { webpage: 105, image: 106 }, vault: { webpage: 107, image: 108 } },
+      dedupHits: 109,
+      bytesUploaded: 3 * 1024 * 1024,
+      bytesSaved: 5 * 1024,
+      retries: 110,
+      quarantined: 111,
+      dropped: 112,
+    }
+    const startedAt = statusFixtureNow - 7 * oneDayMs
+    const lastCapturedAt = statusFixtureNow - 2 * oneHourMs
+    const lastDeliveredAt = statusFixtureNow - oneHourMs
+    serveStatus(
+      buildExtensionStatus({
+        metrics: {
+          ...emptyExtensionMetrics(startedAt),
+          today,
+          allTime,
+          lastCapturedAt,
+          lastDeliveredAt,
+        },
+      }),
+    )
+
+    const settings = await mountSettings()
+
+    const columnHeaders = getMetricsSection(settings)
+      .findAll('thead th[scope="col"]')
+      .map((header) => header.text())
+    expect(columnHeaders).toEqual(['Today', 'All time'])
+    expect(readMetricsTable(settings)).toEqual({
+      Captured: {
+        'Stream pages': ['1', '101'],
+        'Stream images': ['2', '102'],
+        'Vault pages': ['3', '103'],
+        'Vault images': ['4', '104'],
+      },
+      'Sent to the server': {
+        'Stream pages': ['5', '105'],
+        'Stream images': ['6', '106'],
+        'Vault pages': ['7', '107'],
+        'Vault images': ['8', '108'],
+      },
+      Delivery: {
+        'Images already on the server': ['9', '109'],
+        Uploaded: [formatBytes(512), formatBytes(3 * 1024 * 1024)],
+        'Saved by deduplication': [formatBytes(1_536), formatBytes(5 * 1024)],
+        'Temporary retries': ['10', '110'],
+        'Refused by server': ['11', '111'],
+        'Not saved: outbox full or too large': ['12', '112'],
+      },
+    })
+    expect(readTimestamps(settings)).toEqual({
+      'Counting since': formatTimestampEntry(startedAt),
+      'Last captured': formatTimestampEntry(lastCapturedAt),
+      'Last sent': formatTimestampEntry(lastDeliveredAt),
+    })
+  })
+
+  it('starts Today over at local midnight while All time keeps counting', async () => {
+    const startedAt = harness.now
+    await harness.pair(service)
+    await queueCaptures([webpageCapture(1), imageCapture(2)])
+    await service.deliverNow()
+
+    const nextMorningAt = getNextLocalMorning(harness.now)
+    harness.now = nextMorningAt
+    await queueCaptures([webpageCapture(3), buildVaultPageCapture(4)])
+    await service.deliverNow()
+
+    const settings = await mountSettings()
+
+    const expectedTierRows: MetricsGroupRows = {
+      'Stream pages': ['1', '2'],
+      'Stream images': ['0', '0'],
+      'Vault pages': ['1', '1'],
+      'Vault images': ['0', '1'],
+    }
+    expect(readMetricsTable(settings)).toMatchObject({
+      Captured: expectedTierRows,
+      'Sent to the server': expectedTierRows,
+    })
+    expect(readTimestamps(settings)).toEqual({
+      'Counting since': formatTimestampEntry(startedAt),
+      'Last captured': formatTimestampEntry(nextMorningAt),
+      'Last sent': formatTimestampEntry(nextMorningAt),
+    })
+  })
+
+  it('shows deduplication savings, retries, refusals and local drops', async () => {
+    await restartBackground({ maxEntries: 500, maxEntryBytes: 2_000, maxTotalBytes: 1_000_000 })
+    await harness.pair(service)
+    const storedHash = 'a'.repeat(64)
+    harness.server.storedImageHashes.add(storedHash)
+    harness.server.captureMode = 'offline'
+    await queueCaptures([webpageCapture(1), buildViewportImageCapture(storedHash)])
+    await service.resume()
+    harness.server.captureMode = 'online'
+    harness.now += oneMinuteMs
+    await service.deliverNow()
+
+    harness.server.captureStatusByPath.set('/api/ingest/image', 400)
+    await queueCaptures([imageCapture(3)])
+    await service.deliverNow()
+    const dropResult = await service.queueCapture(
+      buildStreamPageCapture(4, { readableMarkdown: 'Long synthetic text. '.repeat(200) }),
+    )
+    expect(dropResult.ok).toBe(false)
+    const { bytesUploaded, bytesSaved } = (await service.status()).metrics.today
+    expect(bytesSaved).toBeGreaterThan(0)
+
+    const settings = await mountSettings()
+
+    expect(readMetricsTable(settings)).toMatchObject({
+      Captured: {
+        'Stream pages': ['1', '1'],
+        'Stream images': ['1', '1'],
+        'Vault images': ['1', '1'],
+      },
+      'Sent to the server': {
+        'Stream pages': ['1', '1'],
+        'Stream images': ['1', '1'],
+        'Vault images': ['0', '0'],
+      },
+      Delivery: {
+        'Images already on the server': ['1', '1'],
+        Uploaded: [formatBytes(bytesUploaded), formatBytes(bytesUploaded)],
+        'Saved by deduplication': [formatBytes(bytesSaved), formatBytes(bytesSaved)],
+        'Temporary retries': ['1', '1'],
+        'Refused by server': ['1', '1'],
+        'Not saved: outbox full or too large': ['1', '1'],
+      },
+    })
+
+    const activityRows = readRecentActivity(settings)
+    expect(readActivityTitles(settings)).toEqual([
+      'Synthetic article 4',
+      'Synthetic image 3',
+      'Synthetic gallery 1',
+      'Synthetic article 1',
+    ])
+    expect(activityRows[0]).toContain('Stream · Webpage')
+    expect(activityRows[0]).toContain('Not saved because it was too large to queue')
+    expect(activityRows[1]).toContain('Vault · Image')
+    expect(activityRows[1]).toContain('The server found the capture invalid')
+    expect(activityRows[2]).toContain('Stream · Image')
+    expect(activityRows[2]).toContain('Sent, image already on the server')
+    expect(activityRows[2]).toContain(`saved ${formatBytes(bytesSaved)}`)
+    expect(activityRows[2]).toContain('example.com')
+    expect(activityRows[3]).toContain('Stream · Webpage Sent')
+    expect(getMetricsSection(settings).text()).not.toMatch(/secret|gallery\?|#top/)
+  })
+
+  it('splits captures waiting to send into Stream and Vault', async () => {
+    await harness.pair(service)
+    harness.server.captureMode = 'offline'
+    await queueCaptures([webpageCapture(1), webpageCapture(2), imageCapture(3)])
+    await service.resume()
+
+    const settings = await mountSettings()
+    expect(readWaitingToSend(settings)).toBe('3 captures (2 Stream, 1 Vault)')
+
+    harness.server.captureMode = 'online'
+    await findButton(settings, 'Send now').trigger('click')
+
+    await vi.waitFor(() => expect(readWaitingToSend(settings)).toBe('0 captures'))
+  })
+
+  it('lists the 20 newest captures with only their host names', async () => {
+    await harness.pair(service)
+    const captures = Array.from({ length: 25 }, (_, offset) => {
+      const index = offset + 1
+      return buildStreamPageCapture(index, {
+        url: `https://site-${index}.example.com/articles/${index}?token=secret#comments`,
+      })
+    })
+    await queueCaptures(captures)
+    await service.deliverNow()
+
+    const settings = await mountSettings()
+
+    const expectedIndexes = Array.from({ length: 20 }, (_, offset) => 25 - offset)
+    expect(readActivityTitles(settings)).toEqual(
+      expectedIndexes.map((index) => `Synthetic article ${index}`),
+    )
+    for (const [position, entry] of readRecentActivity(settings).entries()) {
+      expect(entry).toContain(`site-${expectedIndexes[position]}.example.com`)
+      expect(entry).toContain('Stream · Webpage Sent')
+    }
+    expect(getMetricsSection(settings).text()).not.toMatch(/secret|comments|\/articles/)
+    // The activity log keeps only 20 entries, while counters include all 25 captures.
+    expect(readMetricsTable(settings)['Sent to the server']?.['Stream pages']).toEqual(['25', '25'])
+  })
+
+  it('keeps metrics and recent activity after disconnecting and pairing again', async () => {
+    await harness.pair(service)
+    await queueCaptures([webpageCapture(1), imageCapture(2)])
+    await service.deliverNow()
+    const deliveredAt = harness.now
+    const expectedTitles = ['Synthetic image 2', 'Synthetic article 1']
+    const settings = await mountSettings()
+    const initialTable = readMetricsTable(settings)
+    expect(initialTable).toMatchObject({
+      'Sent to the server': { 'Stream pages': ['1', '1'], 'Vault images': ['1', '1'] },
+    })
+    expect(readActivityTitles(settings)).toEqual(expectedTitles)
+
+    await findButton(settings, 'Disconnect').trigger('click')
+    await answerDialog(settings, 'Disconnect')
+    await vi.waitFor(() => expect(settings.get('h2').text()).toBe('Connect to your server'))
+
+    expect(readMetricsTable(settings)).toEqual(initialTable)
+    expect(readActivityTitles(settings)).toEqual(expectedTitles)
+    expect(readTimestamps(settings)['Last sent']).toEqual(formatTimestampEntry(deliveredAt))
+
+    await settings.get('#server-url').setValue(serverOrigin)
+    await settings.get('#method-token').setValue(true)
+    await settings.get('#device-token').setValue(fixtureManualToken)
+    await settings.get('form').trigger('submit')
+    await vi.waitFor(() => expect(settings.get('h2').text()).toBe('Connected server'))
+
+    expect(readMetricsTable(settings)).toEqual(initialTable)
+    expect(readActivityTitles(settings)).toEqual(expectedTitles)
+  })
+
+  it('resets counters and recent activity only after the owner confirms', async () => {
+    await harness.pair(service)
+    await queueCaptures([webpageCapture(1)])
+    await service.deliverNow()
+    harness.server.captureMode = 'offline'
+    await queueCaptures([imageCapture(2)])
+    await service.resume()
+    const expectedTitles = ['Synthetic image 2', 'Synthetic article 1']
+    const settings = await mountSettings()
+    const initialTable = readMetricsTable(settings)
+    expect(initialTable).toMatchObject({ Captured: { 'Stream pages': ['1', '1'] } })
+    expect(readActivityTitles(settings)).toEqual(expectedTitles)
+
+    harness.now += oneHourMs
+    const resetAt = harness.now
+    await findButton(settings, 'Reset metrics').trigger('click')
+    expect(settings.get('dialog[open] h1').text()).toBe('Reset metrics?')
+    await answerDialog(settings, 'Cancel')
+    await flushPromises()
+
+    expect(readMetricsTable(settings)).toEqual(initialTable)
+    expect(readActivityTitles(settings)).toEqual(expectedTitles)
+    expect((await service.status()).metrics.recent).toHaveLength(2)
+
+    await findButton(settings, 'Reset metrics').trigger('click')
+    await answerDialog(settings, 'Reset')
+
+    await vi.waitFor(() =>
+      expect(getMetricsSection(settings).text()).toContain('Nothing captured yet.'),
+    )
+    expect(readRecentActivity(settings)).toEqual([])
+    expect(readMetricsTable(settings)).toEqual(zeroMetricsTable)
+    expect(readTimestamps(settings)).toEqual(buildEmptyTimestamps(resetAt))
+    // Resetting metrics leaves queued captures in the outbox.
+    expect(readWaitingToSend(settings)).toBe('1 capture (0 Stream, 1 Vault)')
   })
 })

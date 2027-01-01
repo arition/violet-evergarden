@@ -29,7 +29,7 @@
 ## 6. Settings Metrics Dashboard and Activity Log
 
 - [x] 6.1 Create `src/extension/src/components/MetricsPanel.vue` showing Today vs. All-time Stream/Vault and webpage/image breakdowns, delivery and preflight deduplication stats, last captured and last delivered timestamps, the full 20-entry `RecentActivityList`, and a confirmed `Reset metrics` dialog, update `src/extension/src/components/OutboxPanel.vue` to display pending counts broken down by Stream and Vault, and mount `MetricsPanel` in `src/extension/src/entrypoints/options/OptionsApp.vue`.
-- [ ] 6.2 Update and expand `src/extension/src/entrypoints/options/OptionsApp.test.ts` to verify Today and All-time counters, deduplication savings, Stream/Vault pending breakdown, 20-item recent activity rendering, persistence across disconnect, and confirmed reset behavior; verify `pnpm --filter extension test -- OptionsApp` passes.
+- [x] 6.2 Update and expand `src/extension/src/entrypoints/options/OptionsApp.test.ts` to verify Today and All-time counters, deduplication savings, Stream/Vault pending breakdown, 20-item recent activity rendering, persistence across disconnect, and confirmed reset behavior; verify `pnpm --filter extension test -- OptionsApp` passes.
 
 ## 7. Cross-Target Verification
 
