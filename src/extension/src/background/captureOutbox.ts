@@ -1,7 +1,21 @@
 import type { CaptureKind, QueuedCapture } from '@/lib/captureContract'
 import type { OutboxLimits, OutboxSummary, QuarantineReason } from '@/lib/extensionStatus'
 
+import {
+  abortTransaction,
+  completeTransaction,
+  openDatabase,
+  runReadWrite,
+  settleRequest,
+} from './indexedDb'
+
+/**
+ * Extension-origin IndexedDB outbox (`violet-outbox`) that persists captures before upload and
+ * isolates entries by server origin and device pairing.
+ */
+
 const mebibyte = 1024 * 1024
+const textEncoder = new TextEncoder()
 
 /** Default outbox bounds. The per-entry limit matches the backend's 64 MiB capture body limit. */
 export const defaultOutboxLimits: OutboxLimits = {
@@ -33,7 +47,7 @@ interface OutboxEntry {
   pairingId: string
   kind: CaptureKind
   byteSize: number
-  /** Keeps a refusal out of automatic delivery. */
+  /** Keeps a refused capture out of automatic delivery. */
   quarantine: QuarantineReason | null
 }
 
@@ -63,24 +77,19 @@ export class CaptureOutbox {
     factory: IDBFactory = indexedDB,
     limits: OutboxLimits = defaultOutboxLimits,
   ): Promise<CaptureOutbox> {
-    const request = factory.open(databaseName, 1)
-    request.onupgradeneeded = () => {
-      const database = request.result
-      // Auto-increment keys never repeat, so `seq` order is the order captures were queued.
-      const entries = database.createObjectStore(entryStore, {
+    const database = await openDatabase(factory, databaseName, 1, (db) => {
+      // Auto-increment keys never repeat, so `seq` order matches queue order.
+      const entries = db.createObjectStore(entryStore, {
         keyPath: 'seq',
         autoIncrement: true,
       })
       entries.createIndex(pairingIndex, 'pairingId')
-      database.createObjectStore(bodyStore)
-    }
-    const database = await settle(request)
-    // Let a newer extension version upgrade the schema instead of waiting on this connection.
-    database.onversionchange = () => database.close()
+      db.createObjectStore(bodyStore)
+    })
     return new CaptureOutbox(database, limits)
   }
 
-  /** Closes the connection, as happens when the background context shuts down. */
+  /** Closes the IndexedDB connection. */
   close() {
     this.database.close()
   }
@@ -96,45 +105,43 @@ export class CaptureOutbox {
     capture: QueuedCapture,
     now = Date.now(),
   ): Promise<EnqueueResult> {
-    // The serialized body survives retries, worker restarts and adoption by another pairing.
+    // The serialized body survives retries, worker restarts, and adoption by another pairing.
     const body = JSON.stringify({
       ...capture.request,
       captureId: crypto.randomUUID(),
       capturedAt: new Date(now).toISOString(),
     })
-    const byteSize = new TextEncoder().encode(body).byteLength
+    const byteSize = textEncoder.encode(body).byteLength
     if (byteSize > this.limits.maxEntryBytes) {
       return { ok: false, reason: 'too-large' }
     }
     const transaction = this.database.transaction([entryStore, bodyStore], 'readwrite')
-    const done = complete(transaction)
-    const entries = transaction.objectStore(entryStore)
-    const existing = await settle<OutboxEntry[]>(entries.getAll())
-    const usedBytes = existing.reduce((total, entry) => total + entry.byteSize, 0)
-    if (
-      existing.length >= this.limits.maxEntries ||
-      usedBytes + byteSize > this.limits.maxTotalBytes
-    ) {
-      transaction.abort()
-      await done.catch(() => undefined)
-      return { ok: false, reason: 'full' }
-    }
-    const entry: Omit<OutboxEntry, 'seq'> = {
-      serverOrigin: binding.serverOrigin,
-      pairingId: binding.pairingId,
-      kind: capture.kind,
-      byteSize,
-      quarantine: null,
-    }
+    const completion = completeTransaction(transaction)
     try {
-      const seq = Number(await settle(entries.add(entry)))
+      const entries = transaction.objectStore(entryStore)
+      const existing = await settleRequest<OutboxEntry[]>(entries.getAll())
+      if (
+        existing.length >= this.limits.maxEntries ||
+        sumEntryBytes(existing) + byteSize > this.limits.maxTotalBytes
+      ) {
+        await abortTransaction(transaction, completion)
+        return { ok: false, reason: 'full' }
+      }
+      const entry: Omit<OutboxEntry, 'seq'> = {
+        serverOrigin: binding.serverOrigin,
+        pairingId: binding.pairingId,
+        kind: capture.kind,
+        byteSize,
+        quarantine: null,
+      }
+      const seq = Number(await settleRequest(entries.add(entry)))
       transaction.objectStore(bodyStore).add(body, seq)
-      await done
+      await completion
       return { ok: true, seq }
     } catch (error) {
+      await abortTransaction(transaction, completion)
       // The browser's own storage quota can run out before the outbox limits do.
       if (error instanceof DOMException && error.name === 'QuotaExceededError') {
-        await done.catch(() => undefined)
         return { ok: false, reason: 'full' }
       }
       throw error
@@ -146,14 +153,16 @@ export class CaptureOutbox {
     const transaction = this.database.transaction([entryStore, bodyStore], 'readonly')
     const index = transaction.objectStore(entryStore).index(pairingIndex)
     // The index orders entries with the same pairing ID by primary key, which is queue order.
-    const entries = await settle<OutboxEntry[]>(index.getAll(binding.pairingId))
+    const entries = await settleRequest<OutboxEntry[]>(index.getAll(binding.pairingId))
     const next = entries.find(
       (entry) => entry.serverOrigin === binding.serverOrigin && entry.quarantine === null,
     )
     if (next === undefined) {
       return null
     }
-    const body = await settle<string | undefined>(transaction.objectStore(bodyStore).get(next.seq))
+    const body = await settleRequest<string | undefined>(
+      transaction.objectStore(bodyStore).get(next.seq),
+    )
     return body === undefined ? null : { seq: next.seq, kind: next.kind, body }
   }
 
@@ -164,24 +173,23 @@ export class CaptureOutbox {
 
   /** Keeps a refused capture out of automatic delivery. */
   async quarantine(seq: number, reason: QuarantineReason) {
-    const transaction = this.database.transaction(entryStore, 'readwrite')
-    const done = complete(transaction)
-    const entries = transaction.objectStore(entryStore)
-    const entry = await settle<OutboxEntry | undefined>(entries.get(seq))
-    if (entry !== undefined) {
-      entries.put({ ...entry, quarantine: reason })
-    }
-    await done
+    await runReadWrite(this.database, entryStore, async (transaction) => {
+      const entries = transaction.objectStore(entryStore)
+      const entry = await settleRequest<OutboxEntry | undefined>(entries.get(seq))
+      if (entry !== undefined) {
+        entries.put({ ...entry, quarantine: reason })
+      }
+    })
   }
 
-  /** Counts entries for settings. Pass null when the extension has no connection. */
+  /** Counts entries for settings. Pass null when the extension has no active connection. */
   async summarize(binding: OutboxBinding | null): Promise<OutboxSummary> {
     const entries = await this.readEntries()
     const quarantined = new Map<QuarantineReason, number>()
     const held = new Map<string, number>()
     let pending = 0
     for (const entry of entries) {
-      if (binding === null || !isBoundTo(entry, binding)) {
+      if (!isBoundTo(entry, binding)) {
         held.set(entry.serverOrigin, (held.get(entry.serverOrigin) ?? 0) + 1)
       } else if (entry.quarantine === null) {
         pending += 1
@@ -196,66 +204,63 @@ export class CaptureOutbox {
       quarantined: [...quarantined].map(([reason, count]) => ({ reason, count })),
       held: [...held].map(([serverOrigin, count]) => ({ serverOrigin, count })),
       entryCount: entries.length,
-      usedBytes: entries.reduce((total, entry) => total + entry.byteSize, 0),
+      usedBytes: sumEntryBytes(entries),
       limits: this.limits,
     }
   }
 
   /**
    * Moves captures held under an earlier pairing of the same server origin to the current
-   * pairing, keeping their queue order. Captures for any other origin are never moved.
+   * pairing, keeping their queue order. Captures for any other origin stay untouched.
    */
   async adoptHeld(binding: OutboxBinding): Promise<number> {
-    const transaction = this.database.transaction(entryStore, 'readwrite')
-    const done = complete(transaction)
-    const entries = transaction.objectStore(entryStore)
-    const all = await settle<OutboxEntry[]>(entries.getAll())
-    const adopted = all.filter(
-      (entry) =>
-        entry.serverOrigin === binding.serverOrigin && entry.pairingId !== binding.pairingId,
-    )
-    for (const entry of adopted) {
-      entries.put({ ...entry, pairingId: binding.pairingId })
-    }
-    await done
-    return adopted.length
+    return runReadWrite(this.database, entryStore, async (transaction) => {
+      const entries = transaction.objectStore(entryStore)
+      const all = await settleRequest<OutboxEntry[]>(entries.getAll())
+      const adopted = all.filter(
+        (entry) =>
+          entry.serverOrigin === binding.serverOrigin && entry.pairingId !== binding.pairingId,
+      )
+      for (const entry of adopted) {
+        entries.put({ ...entry, pairingId: binding.pairingId })
+      }
+      return adopted.length
+    })
   }
 
-  /** Lets the owner retry conflicts without changing any saved bytes or other refusals. */
+  /** Clears `conflict` quarantines for this binding so delivery tries them again. */
   async retryConflicts(binding: OutboxBinding): Promise<number> {
-    const transaction = this.database.transaction(entryStore, 'readwrite')
-    const done = complete(transaction)
-    const entries = transaction.objectStore(entryStore)
-    const rows = await settle<OutboxEntry[]>(entries.index(pairingIndex).getAll(binding.pairingId))
-    const conflicts = rows.filter(
-      (entry) => isBoundTo(entry, binding) && entry.quarantine === 'conflict',
-    )
-    for (const entry of conflicts) {
-      entries.put({ ...entry, quarantine: null })
-    }
-    await done
-    return conflicts.length
+    return runReadWrite(this.database, entryStore, async (transaction) => {
+      const entries = transaction.objectStore(entryStore)
+      const rows = await settleRequest<OutboxEntry[]>(
+        entries.index(pairingIndex).getAll(binding.pairingId),
+      )
+      const conflicts = rows.filter(
+        (entry) => isBoundTo(entry, binding) && entry.quarantine === 'conflict',
+      )
+      for (const entry of conflicts) {
+        entries.put({ ...entry, quarantine: null })
+      }
+      return conflicts.length
+    })
   }
 
   /** Deletes every capture for a server origin that is not bound to the current pairing. */
   async discardHeld(serverOrigin: string, binding: OutboxBinding | null): Promise<number> {
-    const entries = await this.readEntries()
-    const seqs = entries
-      .filter(
-        (entry) =>
-          entry.serverOrigin === serverOrigin && (binding === null || !isBoundTo(entry, binding)),
-      )
-      .map((entry) => entry.seq)
-    await this.deleteEntries(seqs)
-    return seqs.length
+    return this.discardEntries(
+      (entry) => entry.serverOrigin === serverOrigin && !isBoundTo(entry, binding),
+    )
   }
 
   /** Deletes the refused captures of the current pairing. */
   async discardQuarantined(binding: OutboxBinding): Promise<number> {
+    return this.discardEntries((entry) => isBoundTo(entry, binding) && entry.quarantine !== null)
+  }
+
+  /** Deletes all entries matching `shouldDiscard` and returns how many were removed. */
+  private async discardEntries(shouldDiscard: (entry: OutboxEntry) => boolean): Promise<number> {
     const entries = await this.readEntries()
-    const seqs = entries
-      .filter((entry) => isBoundTo(entry, binding) && entry.quarantine !== null)
-      .map((entry) => entry.seq)
+    const seqs = entries.filter(shouldDiscard).map((entry) => entry.seq)
     await this.deleteEntries(seqs)
     return seqs.length
   }
@@ -263,7 +268,7 @@ export class CaptureOutbox {
   /** Reads every metadata row, without bodies. */
   private async readEntries(): Promise<OutboxEntry[]> {
     const transaction = this.database.transaction(entryStore, 'readonly')
-    return settle<OutboxEntry[]>(transaction.objectStore(entryStore).getAll())
+    return settleRequest<OutboxEntry[]>(transaction.objectStore(entryStore).getAll())
   }
 
   /** Deletes entries and their bodies together in one transaction. */
@@ -271,35 +276,27 @@ export class CaptureOutbox {
     if (seqs.length === 0) {
       return
     }
-    const transaction = this.database.transaction([entryStore, bodyStore], 'readwrite')
-    const done = complete(transaction)
-    for (const seq of seqs) {
-      transaction.objectStore(entryStore).delete(seq)
-      transaction.objectStore(bodyStore).delete(seq)
-    }
-    await done
+    await runReadWrite(this.database, [entryStore, bodyStore], (transaction) => {
+      const entries = transaction.objectStore(entryStore)
+      const bodies = transaction.objectStore(bodyStore)
+      for (const seq of seqs) {
+        entries.delete(seq)
+        bodies.delete(seq)
+      }
+    })
   }
 }
 
-/** Whether an entry belongs to exactly this server origin and pairing. */
-export function isBoundTo(entry: OutboxBinding, binding: OutboxBinding): boolean {
-  return entry.serverOrigin === binding.serverOrigin && entry.pairingId === binding.pairingId
+/** Whether an entry belongs to the active server origin and pairing. */
+export function isBoundTo(entry: OutboxBinding, binding: OutboxBinding | null): boolean {
+  return (
+    binding !== null &&
+    entry.serverOrigin === binding.serverOrigin &&
+    entry.pairingId === binding.pairingId
+  )
 }
 
-/** Resolves with a request's result or rejects with its error. */
-function settle<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
-}
-
-/** Resolves once a transaction commits, or rejects if it aborts or fails. */
-function complete(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve()
-    transaction.onabort = () =>
-      reject(transaction.error ?? new DOMException('Aborted', 'AbortError'))
-    transaction.onerror = () => reject(transaction.error)
-  })
+/** Sums serialized byte sizes across outbox metadata rows. */
+function sumEntryBytes(entries: readonly OutboxEntry[]): number {
+  return entries.reduce((total, entry) => total + entry.byteSize, 0)
 }

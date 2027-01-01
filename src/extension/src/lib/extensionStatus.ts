@@ -29,10 +29,18 @@ export const quarantineReasons = ['invalid', 'conflict', 'too-large', 'unsupport
 /** One of the reasons the server refused a capture. */
 export type QuarantineReason = (typeof quarantineReasons)[number]
 
+/** Lowercase retention tier property key used in tier-bucketed status and metric objects. */
+export type CaptureTierKey = Lowercase<CaptureTier>
+
 /** A count for each retention tier, keyed by the lowercase tier name. */
 export interface PendingByTier {
   stream: number
   vault: number
+}
+
+/** Maps a `CaptureTier` (`Stream` or `Vault`) to its lowercase object key (`stream` or `vault`). */
+export function tierKey(tier: CaptureTier): CaptureTierKey {
+  return tier === 'Vault' ? 'vault' : 'stream'
 }
 
 /** Outbox counts, without any captured content. */
@@ -113,8 +121,8 @@ export interface ExtensionStatus {
   /** The owner's pause switch and domain rules for passive capture. */
   passiveCapture: PassiveCaptureSettings
   /**
-   * Whether the browser grants the optional access to websites that passive capture needs. It
-   * is the browser's grant, separate from the owner's pause switch.
+   * Whether the browser currently grants optional website access for passive capture,
+   * independent of the owner's pause switch.
    */
   websiteAccess: boolean
   /** True while the outbox is sending captures to the server. */
@@ -211,7 +219,7 @@ export interface RecentActivityItem {
   reason: QuarantineReason | RecentActivityDropReason | null
   /** Serialized size of the capture in UTF-8 bytes. */
   byteSize: number
-  /** Bytes skipped thanks to preflight. Zero unless `outcome` is `deduped`. */
+  /** Bytes skipped after a preflight hash hit; zero unless `outcome` is `deduped`. */
   savedBytes: number
   /** When the capture was queued or dropped. */
   createdAt: number
@@ -256,8 +264,8 @@ export function localDayKey(timestamp: number): string {
 }
 
 /**
- * Why passive capture is off in the current tab. It adds `website-access-missing`, for when the
- * browser has not granted website access, to the policy's own reasons.
+ * Why passive capture is inactive in the current tab, extending policy skip reasons with
+ * `website-access-missing`.
  */
 export type PassiveTabOffReason = PassiveCaptureOffReason | 'website-access-missing'
 
