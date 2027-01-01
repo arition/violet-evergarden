@@ -206,6 +206,128 @@ public sealed class TelegramPollingWorkerTests
         await fixture.StopAsync(cancellationToken);
     }
 
+    /// <summary>Pairing consumes the challenge and authorizes only the newly paired sender for the rest of the batch.</summary>
+    [Theory]
+    [InlineData("/start", "violet_owner", "Ada", "Lovelace", "@violet_owner")]
+    [InlineData("/start@Example_Bot", null, "Ada", "Lovelace", "Ada Lovelace")]
+    [InlineData("/start", " ", "\u202E", null, "Telegram user 4294967301")]
+    public async Task PrivateStartPairsOwnerAndDispatchesLaterUpdates(string command, string? username, string firstName,
+        string? lastName, string expectedLabel)
+    {
+        await using var fixture = await OwnerPollingHost.CreateAsync();
+        using var deadline = CreateDeadline();
+        var cancellationToken = deadline.Token;
+        await fixture.Store.SaveTokenAsync(Token, cancellationToken);
+        var challenge = await fixture.Store.StartPairingAsync(cancellationToken);
+        fixture.EnqueueBatch([
+            new
+            {
+                update_id = 1,
+                message = new
+                {
+                    message_id = 11,
+                    date = 1,
+                    from = new { id = TelegramCaptureTests.OwnerId, is_bot = false, first_name = firstName, last_name = lastName, username },
+                    chat = new { id = TelegramCaptureTests.OwnerId, type = "private" },
+                    text = $"{command} {challenge.Code}",
+                },
+            },
+            TelegramCaptureTests.Message(2, new { text = "/search stranger" }, TelegramCaptureTests.OtherId, TelegramCaptureTests.OtherId),
+            TelegramCaptureTests.Message(3, new { text = "/search paired" }),
+        ]);
+
+        await fixture.Host.StartAsync(cancellationToken);
+        await WaitUntilAsync(() => fixture.Transport.PollRequests.Count >= 2, cancellationToken);
+
+        var snapshot = await fixture.Store.ReadAsync(cancellationToken);
+        Assert.Equal(TelegramCaptureTests.OwnerId, snapshot.OwnerUserId);
+        Assert.Equal(expectedLabel, snapshot.View.OwnerDisplayName);
+        Assert.NotNull(snapshot.View.OwnerPairedAt);
+        Assert.Null(snapshot.View.PairingExpiresAt);
+        Assert.Equal(TelegramBotStatus.Running, fixture.Runtime.Status);
+        Assert.Equal(TelegramBotStatus.Running, (await fixture.Store.ReadViewAsync(cancellationToken)).Status);
+        var confirmation = Assert.Single(fixture.Transport.Notices, notice => TelegramCaptureTests.ReplyTo(notice) == 11);
+        Assert.Equal(TelegramCaptureTests.OwnerId, confirmation.GetProperty("chat_id").GetInt64());
+        var text = confirmation.GetProperty("text").GetString();
+        Assert.Contains("Paired with Violet", text);
+        Assert.Contains("Vault", text);
+        Assert.Contains("/search", text);
+        Assert.Contains("/similar", text);
+        Assert.Contains("/help", text);
+        Assert.DoesNotContain(challenge.Code, text);
+        Assert.DoesNotContain(fixture.Logs.Entries, entry => entry.Contains(challenge.Code, StringComparison.Ordinal));
+        Assert.Equal(["/search paired"], fixture.Handler.Received);
+        Assert.Equal(4, fixture.Transport.PollRequests.Last().Body.GetProperty("offset").GetInt32());
+        await fixture.StopAsync(cancellationToken);
+    }
+
+    /// <summary>Rejected senders, non-private chats, malformed commands, and expired codes are acknowledged without replying or binding.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnpairedPollSilentlyAcknowledgesRejectedStarts(bool isExpired)
+    {
+        var clock = new OwnerAuthTestHost.AuthClock();
+        await using var fixture = await OwnerPollingHost.CreateAsync(clock: clock);
+        using var deadline = CreateDeadline();
+        var cancellationToken = deadline.Token;
+        await fixture.Store.SaveTokenAsync(Token, cancellationToken);
+        var challenge = await fixture.Store.StartPairingAsync(cancellationToken);
+        object[] updates;
+        if (isExpired)
+        {
+            clock.Advance(TimeSpan.FromMinutes(5));
+            updates = [TelegramCaptureTests.Message(1, new { text = $"/start {challenge.Code}" })];
+        }
+        else
+        {
+            updates = CreateRejectedStartUpdates(challenge.Code);
+        }
+        fixture.EnqueueBatch(updates);
+
+        await fixture.Host.StartAsync(cancellationToken);
+        await WaitUntilAsync(() => fixture.Transport.PollRequests.Count >= 2, cancellationToken);
+
+        var snapshot = await fixture.Store.ReadAsync(cancellationToken);
+        Assert.Null(snapshot.OwnerUserId);
+        Assert.Equal(!isExpired, snapshot.View.PairingExpiresAt.HasValue);
+        Assert.Equal(TelegramBotStatus.AwaitingPairing, fixture.Runtime.Status);
+        Assert.Empty(fixture.Transport.Notices);
+        Assert.Empty(fixture.Handler.Received);
+        Assert.Equal(updates.Length + 1, fixture.Transport.PollRequests.Last().Body.GetProperty("offset").GetInt32());
+        await fixture.StopAsync(cancellationToken);
+    }
+
+    /// <summary>A challenge created during an older poll stays usable when Telegram redelivers the unacknowledged update.</summary>
+    [Fact]
+    public async Task PairingFromAnotherProcessReloadsBeforeAcknowledgingStart()
+    {
+        var batch = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = await OwnerPollingHost.CreateAsync(async (request, cancellationToken) => request <= 2
+            ? CreateJsonResponse(await batch.Task.WaitAsync(cancellationToken))
+            : await HoldPollAsync(cancellationToken));
+        using var deadline = CreateDeadline();
+        var cancellationToken = deadline.Token;
+        await fixture.Store.SaveTokenAsync(Token, cancellationToken);
+        await fixture.Host.StartAsync(cancellationToken);
+        await WaitUntilAsync(() => !fixture.Transport.PollRequests.IsEmpty, cancellationToken);
+
+        using var replica = fixture.CreateReplica();
+        using var scope = replica.Services.CreateScope();
+        var challenge = await scope.ServiceProvider.GetRequiredService<TelegramBotSettingsStore>().StartPairingAsync(cancellationToken);
+        var startUpdate = TelegramCaptureTests.Message(1, new { text = $"/start {challenge.Code}" });
+        batch.SetResult(JsonSerializer.Serialize(new { ok = true, result = new[] { startUpdate } }));
+        await WaitUntilAsync(() => fixture.Transport.PollRequests.Count >= 3, cancellationToken);
+
+        var polls = fixture.Transport.PollRequests.ToArray();
+        Assert.False(polls[1].Body.TryGetProperty("offset", out _));
+        Assert.Equal(2, polls[2].Body.GetProperty("offset").GetInt32());
+        Assert.Equal(TelegramCaptureTests.OwnerId, (await fixture.Store.ReadAsync(cancellationToken)).OwnerUserId);
+        Assert.Single(fixture.Transport.Notices);
+        Assert.Empty(fixture.Handler.Received);
+        await fixture.StopAsync(cancellationToken);
+    }
+
     /// <summary>Pairing and unpairing reload the active session, including updates committed by another process.</summary>
     [Fact]
     public async Task PairingAndExternalUnpairReloadTheOwner()
@@ -363,7 +485,8 @@ public sealed class TelegramPollingWorkerTests
 
     /// <summary>Builds the production Telegram polling pipeline with an in-process HTTP transport replacement.</summary>
     private static IHost CreateHost(PollTransport transport, string? token, string? owner, LogCapture? logs = null,
-        RecordingHandler? handler = null, string? apiBaseUrl = null, OwnerBootstrapTestDatabase? database = null, string? keyDirectory = null)
+        RecordingHandler? handler = null, string? apiBaseUrl = null, OwnerBootstrapTestDatabase? database = null, string? keyDirectory = null,
+        TimeProvider? clock = null)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -377,7 +500,7 @@ public sealed class TelegramPollingWorkerTests
         {
             builder.Logging.AddProvider(logs);
         }
-        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(clock ?? TimeProvider.System);
         builder.Services.AddSingleton<SignedResourceLinks>();
         builder.Services.AddScoped(_ => database?.CreateContext() ?? new VioletDbContext(new DbContextOptions<VioletDbContext>()));
         builder.Services.AddTelegramBot();
@@ -436,9 +559,40 @@ public sealed class TelegramPollingWorkerTests
         Content = new StringContent(json, Encoding.UTF8, "application/json"),
     };
 
+    /// <summary>Builds non-matching, bot, group, channel, business, direct-message, and callback updates carrying a live code.</summary>
+    private static object[] CreateRejectedStartUpdates(string code)
+    {
+        var text = $"/start {code}";
+        var bot = new { id = TelegramCaptureTests.OwnerId, is_bot = true, first_name = "Bot" };
+        var chat = new { id = TelegramCaptureTests.OwnerId, type = "private" };
+        var sender = new { id = TelegramCaptureTests.OwnerId, is_bot = false, first_name = "Sender" };
+        var directChat = new { chat.id, chat.type, is_direct_messages = true };
+        return
+        [
+            TelegramCaptureTests.Message(1, new { text = $"/start {AuthTokens.Create().Token}" }),
+            TelegramCaptureTests.Message(2, new { text }, chatType: "group"),
+            new { update_id = 3, message = new { message_id = 3, date = 1, from = bot, chat, text } },
+            TelegramCaptureTests.Message(4, new { text }, chatId: TelegramCaptureTests.OtherId),
+            TelegramCaptureTests.Message(5, new { text, sender_chat = chat }),
+            TelegramCaptureTests.Message(6, new { text, sender_business_bot = bot }),
+            TelegramCaptureTests.Message(7, new { text, business_connection_id = "business" }),
+            TelegramCaptureTests.Message(8, new { text, guest_query_id = "guest" }),
+            TelegramCaptureTests.Message(9, new { text = $"/start@other_bot {code}" }),
+            TelegramCaptureTests.Message(10, new { text = $"{text} extra" }),
+            TelegramCaptureTests.Message(11, new { caption = text }),
+            TelegramCaptureTests.Message(12, new { text }, chatType: "channel"),
+            TelegramCaptureTests.Message(13, new { text }, sender: 0, chatId: 0),
+            new { update_id = 14, message = new { message_id = 14, date = 1, from = sender, chat = directChat, text } },
+            new { update_id = 15, callback_query = new { id = "button", from = sender, chat_instance = "private", data = text } },
+            TelegramCaptureTests.Message(16, new { text = "/start" }),
+            TelegramCaptureTests.Message(17, new { text = "/start " }),
+        ];
+    }
+
     /// <summary>Hosts the polling worker in owner mode against an isolated PostgreSQL schema, key directory, and fake Bot API.</summary>
     private sealed class OwnerPollingHost(OwnerBootstrapTestDatabase database, OwnerAuthTestHost.KeyDirectory keys,
-        PollTransport transport, IHost host, IServiceScope scope, LogCapture logs, RecordingHandler handler) : IAsyncDisposable
+        PollTransport transport, IHost host, IServiceScope scope, LogCapture logs, RecordingHandler handler,
+        ConcurrentQueue<string> batches) : IAsyncDisposable
     {
         private bool isStopped;
 
@@ -450,22 +604,29 @@ public sealed class TelegramPollingWorkerTests
         public LogCapture Logs { get; } = logs;
         public RecordingHandler Handler { get; } = handler;
 
+        /// <summary>Queues one <c>getUpdates</c> batch to be returned before holding subsequent polls open.</summary>
+        public void EnqueueBatch(IEnumerable<object> updates) =>
+            batches.Enqueue(JsonSerializer.Serialize(new { ok = true, result = updates }));
+
         /// <summary>Creates the isolated schema, key ring, transport, and host without starting background services yet.</summary>
         public static async Task<OwnerPollingHost> CreateAsync(
-            Func<int, CancellationToken, Task<HttpResponseMessage>>? respond = null)
+            Func<int, CancellationToken, Task<HttpResponseMessage>>? respond = null, TimeProvider? clock = null)
         {
             var database = await OwnerBootstrapTestDatabase.CreateAsync();
             var keys = new OwnerAuthTestHost.KeyDirectory();
             var logs = new LogCapture();
             var handler = new RecordingHandler();
-            var transport = new PollTransport(respond ?? ((_, cancellationToken) => HoldPollAsync(cancellationToken)));
+            var batches = new ConcurrentQueue<string>();
+            var transport = new PollTransport(respond ?? ((_, cancellationToken) => batches.TryDequeue(out var json)
+                ? Task.FromResult(CreateJsonResponse(json))
+                : HoldPollAsync(cancellationToken)));
             IHost? host = null;
             IServiceScope? scope = null;
             try
             {
-                host = CreateHost(transport, token: null, owner: null, logs, handler, database: database, keyDirectory: keys.Path);
+                host = CreateHost(transport, token: null, owner: null, logs, handler, database: database, keyDirectory: keys.Path, clock: clock);
                 scope = host.Services.CreateScope();
-                return new OwnerPollingHost(database, keys, transport, host, scope, logs, handler);
+                return new OwnerPollingHost(database, keys, transport, host, scope, logs, handler, batches);
             }
             catch
             {

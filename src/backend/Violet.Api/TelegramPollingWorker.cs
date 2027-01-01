@@ -9,6 +9,14 @@ namespace Violet.Api;
 internal sealed class TelegramPollingWorker(TelegramBotConfiguration configuration, IHttpClientFactory clients,
     TelegramOwnerAllowlist allowlist, IServiceScopeFactory scopes, TelegramBotRuntime runtime, ILogger<TelegramPollingWorker> logger) : BackgroundService
 {
+    private const string PairingConfirmation = """
+        Paired with Violet.
+
+        Send links, photos, uncompressed image files, or forwarded messages to save them to your Vault.
+        /search <query> finds saved pages and images.
+        /similar finds similar images. Use it as a photo caption or reply to an image.
+        /help shows this guide.
+        """;
     private const int PollTimeoutSeconds = 25;
     private const int BatchSize = 20;
     private const int MaxRetrySeconds = 30;
@@ -21,6 +29,8 @@ internal sealed class TelegramPollingWorker(TelegramBotConfiguration configurati
         new("help", "Show the capture and search guide"),
     ];
     private static readonly UpdateType[] AllowedUpdates = [UpdateType.Message, UpdateType.CallbackQuery];
+    private readonly SemaphoreSlim revisionGate = new(1, 1);
+    private long activeRevision;
     private long? rejectedRevision;
 
     /// <inheritdoc />
@@ -40,7 +50,7 @@ internal sealed class TelegramPollingWorker(TelegramBotConfiguration configurati
             }
             else if (configuration.DeploymentToken is { } token && configuration.DeploymentOwnerUserId is { } ownerUserId)
             {
-                await RunSessionAsync(token, ownerUserId, revision: 0, stoppingToken);
+                await RunSessionAsync(token, ownerUserId, botUsername: null, stoppingToken);
             }
             else
             {
@@ -87,9 +97,10 @@ internal sealed class TelegramPollingWorker(TelegramBotConfiguration configurati
         {
             logger.LogWarning("Telegram polling is blocked. The stored bot token could not be decrypted. Check the Telegram key directory.");
         }
-        runtime.Report(snapshot.Revision, status);
+        activeRevision = snapshot.Revision;
+        runtime.Report(activeRevision, status);
         var polling = status != TelegramBotStatus.AuthError && snapshot.Token is { } token
-            ? RunSessionAsync(token, snapshot.OwnerUserId, snapshot.Revision, session.Token)
+            ? RunSessionAsync(token, snapshot.OwnerUserId, snapshot.View.BotUsername, session.Token)
             : Task.CompletedTask;
         try
         {
@@ -119,33 +130,42 @@ internal sealed class TelegramPollingWorker(TelegramBotConfiguration configurati
     /// <summary>Checks in a short-lived DI scope whether external commits or key-file changes invalidated the active snapshot.</summary>
     private async Task<bool> NeedsOwnerReloadAsync(TelegramBotSettingsSnapshot snapshot, CancellationToken cancellationToken)
     {
-        await using var scope = scopes.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<TelegramBotSettingsStore>().NeedsReloadAsync(snapshot, cancellationToken);
+        // Wait for any in-flight pairing commit to update activeRevision before comparing against the database.
+        await revisionGate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<TelegramBotSettingsStore>()
+                .NeedsReloadAsync(snapshot, activeRevision, cancellationToken);
+        }
+        finally
+        {
+            revisionGate.Release();
+        }
     }
 
     /// <summary>Resolves deployment identity, registers the command menu, and polls until canceled or rejected.</summary>
-    private async Task RunSessionAsync(string token, long? ownerUserId, long revision, CancellationToken cancellationToken)
+    private async Task RunSessionAsync(string token, long? ownerUserId, string? botUsername, CancellationToken cancellationToken)
     {
         using var http = clients.CreateClient(TelegramBotServices.HttpClientName);
         var options = configuration.CreateClientOptions(token);
         var bot = new TelegramBotClient(options, http);
         var transport = new TelegramBotTransport(http, bot, options);
-        string? botUsername = null;
         if (configuration.Management == TelegramBotManagement.Deployment)
         {
             botUsername = await TryResolveBotUsernameAsync(bot, cancellationToken);
-            runtime.Report(revision, TelegramBotStatus.Running, botUsername);
+            runtime.Report(activeRevision, TelegramBotStatus.Running, botUsername);
         }
         await TryRegisterCommandsAsync(bot, cancellationToken);
         try
         {
-            await PollAsync(bot, transport, ownerUserId, cancellationToken);
+            await PollAsync(bot, transport, ownerUserId, botUsername, cancellationToken);
         }
         catch (Exception exception) when (TelegramBotServices.IsRejectedBotToken(exception))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            rejectedRevision = revision;
-            runtime.Report(revision, TelegramBotStatus.AuthError, botUsername);
+            rejectedRevision = activeRevision;
+            runtime.Report(activeRevision, TelegramBotStatus.AuthError, botUsername);
             logger.LogWarning("Telegram rejected the bot credentials. Polling stopped until credentials change.");
         }
     }
@@ -180,8 +200,70 @@ internal sealed class TelegramPollingWorker(TelegramBotConfiguration configurati
         }
     }
 
+    /// <summary>Pairs the sender when they submit a valid <c>/start &lt;code&gt;</c> challenge from their own private chat.</summary>
+    private async Task<long?> TryPairAsync(Message message, string? botUsername, CancellationToken cancellationToken)
+    {
+        if (message is not { SenderChat: null, SenderBusinessBot: null, From: { IsBot: false } sender, Text: { } text } ||
+            !TelegramBotConfiguration.IsValidUserId(sender.Id) || !TelegramOwnerAllowlist.IsOwnerChat(message, sender.Id) ||
+            !TryParseStartCode(text, botUsername, out var codeRange))
+        {
+            return null;
+        }
+
+        var displayName = FormatOwnerDisplayName(sender);
+        await revisionGate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var store = scope.ServiceProvider.GetRequiredService<TelegramBotSettingsStore>();
+            if (!await store.TryConsumePairingAsync(text.AsSpan(codeRange), sender.Id, displayName, activeRevision, cancellationToken))
+            {
+                return null;
+            }
+            activeRevision++;
+            runtime.Report(activeRevision, TelegramBotStatus.Running);
+            return sender.Id;
+        }
+        finally
+        {
+            revisionGate.Release();
+        }
+    }
+
+    /// <summary>Extracts the single argument of <c>/start</c> or <c>/start@bot</c> addressed to this bot.</summary>
+    private static bool TryParseStartCode(string text, string? botUsername, out Range codeRange)
+    {
+        codeRange = default;
+        var separator = text.IndexOf(' ');
+        if (separator < 0)
+        {
+            return false;
+        }
+        const string addressedStart = "/start@";
+        var command = text.AsSpan(0, separator);
+        var isAddressedToBot = !string.IsNullOrEmpty(botUsername) &&
+            command.StartsWith(addressedStart, StringComparison.Ordinal) &&
+            command[addressedStart.Length..].Equals(botUsername, StringComparison.OrdinalIgnoreCase);
+        if (command is not "/start" && !isAddressedToBot)
+        {
+            return false;
+        }
+        codeRange = (separator + 1)..;
+        var code = text.AsSpan(codeRange);
+        return !code.IsEmpty && !code.Contains(' ');
+    }
+
+    /// <summary>Formats a single-line owner label from the Telegram profile, preferring <c>@username</c>.</summary>
+    private static string FormatOwnerDisplayName(User sender)
+    {
+        var rawLabel = !string.IsNullOrWhiteSpace(sender.Username)
+            ? $"@{sender.Username.Trim()}"
+            : $"{sender.FirstName} {sender.LastName}";
+        return TelegramItemReplies.FormatDisplayTitle(rawLabel, FormattableString.Invariant($"Telegram user {sender.Id}"));
+    }
+
     /// <summary>Processes one batch at a time and backs off after a failed poll.</summary>
-    private async Task PollAsync(TelegramBotClient bot, TelegramBotTransport transport, long? ownerUserId,
+    private async Task PollAsync(TelegramBotClient bot, TelegramBotTransport transport, long? ownerUserId, string? botUsername,
         CancellationToken stoppingToken)
     {
         int? offset = null;
@@ -223,11 +305,24 @@ internal sealed class TelegramPollingWorker(TelegramBotConfiguration configurati
                 {
                     continue;
                 }
-                if (ownerUserId is { } pairedOwnerUserId && (offset is null || update.Id >= offset))
+                if (offset is null || update.Id >= offset)
                 {
                     try
                     {
-                        await allowlist.DispatchAsync(update, pairedOwnerUserId, transport, stoppingToken);
+                        if (ownerUserId is { } pairedOwnerUserId)
+                        {
+                            await allowlist.DispatchAsync(update, pairedOwnerUserId, transport, stoppingToken);
+                        }
+                        else if (configuration.Management == TelegramBotManagement.Owner &&
+                            update is { Type: UpdateType.Message, Message: { } message })
+                        {
+                            // Keep the paired owner active for later updates in this batch even if sending the confirmation fails.
+                            ownerUserId = await TryPairAsync(message, botUsername, stoppingToken);
+                            if (ownerUserId is not null)
+                            {
+                                await transport.ReplyAsync(message, PairingConfirmation, null, stoppingToken);
+                            }
+                        }
                     }
                     catch (Exception)
                     {

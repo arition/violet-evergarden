@@ -83,9 +83,9 @@ internal sealed class TelegramBotSettingsStore(VioletDbContext db, TelegramBotCo
         runtime.ResolveView(await ReadAsync(cancellationToken));
 
     /// <summary>Checks whether external database writes or key-file changes require reloading the polling session.</summary>
-    internal async Task<bool> NeedsReloadAsync(TelegramBotSettingsSnapshot snapshot, CancellationToken cancellationToken) =>
+    internal async Task<bool> NeedsReloadAsync(TelegramBotSettingsSnapshot snapshot, long activeRevision, CancellationToken cancellationToken) =>
         snapshot.View.Status == TelegramBotStatus.Blocked || (snapshot.Token is not null && !keyRing.HasStoredKeys) ||
-        await db.Set<TelegramBotSettings>().Select(row => row.Revision).SingleOrDefaultAsync(cancellationToken) != snapshot.Revision;
+        await db.Set<TelegramBotSettings>().Select(row => row.Revision).SingleOrDefaultAsync(cancellationToken) != activeRevision;
 
     /// <summary>Reads settings from the active management source. Broken deployment settings never fall back to a stored owner token.</summary>
     internal async Task<TelegramBotSettingsSnapshot> ReadAsync(CancellationToken cancellationToken)
@@ -192,7 +192,15 @@ internal sealed class TelegramBotSettingsStore(VioletDbContext db, TelegramBotCo
         UpdateAsync((row, _) => ClearOwnerPairing(row), cancellationToken);
 
     /// <summary>Atomically binds the private-chat sender when the submitted code matches an unexpired challenge in constant time.</summary>
-    internal Task<bool> TryConsumePairingAsync(string? code, long userId, string? displayName, CancellationToken cancellationToken)
+    internal Task<bool> TryConsumePairingAsync(string? code, long userId, string? displayName, CancellationToken cancellationToken) =>
+        TryConsumePairingAsync(code.AsSpan(), userId, displayName, expectedRevision: null, cancellationToken);
+
+    /// <summary>
+    /// Atomically binds the private-chat sender when the submitted code matches an unexpired challenge in constant time and the stored
+    /// settings match <paramref name="expectedRevision" />.
+    /// </summary>
+    internal Task<bool> TryConsumePairingAsync(ReadOnlySpan<char> code, long userId, string? displayName, long? expectedRevision,
+        CancellationToken cancellationToken)
     {
         if (configuration.Management != TelegramBotManagement.Owner || !configuration.HasValidApiBaseUrl ||
             !TelegramBotConfiguration.IsValidUserId(userId) || AuthTokens.Hash(code) is not { } submittedHash)
@@ -207,12 +215,18 @@ internal sealed class TelegramBotSettingsStore(VioletDbContext db, TelegramBotCo
             {
                 return false;
             }
+            if (expectedRevision is not null && row.Revision != expectedRevision)
+            {
+                // Another process changed settings. Reload before acknowledging this update so Telegram redelivers it to the new session.
+                runtime.NotifyChanged();
+                return false;
+            }
             row.OwnerUserId = userId;
             row.OwnerDisplayName = displayName;
             row.OwnerPairedAt = now;
             ClearPairingChallenge(row);
             return true;
-        }, cancellationToken);
+        }, shouldNotifyWorker: expectedRevision is null, cancellationToken);
     }
 
     /// <summary>Computes the owner-mode bot status from origin validity, key readability, and pairing state.</summary>
@@ -235,13 +249,14 @@ internal sealed class TelegramBotSettingsStore(VioletDbContext db, TelegramBotCo
         {
             apply(row, now);
             return true;
-        }, cancellationToken);
+        }, shouldNotifyWorker: true, cancellationToken);
 
     /// <summary>
     /// Serializes writes with a table lock so even the initial singleton insert cannot race, while non-locking reads still see the
     /// last committed revision.
     /// </summary>
-    private async Task<bool> TryUpdateAsync(Func<TelegramBotSettings, DateTimeOffset, bool> tryApply, CancellationToken cancellationToken)
+    private async Task<bool> TryUpdateAsync(Func<TelegramBotSettings, DateTimeOffset, bool> tryApply, bool shouldNotifyWorker,
+        CancellationToken cancellationToken)
     {
         RequireOwnerManagement();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
@@ -262,7 +277,11 @@ internal sealed class TelegramBotSettingsStore(VioletDbContext db, TelegramBotCo
             row.UpdatedAt = now;
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            runtime.NotifyChanged();
+            // In-band pairing adopts the new revision directly; signaling a reload would cancel the confirmation reply and replay the batch.
+            if (shouldNotifyWorker)
+            {
+                runtime.NotifyChanged();
+            }
             return true;
         }
         finally

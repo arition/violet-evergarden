@@ -13,7 +13,7 @@
 ## 3. Dynamic Polling Lifecycle, Pairing Handshake & In-Bot Help
 
 - [x] 3.1 Refactor `TelegramPollingWorker` and add `TelegramBotRuntime` so polling reacts dynamically to token save/rotate/remove and pairing changes without restart, cancels in-flight polls on revision change, reports live status (`Off`, `AwaitingPairing`, `Running`, `AuthError`, `Blocked`), and runs best-effort `setMyCommands` on startup; verify with `TelegramPollingWorkerTests` covering hot-start, rotation, removal, and 401/404 `AuthError` handling
-- [ ] 3.2 Add unpaired private-chat `/start <code>` constant-time pairing handshake before normal `TelegramOwnerAllowlist` dispatch (ignoring non-matching, expired, bot, or non-private messages, binding numeric user ID + display label, consuming the challenge, and sending a confirmation + quick guide) and verify with tests covering valid pairing, expired/wrong codes, and group/bot rejection
+- [x] 3.2 Add unpaired private-chat `/start <code>` constant-time pairing handshake before normal `TelegramOwnerAllowlist` dispatch (ignoring non-matching, expired, bot, or non-private messages, binding numeric user ID + display label, consuming the challenge, and sending a confirmation + quick guide) and verify with tests covering valid pairing, expired/wrong codes, and group/bot rejection
 - [ ] 3.3 Update `TelegramUpdateHandler` to reply to `/help` and `/start` (including `@botusername` command suffixes) from the paired owner with a concise plain-text capture and command guide, and verify with `TelegramRecallTests` / update handler tests
 
 ## 4. Website Settings UI & Documentation
