@@ -90,15 +90,30 @@ The bearer is long-lived and has the `capture` scope. Send `Authorization: Beare
 
 ## Set up the Telegram bot
 
-1. Create a dedicated bot with [@BotFather](https://t.me/BotFather) using `/newbot`. Use `/setjoingroups` to disallow group invites and leave inline mode off.
-2. Send the bot a private message from your owner account. Before starting Violet's poller, call the Telegram Bot API's [`getUpdates`](https://core.telegram.org/bots/api#getupdates) from a trusted HTTPS client and read `message.from.id` on that message. Copy that numeric user ID; usernames, phone numbers, bot IDs, and forwarded sender IDs are rejected. Telegram puts the token in the Bot API URL, so pick a client that omits request URLs and command history.
-3. Inject `TelegramBot__Token` from your deployment's secret manager and set `TelegramBot__OwnerUserId` to the owner's positive decimal user ID in the backend process environment. Restart the backend. Both settings are required; missing or malformed settings leave polling off.
+Create a dedicated bot with [@BotFather](https://t.me/BotFather) using `/newbot`. Use `/setjoingroups` to disallow group invites and leave inline mode off. Only one backend instance should poll with a given bot token. If switching an existing bot from webhooks, remove its webhook with [`deleteWebhook`](https://core.telegram.org/bots/api#deletewebhook) first.
 
-Only one backend instance should poll with a given bot token. If switching an existing bot from webhooks, remove its webhook with [`deleteWebhook`](https://core.telegram.org/bots/api#deletewebhook) first. The worker connects over outbound HTTPS to `api.telegram.org` on port `443` and exposes no inbound port or webhook route. For a container, pass the settings to the app container's environment; setting them in the host shell alone leaves Compose unchanged.
+You can manage the bot from `/settings` (`Owner` mode) or through environment variables (`Deployment` mode). Setting `TelegramBot__OwnerSettings__KeyDirectory` alongside `TelegramBot__Token` or `TelegramBot__OwnerUserId` puts the bot in `Unavailable` mode with `Blocked` status and leaves polling off. For a container, pass these variables to the `app` service's environment; setting them in the host shell alone leaves Compose unchanged.
 
-By default the worker polls `api.telegram.org`. To use a self-hosted [Bot API server](https://github.com/tdlib/telegram-bot-api) instead, or the local stand-in that the stack end-to-end tests run, set `TelegramBot__ApiBaseUrl` to its HTTP(S) origin, such as `http://bot-api:8081`. The worker sends the token in that server's request paths and downloads files from it, so use HTTPS unless the server sits on a private network you trust. A value with a path, query, fragment, or user info leaves polling off.
+### Pair from the website
 
-The worker ignores messages and callbacks unless the configured owner sends them in their private chat with the bot. Edited messages, group and channel updates, and inline-mode callbacks are skipped.
+Leave `TelegramBot__Token` and `TelegramBot__OwnerUserId` unset, and set `TelegramBot__OwnerSettings__KeyDirectory` to an existing absolute path on a dedicated, persistent volume writable by the API, as for the TOTP key ring. ASP.NET Core Data Protection writes its keys there when you save a token so the API can decrypt the ciphertext in PostgreSQL. Restrict access to the directory and back it up separately from the database as a secret. Without this directory, `/settings` cannot store a bot token; if the keys are missing later, status becomes `Blocked` until you restore them or remove the bot.
+
+1. Sign in, open `/settings`, and save the token from BotFather under Telegram bot. Violet verifies the token with Telegram and rejects bots with an active webhook.
+2. Select `Start Pairing`. Open the `t.me` deep link from your Telegram account and tap `Start`, or copy `/start <code>` from the page and send it in a private chat with the bot. Keep the link and code private; both carry the same one-time code, which expires after five minutes.
+3. Confirm that the bot replies in Telegram and `/settings` shows `Running`. Until pairing completes, the bot ignores every message except a valid pairing command in a private chat.
+
+From `/settings` you can rotate the token, unpair the account, or remove the bot without restarting the backend. Saving a new token for the same bot keeps the paired account; saving one for a different bot clears it.
+
+### Set credentials in the environment
+
+Leave `TelegramBot__OwnerSettings__KeyDirectory` unset. Setting either `TelegramBot__Token` or `TelegramBot__OwnerUserId` makes the Telegram section on `/settings` read-only, and polling requires both values.
+
+1. Send the bot a private message from your owner account. Before starting Violet's poller, call the Telegram Bot API's [`getUpdates`](https://core.telegram.org/bots/api#getupdates) from a trusted HTTPS client and read `message.from.id` on that message. Copy that numeric user ID; usernames, phone numbers, bot IDs, and forwarded sender IDs are rejected. Telegram puts the token in the Bot API URL, so pick a client that omits request URLs and command history.
+2. Inject `TelegramBot__Token` from your deployment's secret manager and set `TelegramBot__OwnerUserId` to the owner's positive decimal user ID in the backend process environment. Restart the backend after changing either value, or remove both variables and restart to turn the bot off.
+
+### Use the bot
+
+In the owner's private chat, send `/help` or `/start` for a capture and search guide. The worker ignores messages and callbacks from other senders, edited messages, group and channel updates, and inline-mode callbacks.
 
 With the database and `Ingestion__BlobRoot` configured, send an HTTP(S) link, a photo, or a JPEG, PNG, WebP, or GIF file to save it to Vault. You can also forward a post with a link or image. The bot saves one item per message: an image takes precedence over its caption, and otherwise the first HTTP(S) link is used. Pages use the same destination checks and snapshot settings as [bare URL capture](#bare-url-capture). Photos use the largest size Telegram supplies. Send an image as a file to preserve its original bytes. Image downloads are limited to 16 MiB and are checked before storage.
 
@@ -110,7 +125,11 @@ Capture confirmations and search results offer `Open Original` when a URL is ava
 
 Use `Find Similar` to search using a result's stored image. Tap `Add Tag` and reply directly to the bot's prompt with one tag. `Delete` first asks you to confirm permanent removal. Action buttons last up to 15 minutes; tag replies and delete confirmations last up to five minutes and can be used once. These actions expire on restart; run the search again for fresh buttons. Deletion commits metadata before cleaning up files, and shared files are kept. If the process stops after the commit or cleanup fails twice, unreferenced files may remain.
 
-Polls wait up to 25 seconds for at most 20 updates, with a 35-second HTTP deadline. Transient failures back off from 1 to 30 seconds; a Telegram rate-limit hint can extend the wait to 60 seconds. If Telegram rejects the token, fix the setting and restart. Unset the token and restart to turn polling off. If a token is exposed, revoke it in BotFather and replace it before restarting. Keep it out of source control, command-line arguments, and logs. Leave wire-level logging off for Bot API traffic because request paths carry the token and responses contain messages.
+### Polling and token errors
+
+By default the worker connects over outbound HTTPS to `api.telegram.org` on port `443` and exposes no inbound port or webhook route. To use a self-hosted [Bot API server](https://github.com/tdlib/telegram-bot-api) or the local stand-in that the stack end-to-end tests run, set `TelegramBot__ApiBaseUrl` in the deployment environment to its HTTP(S) origin, such as `http://bot-api:8081`. The API uses that origin for polling, file downloads, and token checks on `/settings`. A value with a path, query, fragment, or user info puts the bot in `Blocked` status and leaves polling off. Bot API URLs include the token and serve file downloads, so use HTTPS unless the server sits on a private network you trust.
+
+Polls wait up to 25 seconds for at most 20 updates, with a 35-second HTTP deadline. Transient failures back off from 1 to 30 seconds; a Telegram rate-limit hint can extend the wait to 60 seconds. If Telegram rejects the token, polling stops and `/settings` shows `Auth error` until you save a new token on `/settings` or replace `TelegramBot__Token` and restart the backend. Revoke an exposed token in BotFather before replacing it. Keep it out of source control, command-line arguments, and logs. Leave wire-level logging off for Bot API traffic because request paths carry the token and responses contain messages.
 
 ## Signed snapshot and media links
 

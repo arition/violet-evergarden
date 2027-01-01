@@ -26,7 +26,9 @@ VIOLET_BLOBS_DIR=/volume1/violet/blobs
 - `VIOLET_BLOBS_DIR` defaults to `deploy/data/blobs` (resolved relative to `deploy/`). On a NAS, set it to an absolute path on mounted storage. Create the directory before starting the app and give the app's user write access: the image runs as UID `1654` (for example, `chown 1654:1654 /volume1/violet/blobs`). Compose mounts it at `/data/blobs` with `create_host_path: false`, so starting `app` fails if the host path is missing instead of creating a directory on the wrong filesystem.
 - `VIOLET_HTTP_PORT` defaults to `8080`. Only `app` publishes a host port, bound to `127.0.0.1`. Put an HTTPS reverse proxy in front of it for remote access.
 
-PostgreSQL stores its data in the Docker-managed `postgres-data` volume (`violet-evergarden_postgres-data` unless overridden with `-p` or `COMPOSE_PROJECT_NAME`), separate from `VIOLET_BLOBS_DIR`. Back up PostgreSQL and the blob directory at the same point in time. If you use TOTP or owner-managed provider keys, also back up the Data Protection key rings in `OwnerAuth__TotpKeyDirectory` and `DeepEnrichment__OwnerSettings__KeyDirectory` separately as secrets. Restore those directories with restricted access before starting the API. Without their keys, the API cannot verify existing TOTP enrollments or decrypt stored provider credentials.
+PostgreSQL stores its data in the Docker-managed `postgres-data` volume (`violet-evergarden_postgres-data` unless overridden with `-p` or `COMPOSE_PROJECT_NAME`), separate from `VIOLET_BLOBS_DIR`. Back up PostgreSQL and the blob directory at the same point in time.
+
+Back up any Data Protection key rings separately as secrets: `OwnerAuth__TotpKeyDirectory` for TOTP, `DeepEnrichment__OwnerSettings__KeyDirectory` for provider keys, and `TelegramBot__OwnerSettings__KeyDirectory` for a Telegram bot token saved in `/settings`. Restore those directories with restricted access before starting the API. Without their keys, the API cannot verify existing TOTP enrollments or decrypt stored credentials.
 
 `postgres` attaches only to the internal `database` network shared with `app` and `migrate`. With the overlay enabled, `renderer` joins the default network alongside `app` so it can serve internal render requests and fetch external pages without exposing a host port or reaching `postgres`.
 
@@ -69,6 +71,8 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d
 Open `http://127.0.0.1:8080/` to check the web workspace and `http://127.0.0.1:8080/api/health` for an HTTP `200` with `Healthy`. This is a liveness check; it does not check the database or inference models.
 
 The API serves the web workspace and `/api` from one origin, so the session cookie stays same-origin and no CORS is needed. Client routes such as `/items/{id}` return the app shell; unknown `/api` paths return `404`. Files under `/assets` are fingerprinted and cached for a year; other files, including the app shell, are revalidated on every load. Configure owner sign-in, the HTTPS origin, and the reverse proxy as described in the [backend README](src/backend/README.md#owner-browser-sessions). Pass other settings from that README, such as `OwnerAuth__Origin` or `TelegramBot__Token`, to the `app` service environment with a Compose override file or your secret manager. Do not add them to the committed Compose files.
+
+To [set up the Telegram bot](src/backend/README.md#set-up-the-telegram-bot) from `/settings`, leave `TelegramBot__Token` and `TelegramBot__OwnerUserId` unset. In a Compose override, bind-mount a dedicated, persistent directory writable by UID `1654` and set `TelegramBot__OwnerSettings__KeyDirectory` to its absolute path inside the container. Save the bot token on `/settings`, select `Start Pairing`, then open the one-time link in Telegram and tap `Start` within five minutes.
 
 To add server-side browser rendering, pass both files in this order. The overlay sets `Renderer__BaseUrl` on `app`.
 
