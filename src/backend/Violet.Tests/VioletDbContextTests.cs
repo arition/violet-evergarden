@@ -49,6 +49,99 @@ public sealed class VioletDbContextTests
         await AssertRejectedAsync(db, PostgresErrorCodes.CheckViolation, cancellationToken);
     }
 
+    /// <summary>Round-trips a pending pairing challenge and paired owner while rejecting a second row.</summary>
+    [Fact]
+    public async Task StoresTelegramBotPairingForOneBot()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var db = PostgresTestDatabase.CreateContext();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var now = DateTimeOffset.UnixEpoch;
+        var settings = new TelegramBotSettings { Revision = 1, UpdatedAt = now };
+        db.TelegramBotSettings.Add(settings);
+        await db.SaveChangesAsync(cancellationToken);
+
+        settings.ProtectedBotToken = [1, 2, 3];
+        settings.BotId = 5_000_000_001;
+        settings.BotUsername = "violet_test_bot";
+        settings.PairingCodeHash = RandomNumberGenerator.GetBytes(SHA256.HashSizeInBytes);
+        settings.PairingExpiresAt = now.AddMinutes(5);
+        settings.Revision++;
+        settings.UpdatedAt = now.AddSeconds(1);
+        await db.SaveChangesAsync(cancellationToken);
+
+        var pending = await db.TelegramBotSettings.AsNoTracking().SingleAsync(cancellationToken);
+        Assert.Equal(TelegramBotSettings.SingletonId, pending.Id);
+        Assert.Equal(settings.ProtectedBotToken, pending.ProtectedBotToken);
+        Assert.Equal(settings.BotId, pending.BotId);
+        Assert.Equal(settings.BotUsername, pending.BotUsername);
+        Assert.Equal(settings.PairingCodeHash, pending.PairingCodeHash);
+        Assert.Equal(settings.PairingExpiresAt, pending.PairingExpiresAt);
+        Assert.Null(pending.OwnerUserId);
+
+        settings.OwnerUserId = 6_000_000_002;
+        settings.OwnerDisplayName = "@owner";
+        settings.OwnerPairedAt = now.AddMinutes(1);
+        settings.PairingCodeHash = null;
+        settings.PairingExpiresAt = null;
+        settings.Revision++;
+        settings.UpdatedAt = now.AddMinutes(1);
+        await db.SaveChangesAsync(cancellationToken);
+
+        var paired = await db.TelegramBotSettings.AsNoTracking().SingleAsync(cancellationToken);
+        Assert.Equal(settings.BotId, paired.BotId);
+        Assert.Equal(settings.OwnerUserId, paired.OwnerUserId);
+        Assert.Equal(settings.OwnerDisplayName, paired.OwnerDisplayName);
+        Assert.Equal(settings.OwnerPairedAt, paired.OwnerPairedAt);
+        Assert.Null(paired.PairingCodeHash);
+        Assert.Null(paired.PairingExpiresAt);
+        Assert.Equal(3, paired.Revision);
+        Assert.Equal(settings.UpdatedAt, paired.UpdatedAt);
+
+        db.ChangeTracker.Clear();
+        db.Add(new TelegramBotSettings { Revision = 1, UpdatedAt = now });
+        await AssertRejectedAsync(db, PostgresErrorCodes.UniqueViolation, cancellationToken);
+    }
+
+    /// <summary>Rejects a non-singleton ID, nonpositive revisions, incomplete bot credentials, and invalid owners.</summary>
+    [Theory]
+    [InlineData(2, 1, false, null, null)]
+    [InlineData(1, 0, false, null, null)]
+    [InlineData(1, -1, false, null, null)]
+    [InlineData(1, 1, true, null, null)]
+    [InlineData(1, 1, false, 42L, null)]
+    [InlineData(1, 1, false, null, 7L)]
+    [InlineData(1, 1, true, 42L, 0L)]
+    [InlineData(1, 1, true, 42L, -1L)]
+    public Task RejectsInvalidTelegramBotSettings(int id, long revision, bool hasProtectedToken, long? botId, long? ownerUserId) =>
+        AssertCheckViolationAsync(new TelegramBotSettings
+        {
+            Id = id,
+            Revision = revision,
+            ProtectedBotToken = hasProtectedToken ? [1] : null,
+            BotId = botId,
+            OwnerUserId = ownerUserId,
+            UpdatedAt = DateTimeOffset.UnixEpoch,
+        });
+
+    /// <summary>Requires a configured bot, a 32-byte code digest, and an expiry on pending pairing challenges.</summary>
+    [Theory]
+    [InlineData(false, SHA256.HashSizeInBytes, true)]
+    [InlineData(true, null, true)]
+    [InlineData(true, SHA256.HashSizeInBytes, false)]
+    [InlineData(true, SHA256.HashSizeInBytes - 1, true)]
+    [InlineData(true, SHA256.HashSizeInBytes + 1, true)]
+    public Task RejectsInvalidTelegramPairingChallenge(bool hasBot, int? codeHashLengthBytes, bool hasExpiry) =>
+        AssertCheckViolationAsync(new TelegramBotSettings
+        {
+            Revision = 1,
+            ProtectedBotToken = hasBot ? [1] : null,
+            BotId = hasBot ? 42 : null,
+            PairingCodeHash = codeHashLengthBytes is int length ? new byte[length] : null,
+            PairingExpiresAt = hasExpiry ? DateTimeOffset.UnixEpoch.AddMinutes(5) : null,
+            UpdatedAt = DateTimeOffset.UnixEpoch,
+        });
+
     /// <summary>Checks capture expiry, asset reuse, and protection of media still in use.</summary>
     [Fact]
     public async Task KeepsSharedAssetAfterDeletingStreamCapture()
@@ -255,6 +348,16 @@ public sealed class VioletDbContextTests
         var values = new float[dimensions];
         values[axis] = 1;
         return new Vector(values);
+    }
+
+    /// <summary>Checks that PostgreSQL rejects the settings row under a check constraint inside a rolled-back transaction.</summary>
+    private static async Task AssertCheckViolationAsync(TelegramBotSettings settings)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var db = PostgresTestDatabase.CreateContext();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        db.Add(settings);
+        await AssertRejectedAsync(db, PostgresErrorCodes.CheckViolation, cancellationToken);
     }
 
     /// <summary>Checks that PostgreSQL rejected the write for the expected reason.</summary>

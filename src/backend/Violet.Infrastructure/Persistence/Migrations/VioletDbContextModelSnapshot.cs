@@ -770,6 +770,68 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.TelegramBotSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<long?>("BotId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("bot_id");
+
+                    b.Property<string>("BotUsername")
+                        .HasColumnType("text")
+                        .HasColumnName("bot_username");
+
+                    b.Property<string>("OwnerDisplayName")
+                        .HasColumnType("text")
+                        .HasColumnName("owner_display_name");
+
+                    b.Property<DateTimeOffset?>("OwnerPairedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("owner_paired_at");
+
+                    b.Property<long?>("OwnerUserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("owner_user_id");
+
+                    b.Property<byte[]>("PairingCodeHash")
+                        .HasColumnType("bytea")
+                        .HasColumnName("pairing_code_hash");
+
+                    b.Property<DateTimeOffset?>("PairingExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("pairing_expires_at");
+
+                    b.Property<byte[]>("ProtectedBotToken")
+                        .HasColumnType("bytea")
+                        .HasColumnName("protected_bot_token");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("revision");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("telegram_bot_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_telegram_bot_settings_owner", "owner_user_id IS NULL OR (owner_user_id > 0 AND bot_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_telegram_bot_settings_pairing", "(pairing_code_hash IS NULL) = (pairing_expires_at IS NULL) AND\n(pairing_code_hash IS NULL OR octet_length(pairing_code_hash) = 32) AND\n(pairing_code_hash IS NULL OR bot_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_telegram_bot_settings_revision", "revision > 0");
+
+                            t.HasCheckConstraint("ck_telegram_bot_settings_singleton", "id = 1");
+
+                            t.HasCheckConstraint("ck_telegram_bot_settings_token", "(protected_bot_token IS NULL) = (bot_id IS NULL)");
+                        });
+                });
+
             modelBuilder.Entity("Violet.Infrastructure.Persistence.Entities.TextEmbedding", b =>
                 {
                     b.Property<Guid>("Id")

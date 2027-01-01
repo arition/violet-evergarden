@@ -2,7 +2,7 @@
 
 ## 1. Persistence & Encrypted Key Ring
 
-- [ ] 1.1 Add the singleton `TelegramBotSettings` entity (`telegram_bot_settings` table with check constraints for token/bot identity, paired owner, and 32-byte pairing code hash/expiry) to `VioletDbContext`, generate the EF Core migration, and verify with `dotnet test` covering `VioletDbContextTests` schema/constraint assertions
+- [x] 1.1 Add the singleton `TelegramBotSettings` entity (`telegram_bot_settings` table with check constraints for token/bot identity, paired owner, and 32-byte pairing code hash/expiry) to `VioletDbContext`, generate the EF Core migration, and verify with `dotnet test` covering `VioletDbContextTests` schema/constraint assertions
 - [ ] 1.2 Implement `TelegramBotKeyRing` (reading `TelegramBot:OwnerSettings:KeyDirectory`, enforcing absolute path and persisted `key-*.xml` files without ephemeral fallback, protecting/unprotecting bot tokens with Data Protection) and verify with unit tests covering available, missing, and emptied key directories
 
 ## 2. Settings Service, Validation & Owner Endpoints

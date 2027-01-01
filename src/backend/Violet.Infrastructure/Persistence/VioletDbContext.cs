@@ -36,6 +36,9 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
     /// <summary>Key-value instance configuration (<c>system_settings</c>).</summary>
     public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
 
+    /// <summary>The owner's Telegram bot and pairing state (<c>telegram_bot_settings</c>).</summary>
+    internal DbSet<TelegramBotSettings> TelegramBotSettings => Set<TelegramBotSettings>();
+
     /// <summary>Captured webpages and standalone images (<c>items</c>).</summary>
     public DbSet<Item> Items => Set<Item>();
 
@@ -77,6 +80,7 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
     {
         modelBuilder.HasPostgresExtension("vector");
         ConfigureOwner(modelBuilder);
+        ConfigureTelegramBot(modelBuilder);
         ConfigureCaptures(modelBuilder);
         ConfigureCuration(modelBuilder);
         ConfigureEnrichment(modelBuilder);
@@ -148,6 +152,35 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         setting.HasKey(x => x.Key);
         setting.Property(x => x.Key).HasColumnName("key");
         setting.Property(x => x.Value).HasColumnName("value").HasColumnType("jsonb");
+    }
+
+    /// <summary>Maps the saved bot credentials, paired account and pending pairing challenge.</summary>
+    private static void ConfigureTelegramBot(ModelBuilder modelBuilder)
+    {
+        var settings = modelBuilder.Entity<TelegramBotSettings>();
+        settings.ToTable("telegram_bot_settings", table =>
+        {
+            table.HasCheckConstraint("ck_telegram_bot_settings_singleton", $"id = {Entities.TelegramBotSettings.SingletonId}");
+            table.HasCheckConstraint("ck_telegram_bot_settings_revision", "revision > 0");
+            table.HasCheckConstraint("ck_telegram_bot_settings_token", "(protected_bot_token IS NULL) = (bot_id IS NULL)");
+            table.HasCheckConstraint("ck_telegram_bot_settings_owner", "owner_user_id IS NULL OR (owner_user_id > 0 AND bot_id IS NOT NULL)");
+            table.HasCheckConstraint("ck_telegram_bot_settings_pairing", """
+                (pairing_code_hash IS NULL) = (pairing_expires_at IS NULL) AND
+                (pairing_code_hash IS NULL OR octet_length(pairing_code_hash) = 32) AND
+                (pairing_code_hash IS NULL OR bot_id IS NOT NULL)
+                """);
+        });
+        settings.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        settings.Property(x => x.Revision).HasColumnName("revision");
+        settings.Property(x => x.ProtectedBotToken).HasColumnName("protected_bot_token");
+        settings.Property(x => x.BotId).HasColumnName("bot_id");
+        settings.Property(x => x.BotUsername).HasColumnName("bot_username");
+        settings.Property(x => x.OwnerUserId).HasColumnName("owner_user_id");
+        settings.Property(x => x.OwnerDisplayName).HasColumnName("owner_display_name");
+        settings.Property(x => x.OwnerPairedAt).HasColumnName("owner_paired_at");
+        settings.Property(x => x.PairingCodeHash).HasColumnName("pairing_code_hash");
+        settings.Property(x => x.PairingExpiresAt).HasColumnName("pairing_expires_at");
+        settings.Property(x => x.UpdatedAt).HasColumnName("updated_at");
     }
 
     /// <summary>Maps capture metadata and shared assets, including their search indexes.</summary>
