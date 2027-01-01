@@ -5,6 +5,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import CaptureSettingsForm from '@/components/settings/CaptureSettingsForm.vue'
 import PairedDeviceList from '@/components/settings/PairedDeviceList.vue'
 import ProviderSettingsForm from '@/components/settings/ProviderSettingsForm.vue'
+import TelegramBotSettingsForm from '@/components/settings/TelegramBotSettingsForm.vue'
 import WorkspaceHeader from '@/components/WorkspaceHeader.vue'
 import { readLibraryReturnPath } from '@/lib/libraryView'
 import { Separator } from '@/components/ui/separator'
@@ -49,6 +50,8 @@ function returnToSignIn() {
       <CaptureSettingsForm @session-ended="returnToSignIn" />
       <Separator />
       <ProviderSettingsForm @session-ended="returnToSignIn" />
+      <Separator />
+      <TelegramBotSettingsForm @session-ended="returnToSignIn" />
       <Separator />
       <PairedDeviceList @session-ended="returnToSignIn" />
     </main>

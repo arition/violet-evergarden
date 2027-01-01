@@ -1,18 +1,17 @@
 import { flushPromises } from '@vue/test-utils'
-import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PairedDevice, ProviderSettingsView } from '@/lib/settingsApi'
+import type { PairedDevice } from '@/lib/settingsApi'
+import { mountAppAt, sessionActive, sessionMissing, stubSecureContext } from '@/test/authApp'
+import { buttonNamed, openDialog, requestsTo } from '@/test/libraryApp'
 import {
-  mountAppAt,
-  sessionActive,
-  sessionMissing,
-  stubAuthApi,
-  stubSecureContext,
-} from '@/test/authApp'
-import type { RecordedRequest, StubRoutes } from '@/test/authApp'
-import { buttonNamed } from '@/test/libraryApp'
+  controlLabelled,
+  dialogButton,
+  providerPath,
+  providerView,
+  sectionNamed,
+  stubSettings,
+} from '@/test/settingsApp'
 
-const providerPath = '/api/auth/deep-enrichment/settings'
 const hostedBase = 'https://models.example.test/v1/'
 const localBase = 'http://localhost:11434/v1/'
 
@@ -29,68 +28,6 @@ const desktop: PairedDevice = {
   scopes: ['capture'],
   createdAt: '2026-02-01T12:00:00Z',
   revokedAt: null,
-}
-
-/** Provider settings with nothing configured, managed by the deployment unless overridden. */
-function providerView(overrides: Partial<ProviderSettingsView> = {}): ProviderSettingsView {
-  return {
-    management: 'Deployment',
-    status: 'Off',
-    revision: null,
-    lastRebuildAt: null,
-    canStoreApiKeys: false,
-    allowedBaseUrls: [],
-    vision: null,
-    embeddings: null,
-    sendsSearchQueries: false,
-    ...overrides,
-  }
-}
-
-/** Stubs every route the settings screen reads, letting a test replace any of them. */
-function stubSettings(routes: StubRoutes) {
-  return stubAuthApi({
-    'GET /api/auth/session': sessionActive,
-    'GET /api/settings': {
-      status: 200,
-      json: { streamTtlDays: 30, visualSnapshotsEnabled: false },
-    },
-    [`GET ${providerPath}`]: { status: 200, json: providerView() },
-    'GET /api/auth/devices': { status: 200, json: [] },
-    ...routes,
-  })
-}
-
-/** Finds the control a visible label names. */
-function controlLabelled(wrapper: VueWrapper, text: string) {
-  const label = wrapper.findAll('label').find((candidate) => candidate.text().trim() === text)
-  const id = label?.attributes('for')
-  if (id === undefined) throw new Error(`No label named ${text}`)
-  return wrapper.get<HTMLInputElement>(`[id="${id}"]`)
-}
-
-/** Finds the form inside the section with this heading. */
-function sectionForm(wrapper: VueWrapper, heading: string) {
-  const section = wrapper
-    .findAll('section')
-    .find((candidate) => candidate.find('h2').exists() && candidate.get('h2').text() === heading)
-  if (section === undefined) throw new Error(`No section named ${heading}`)
-  return section
-}
-
-/** Finds a button in the open dialog, which renders outside the app's root element. */
-function dialogButton(name: string): HTMLButtonElement {
-  const dialog = document.querySelector('[role="alertdialog"]')
-  const button = Array.from(dialog?.querySelectorAll('button') ?? []).find(
-    (candidate) => candidate.textContent?.trim() === name,
-  )
-  if (button === undefined) throw new Error(`No dialog button named ${name}`)
-  return button
-}
-
-/** Requests to one path, in order. */
-function requestsTo(requests: RecordedRequest[], method: string, path: string) {
-  return requests.filter((request) => request.method === method && request.path === path)
 }
 
 describe('SettingsView', () => {
@@ -120,7 +57,7 @@ describe('SettingsView', () => {
 
     await days.setValue('7')
     await screenshots.trigger('click')
-    await sectionForm(wrapper, 'Capture').get('form').trigger('submit')
+    await sectionNamed(wrapper, 'Capture').get('form').trigger('submit')
     await flushPromises()
 
     expect(requestsTo(requests, 'PUT', '/api/settings').map((request) => request.body)).toEqual([
@@ -148,7 +85,7 @@ describe('SettingsView', () => {
 
     const days = controlLabelled(wrapper, 'Keep Stream captures for (days)')
     await days.setValue('0')
-    await sectionForm(wrapper, 'Capture').get('form').trigger('submit')
+    await sectionNamed(wrapper, 'Capture').get('form').trigger('submit')
     await flushPromises()
 
     expect(wrapper.text()).toContain('Enter a whole number of days from 1 to 3,650.')
@@ -172,16 +109,14 @@ describe('SettingsView', () => {
 
     await buttonNamed(wrapper, `Revoke ${laptop.name}`, { exact: true }).trigger('click')
     await flushPromises()
-    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
-      `Revoke ${laptop.name}?`,
-    )
-    dialogButton('Keep Device').click()
+    expect(openDialog('alertdialog').text()).toContain(`Revoke ${laptop.name}?`)
+    await dialogButton('Keep Device').trigger('click')
     await flushPromises()
     expect(requests.some((request) => request.path.endsWith('/revoke'))).toBe(false)
 
     await buttonNamed(wrapper, `Revoke ${laptop.name}`, { exact: true }).trigger('click')
     await flushPromises()
-    dialogButton('Revoke Device').click()
+    await dialogButton('Revoke Device').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('1 of 2 devices are active.'))
 
     const revocations = requests.filter((request) => request.path.endsWith('/revoke'))
@@ -190,7 +125,7 @@ describe('SettingsView', () => {
     ])
     expect(revocations[0]!.body).toBeUndefined()
     expect(wrapper.text()).toContain(`${laptop.name} was revoked. It can no longer save captures.`)
-    const rows = wrapper.findAll('li')
+    const rows = sectionNamed(wrapper, 'Paired devices').findAll('li')
     expect(rows[0]!.text()).toContain('Revoked')
     expect(rows[0]!.findAll('button')).toHaveLength(0)
     expect(rows[1]!.text()).toContain('Active')
@@ -208,7 +143,7 @@ describe('SettingsView', () => {
 
     await buttonNamed(wrapper, `Revoke ${laptop.name}`, { exact: true }).trigger('click')
     await flushPromises()
-    dialogButton('Revoke Device').click()
+    await dialogButton('Revoke Device').trigger('click')
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
     expect(router.currentRoute.value.query).toEqual({ next: '/settings' })
   })
@@ -252,7 +187,7 @@ describe('SettingsView', () => {
     expect(wrapper.get('button[aria-label="Show API key"]').attributes('aria-pressed')).toBe(
       'false',
     )
-    await sectionForm(wrapper, 'AI enrichment').get('form').trigger('submit')
+    await sectionNamed(wrapper, 'AI enrichment').get('form').trigger('submit')
     await flushPromises()
 
     expect(requestsTo(requests, 'PUT', providerPath).map((request) => request.body)).toEqual([
@@ -295,7 +230,7 @@ describe('SettingsView', () => {
     await controlLabelled(wrapper, 'Use a provider for text embeddings').trigger('click')
     await flushPromises()
     await controlLabelled(wrapper, 'Dimensions').setValue('5000')
-    await sectionForm(wrapper, 'AI enrichment').get('form').trigger('submit')
+    await sectionNamed(wrapper, 'AI enrichment').get('form').trigger('submit')
     await flushPromises()
 
     expect(wrapper.text()).toContain('Enter the model name the provider expects.')
