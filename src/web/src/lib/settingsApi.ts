@@ -134,3 +134,85 @@ export function listPairedDevices(): Promise<OwnerApiResponse<PairedDevice[]>> {
 export function revokePairedDevice(deviceId: string): Promise<OwnerApiResponse> {
   return callAuthApi(`/api/auth/devices/${encodeURIComponent(deviceId)}/revoke`)
 }
+
+/** Where the server takes Telegram bot settings from. */
+export type TelegramBotManagement = 'Deployment' | 'Owner' | 'Unavailable'
+
+/** Live state of the Telegram bot on the server. */
+export type TelegramBotStatus = 'Off' | 'AwaitingPairing' | 'Running' | 'AuthError' | 'Blocked'
+
+/**
+ * `GET /api/auth/telegram/settings`. The server reports only whether it holds a bot token and
+ * when a pairing code expires, never the token or the code.
+ */
+export interface TelegramBotSettingsView {
+  management: TelegramBotManagement
+  status: TelegramBotStatus
+  /** Whether the owner can save a bot token; requires owner mode, key storage and a valid Bot API origin. */
+  canStoreBotToken: boolean
+  hasBotToken: boolean
+  /** Bot username without `@`, or `null` when no bot is configured or its username is unavailable. */
+  botUsername: string | null
+  isPaired: boolean
+  /** Paired Telegram account label in owner mode, or `null` when unpaired or set by deployment. */
+  ownerDisplayName: string | null
+  /** When the Telegram account was paired in owner mode, or `null`. */
+  ownerPairedAt: string | null
+  /** When the pending pairing code expires, or `null` when no unexpired code exists. */
+  pairingExpiresAt: string | null
+  /** Whether signed snapshot and image links are configured, so the bot can offer those buttons. */
+  signedLinksEnabled: boolean
+}
+
+/** One-time challenge from `POST /api/auth/telegram/pairing`; the server never returns `code` again. */
+export interface TelegramPairingChallenge {
+  /** Code the owner sends to the bot in a private chat as `/start <code>`. */
+  code: string
+  /** `t.me` link that opens the bot with the code filled in. */
+  deepLink: string
+  expiresAt: string
+  /** Updated settings view after starting the challenge. */
+  settings: TelegramBotSettingsView
+}
+
+/** Reads the Telegram bot settings and live polling status. */
+export function readTelegramSettings(): Promise<OwnerApiResponse<TelegramBotSettingsView>> {
+  return callAuthApi<TelegramBotSettingsView>('/api/auth/telegram/settings', { method: 'GET' })
+}
+
+/**
+ * Verifies a bot token with Telegram and saves it. `200` returns the updated settings; rotating
+ * the token for the same bot keeps the paired account, while switching bots clears it. The server
+ * refuses with `400`, `409` or `503` and a problem detail that never repeats the token.
+ */
+export function saveTelegramBotToken(
+  token: string,
+): Promise<OwnerApiResponse<TelegramBotSettingsView>> {
+  return callAuthApi<TelegramBotSettingsView>('/api/auth/telegram/token', {
+    method: 'PUT',
+    json: { token },
+  })
+}
+
+/** Removes the bot token, paired account and any pending pairing code. `200` returns the updated settings. */
+export function removeTelegramBot(): Promise<OwnerApiResponse<TelegramBotSettingsView>> {
+  return callAuthApi<TelegramBotSettingsView>('/api/auth/telegram/token', { method: 'DELETE' })
+}
+
+/**
+ * Starts pairing with a new five-minute code, replacing any pending one. `409` means the bot is
+ * outside owner mode, an account is already paired, or no usable bot token with a username is saved.
+ */
+export function startTelegramPairing(): Promise<OwnerApiResponse<TelegramPairingChallenge>> {
+  return callAuthApi<TelegramPairingChallenge>('/api/auth/telegram/pairing')
+}
+
+/** Cancels any pending pairing code. `200` returns the updated settings. */
+export function cancelTelegramPairing(): Promise<OwnerApiResponse<TelegramBotSettingsView>> {
+  return callAuthApi<TelegramBotSettingsView>('/api/auth/telegram/pairing', { method: 'DELETE' })
+}
+
+/** Disconnects the paired Telegram account while keeping the bot token. `200` returns the updated settings. */
+export function unpairTelegramOwner(): Promise<OwnerApiResponse<TelegramBotSettingsView>> {
+  return callAuthApi<TelegramBotSettingsView>('/api/auth/telegram/owner', { method: 'DELETE' })
+}

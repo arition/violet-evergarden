@@ -18,7 +18,7 @@
 
 ## 4. Website Settings UI & Documentation
 
-- [ ] 4.1 Add typed Telegram bot settings and pairing API helpers (`readTelegramSettings`, `saveTelegramBotToken`, `removeTelegramBot`, `startTelegramPairing`, `cancelTelegramPairing`, `unpairTelegramOwner`) to `src/web/src/lib/settingsApi.ts` and verify with TypeScript type-checking (`pnpm --dir src/web run type-check`)
+- [x] 4.1 Add typed Telegram bot settings and pairing API helpers (`readTelegramSettings`, `saveTelegramBotToken`, `removeTelegramBot`, `startTelegramPairing`, `cancelTelegramPairing`, `unpairTelegramOwner`) to `src/web/src/lib/settingsApi.ts` and verify with TypeScript type-checking (`pnpm --dir src/web run type-check`)
 - [ ] 4.2 Build `src/web/src/components/settings/TelegramBotSettingsForm.vue` and mount it in `src/web/src/views/SettingsView.vue` with live status badge, Owner-mode BotFather checklist, token save/rotate/remove controls, one-time pairing card (`t.me` deep link, copyable `/start <code>`, countdown timer, status polling), Deployment-mode read-only view, and shared usage guide with `SignedLinks__SigningKey` hint; verify with Vue component tests (`pnpm --dir src/web run test:unit`)
 - [ ] 4.3 Document `TelegramBot__OwnerSettings__KeyDirectory` and website-managed Telegram pairing in `src/backend/README.md`, `README.md`, and `deploy/docker-compose.yml` comments, and verify documented env-var names match backend configuration keys
 
