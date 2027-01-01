@@ -3,7 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Violet.Api;
 
-/// <summary>Registers the outbound Telegram transport and update pipeline.</summary>
+/// <summary>Registers Telegram bot key storage and the outbound polling pipeline.</summary>
 internal static class TelegramBotServices
 {
     internal const string HttpClientName = "TelegramBot";
@@ -32,6 +32,7 @@ internal static class TelegramBotServices
                 CertificateChainPolicy = new X509ChainPolicy { DisableCertificateDownloads = true },
             },
         });
+        services.AddSingleton<ITelegramBotKeyRing, TelegramBotKeyRing>();
         services.AddScoped<TelegramUpdateAttempt>();
         services.AddSingleton<TelegramOwnerAllowlist>();
         services.AddSingleton<TelegramActionState>();
