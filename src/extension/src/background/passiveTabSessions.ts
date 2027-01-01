@@ -3,6 +3,7 @@ import type { Browser } from 'wxt/browser'
 import { decodeBase64 } from '@/lib/base64'
 import type { QueuedCapture } from '@/lib/captureContract'
 import { sanitizeCaptureUrl, selectCanonicalPageUrl } from '@/lib/captureUrl'
+import type { CurrentTabSessionProgress } from '@/lib/extensionStatus'
 import type { PassiveCaptureDecision } from '@/lib/passiveCapturePolicy'
 import { maxPassiveImageBytes } from '@/lib/passiveObservation'
 import type {
@@ -27,13 +28,21 @@ export interface PassiveCaptureGate {
   queueCapture(capture: QueuedCapture, expected: OutboxBinding): Promise<{ ok: boolean }>
 }
 
-/** One running observer: the document it lives in and what it may capture. */
+/** Per-route capture progress for a running observer session. */
+interface RouteProgress {
+  url: string
+  hasPageCapture: boolean
+  imagesCaptured: number
+}
+
+/** One running observer: the document it lives in, its allowed mode, and current-route progress. */
 interface PassiveSession {
   id: string
   binding: OutboxBinding
   /** Chromium's ID of the document the observer runs in. Firefox does not report one. */
   documentId: string | undefined
   mode: Exclude<PassiveObservationMode, 'none'>
+  route: RouteProgress
 }
 
 /** Most image hashes remembered per background run, so one image is queued once per page. */
@@ -153,6 +162,21 @@ export class PassiveTabSessions {
   }
 
   /**
+   * Returns current-route capture progress for `tabId` when an active observer session matches
+   * `currentUrl`, or null otherwise. Progress is kept in memory only and resets on worker restart.
+   */
+  progressFor(tabId: number, currentUrl: string | undefined): CurrentTabSessionProgress | null {
+    const session = this.sessions.get(tabId)
+    if (session === undefined || currentUrl === undefined || session.route.url !== currentUrl) {
+      return null
+    }
+    return {
+      phase: session.route.hasPageCapture ? 'captured' : 'observing',
+      imagesCaptured: session.route.imagesCaptured,
+    }
+  }
+
+  /**
    * Answers a request from an observer. The sender must be this extension's content script in
    * a tab's top frame, at the URL the request names. Every request re-checks the tab; page and
    * image captures also need the session the background issued to that same document.
@@ -178,6 +202,7 @@ export class PassiveTabSessions {
         binding: bindingOf(connection),
         documentId: sender.documentId,
         mode,
+        route: createRouteProgress(requestUrl),
       }
       this.sessions.set(tabId, session)
       return { capture: mode, sessionId: session.id, queued: false }
@@ -219,13 +244,26 @@ export class PassiveTabSessions {
       return { capture: policy, sessionId: session.id, queued: false }
     }
     session.mode = mode
-    const mayQueue =
+    // `evaluateDocument` confirmed `requestUrl` matches `tab.url`, so any change is a route transition.
+    if (requestUrl !== session.route.url) {
+      session.route = createRouteProgress(requestUrl)
+    }
+    const canQueue =
       prepared !== null && (request.type === 'passive/page' || mode === 'pages-and-images')
-    const queued = mayQueue && (await this.gate.queueCapture(prepared.capture, session.binding)).ok
-    if (queued && prepared.imageKey !== null) {
+    const isQueued =
+      canQueue && (await this.gate.queueCapture(prepared.capture, session.binding)).ok
+    if (isQueued && prepared.imageKey !== null) {
       this.rememberImage(prepared.imageKey)
     }
-    return { capture: mode, sessionId: session.id, queued }
+    // Another request may have moved the session to a newer route while this capture was queued.
+    if (isQueued && this.sessions.get(tabId) === session && session.route.url === requestUrl) {
+      if (request.type === 'passive/page') {
+        session.route.hasPageCapture = true
+      } else {
+        session.route.imagesCaptured += 1
+      }
+    }
+    return { capture: mode, sessionId: session.id, queued: isQueued }
   }
 
   /**
@@ -347,6 +385,11 @@ export class PassiveTabSessions {
 }
 
 const stopped: PassiveSessionReply = { capture: 'none', queued: false }
+
+/** Creates initial zeroed capture progress for `url`. */
+function createRouteProgress(url: string): RouteProgress {
+  return { url, hasPageCapture: false, imagesCaptured: 0 }
+}
 
 /** The origin of a URL, or null when it cannot be parsed. */
 function originOf(url: string): string | null {

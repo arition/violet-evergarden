@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { browser } from 'wxt/browser'
+import type { Browser } from 'wxt/browser'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
+import type { BackgroundService } from '@/background/backgroundService'
+import { encodeBase64 } from '@/lib/base64'
 import { isBackgroundRequest } from '@/lib/backgroundMessages'
+import type { PassiveContentRequest } from '@/lib/passiveObservation'
 import { maxDomainRules } from '@/lib/passiveCapturePolicy'
 import { BackgroundHarness, serverOrigin } from '@/test/backgroundHarness'
 
@@ -236,11 +241,227 @@ describe('passive capture settings requests', () => {
   })
 
   it.each([
+    { type: 'tab/status', tabId: 'seven' },
     { type: 'passive/set-paused', paused: 'yes' },
     { type: 'passive/set-rule', domain: 'example.com', mode: 'allow' },
     { type: 'passive/set-rule', mode: 'block' },
     { type: 'passive/remove-rule', domain: 42 },
   ])('rejects the malformed message %j', (message) => {
     expect(isBackgroundRequest(message)).toBe(false)
+  })
+})
+
+/** Synthetic PNG bytes: the PNG signature followed by filler. */
+const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+
+/**
+ * Opens a loaded tab as the active tab of a focused window and returns helpers that send
+ * observer requests from its top frame with the sender metadata the browser attaches.
+ */
+async function openObservedTab(service: BackgroundService, url: string, isIncognito = false) {
+  const browserWindow = await fakeBrowser.windows.create({ focused: true })
+  const tab = await fakeBrowser.tabs.create({ url, active: true, windowId: browserWindow?.id })
+  const tabId = tab.id ?? -1
+  await fakeBrowser.tabs.update(tabId, {
+    status: 'complete',
+    incognito: isIncognito,
+  } as Browser.tabs.UpdateProperties)
+  if (!vi.isMockFunction(fakeBrowser.windows.get)) {
+    const getWindow = fakeBrowser.windows.get.bind(fakeBrowser.windows)
+    vi.spyOn(fakeBrowser.windows, 'get').mockImplementation((async (windowId: number) => {
+      const found = await getWindow(windowId)
+      return found === undefined ? undefined : { ...found, focused: true }
+    }) as never)
+  }
+  const sender = (): Browser.runtime.MessageSender => ({
+    id: browser.runtime.id,
+    tab: { id: tabId } as Browser.tabs.Tab,
+    frameId: 0,
+    documentId: 'document-1',
+    url,
+  })
+  let sessionId = ''
+  let imageCount = 0
+  const send = async (request: PassiveContentRequest) => {
+    const reply = await service.passiveTabs.handleRequest(request, sender())
+    if ('sessionId' in reply) {
+      sessionId = reply.sessionId
+    }
+    return reply
+  }
+  return {
+    tabId,
+    /** Requests the tab's status as the popup does. */
+    readStatus: async () => (await service.handleRequest({ type: 'tab/status', tabId })).tabStatus,
+    hello: (pageUrl = url) => send({ type: 'passive/hello', url: pageUrl }),
+    /** Moves the tab to another route via the History API and reports the route check. */
+    navigate: async (pageUrl: string) => {
+      await fakeBrowser.tabs.update(tabId, { url: pageUrl })
+      return send({ type: 'passive/check', sessionId, url: pageUrl })
+    },
+    capturePage: (pageUrl: string) =>
+      send({
+        type: 'passive/page',
+        sessionId,
+        url: pageUrl,
+        canonicalUrl: null,
+        title: 'Synthetic page',
+        readableMarkdown: 'Synthetic readable text.',
+      }),
+    captureImage: (pageUrl: string) => {
+      imageCount += 1
+      return send({
+        type: 'passive/image',
+        sessionId,
+        pageUrl,
+        canonicalPageUrl: null,
+        title: 'Synthetic page',
+        imageUrl: `https://news.example.com/media/${imageCount}.png`,
+        bytes: encodeBase64(new Uint8Array([...pngBytes, imageCount])),
+      })
+    },
+  }
+}
+
+describe('current tab status', () => {
+  it('reports observing, then captured with the viewport image count, and resets on a new route', async () => {
+    const service = await pairedService()
+    harness.grantWebsiteAccess()
+    const url = 'https://news.example.com/articles/1'
+    const tab = await openObservedTab(service, url)
+
+    expect(await tab.readStatus()).toEqual({
+      tabId: tab.tabId,
+      capture: 'pages-and-images',
+      host: 'news.example.com',
+      effectiveRule: null,
+      exactHostRule: null,
+      progress: null,
+    })
+
+    await tab.hello()
+    expect(await tab.readStatus()).toMatchObject({
+      progress: { phase: 'observing', imagesCaptured: 0 },
+    })
+
+    expect((await tab.capturePage(url)).queued).toBe(true)
+    expect((await tab.captureImage(url)).queued).toBe(true)
+    expect((await tab.captureImage(url)).queued).toBe(true)
+    expect(await tab.readStatus()).toMatchObject({
+      progress: { phase: 'captured', imagesCaptured: 2 },
+    })
+
+    const nextRoute = 'https://news.example.com/articles/2'
+    await tab.navigate(nextRoute)
+    expect(await tab.readStatus()).toMatchObject({
+      progress: { phase: 'observing', imagesCaptured: 0 },
+    })
+    await tab.captureImage(nextRoute)
+    expect(await tab.readStatus()).toMatchObject({
+      progress: { phase: 'observing', imagesCaptured: 1 },
+    })
+  })
+
+  it('counts only captures that reached the outbox', async () => {
+    const service = await pairedService()
+    harness.grantWebsiteAccess()
+    await service.handleRequest({
+      type: 'passive/set-rule',
+      domain: 'news.example.com',
+      mode: 'pages-only',
+    })
+    const url = 'https://news.example.com/articles/1'
+    const tab = await openObservedTab(service, url)
+    await tab.hello()
+
+    expect((await tab.captureImage(url)).queued).toBe(false)
+
+    expect(await tab.readStatus()).toMatchObject({
+      capture: 'pages',
+      effectiveRule: { domain: 'news.example.com', mode: 'pages-only' },
+      exactHostRule: { domain: 'news.example.com', mode: 'pages-only' },
+      progress: { phase: 'observing', imagesCaptured: 0 },
+    })
+  })
+
+  it('reports an inherited rule separately from a rule on the exact host', async () => {
+    const service = await pairedService()
+    harness.grantWebsiteAccess()
+    await service.handleRequest({ type: 'passive/set-rule', domain: 'example.com', mode: 'block' })
+    await service.handleRequest({
+      type: 'passive/set-rule',
+      domain: 'news.example.com',
+      mode: 'always-stream',
+    })
+    const tab = await openObservedTab(service, 'https://news.example.com/')
+
+    expect(await tab.readStatus()).toEqual({
+      tabId: tab.tabId,
+      capture: 'none',
+      reason: 'blocked-domain',
+      host: 'news.example.com',
+      effectiveRule: { domain: 'example.com', mode: 'block' },
+      exactHostRule: { domain: 'news.example.com', mode: 'always-stream' },
+    })
+  })
+
+  it('reports not-paired before pairing', async () => {
+    const { service } = await harness.start()
+    harness.grantWebsiteAccess()
+    const tab = await openObservedTab(service, 'https://news.example.com/')
+
+    expect(await tab.readStatus()).toMatchObject({
+      capture: 'none',
+      reason: 'not-paired',
+      host: 'news.example.com',
+    })
+  })
+
+  it.each([
+    ['a private window', 'https://news.example.com/', true, 'private-tab', 'news.example.com'],
+    ['a browser page', 'chrome://settings/', false, 'unsupported-url', null],
+    [
+      'a bank',
+      'https://online.examplebank.com/accounts',
+      false,
+      'banking',
+      'online.examplebank.com',
+    ],
+    ['a sign-in page', 'https://example.com/login', false, 'sign-in', 'example.com'],
+  ])('reports why %s is skipped', async (_name, url, isIncognito, reason, host) => {
+    const service = await pairedService()
+    harness.grantWebsiteAccess()
+    const tab = await openObservedTab(service, url, isIncognito)
+
+    expect(await tab.readStatus()).toEqual({
+      tabId: tab.tabId,
+      capture: 'none',
+      reason,
+      host,
+      effectiveRule: null,
+      exactHostRule: null,
+    })
+  })
+
+  it('reports paused first and missing website access when policy otherwise allows the page', async () => {
+    const service = await pairedService()
+    const tab = await openObservedTab(service, 'https://news.example.com/')
+
+    expect(await tab.readStatus()).toMatchObject({
+      capture: 'none',
+      reason: 'website-access-missing',
+    })
+
+    await service.handleRequest({ type: 'passive/set-paused', paused: true })
+    expect(await tab.readStatus()).toMatchObject({ capture: 'none', reason: 'paused' })
+  })
+
+  it('returns null tabStatus when the tab does not exist', async () => {
+    const service = await pairedService()
+
+    const reply = await service.handleRequest({ type: 'tab/status', tabId: 4242 })
+
+    expect(reply.tabStatus).toBeNull()
+    expect(reply.problem).toBeNull()
   })
 })

@@ -6,10 +6,11 @@ import type {
   BackgroundRequest,
 } from '@/lib/backgroundMessages'
 import type { QueuedCapture } from '@/lib/captureContract'
-import { emptyExtensionMetrics } from '@/lib/extensionStatus'
-import type { ExtensionStatus } from '@/lib/extensionStatus'
+import type { CurrentTabStatus, ExtensionStatus } from '@/lib/extensionStatus'
 import {
+  defaultPassiveCaptureSettings,
   evaluatePassiveCapture,
+  inspectTabDomainRules,
   maxDomainRules,
   parseRuleDomain,
   withDomainRule,
@@ -19,8 +20,8 @@ import type { PassiveCaptureDecision, PassiveCaptureSettings } from '@/lib/passi
 import { parseServerOrigin } from '@/lib/serverOrigin'
 import type { ServerOrigin } from '@/lib/serverOrigin'
 import { hasWebsiteAccess } from '@/lib/websiteAccess'
-import { isBoundTo } from './captureOutbox'
-import type { CaptureOutbox, EnqueueResult, OutboxBinding } from './captureOutbox'
+import { describeCapture, isBoundTo } from './captureOutbox'
+import type { CaptureOutbox, EnqueueResult, OutboxBinding, OutboxDelivery } from './captureOutbox'
 import {
   bindingOf,
   clearConnection,
@@ -38,12 +39,14 @@ import {
   saveManualToken,
   startPairing,
 } from './devicePairing'
+import type { ExtensionMetricsStore, FinishedActivity } from './extensionMetrics'
 import {
   OutboxCourier,
   clearDeliveryStatus,
   loadDeliveryStatus,
   outboxRetryAlarm,
 } from './outboxCourier'
+import type { OutboxCourierHooks } from './outboxCourier'
 import {
   buildPassiveTabContext,
   loadPassiveCaptureSettings,
@@ -53,9 +56,14 @@ import { PassiveTabSessions } from './passiveTabSessions'
 import { VaultCapture } from './vaultCapture'
 import type { VaultCaptureOptions } from './vaultCapture'
 
-/** Dependencies of the background service. Tests pass an in-memory outbox and a fixed clock. */
+/**
+ * Dependencies of the background service. Tests pass in-memory outbox and metrics stores and a
+ * controllable clock.
+ */
 export interface BackgroundServiceOptions {
   outbox: CaptureOutbox
+  /** Local counters and recent activity, persisted across disconnects until reset. */
+  metrics: ExtensionMetricsStore
   now?: () => number
   random?: () => number
   createPairingId?: () => string
@@ -67,7 +75,8 @@ export interface BackgroundServiceOptions {
 export type QueueCaptureResult = EnqueueResult | { ok: false; reason: 'not-connected' }
 
 /**
- * Background-side owner of the Device Token, pairing, the offline outbox and passive capture.
+ * Background-side owner of the Device Token, pairing, the offline outbox, local metrics, and
+ * passive or explicit capture.
  *
  * Extension pages reach it through runtime messages; capture code running in the background
  * calls `queueCapture` directly, passive observers in web pages go through `passiveTabs`, and
@@ -80,6 +89,7 @@ export class BackgroundService {
   /** Explicit Vault saves from the popup and the context menu. */
   readonly vault: VaultCapture
   private readonly outbox: CaptureOutbox
+  private readonly metrics: ExtensionMetricsStore
   private readonly courier: OutboxCourier
   private readonly now: () => number
   private readonly createPairingId: () => string
@@ -87,9 +97,15 @@ export class BackgroundService {
 
   constructor(options: BackgroundServiceOptions) {
     this.outbox = options.outbox
+    this.metrics = options.metrics
     this.now = options.now ?? Date.now
     this.createPairingId = options.createPairingId ?? (() => crypto.randomUUID())
-    this.courier = new OutboxCourier(this.outbox, this.now, options.random)
+    this.courier = new OutboxCourier(
+      this.outbox,
+      this.now,
+      options.random,
+      this.buildDeliveryHooks(),
+    )
     this.passiveTabs = new PassiveTabSessions(this, options.createPassiveSessionId)
     this.vault = new VaultCapture(this, options.vault)
   }
@@ -106,11 +122,46 @@ export class BackgroundService {
     if (connection === null || (expected !== undefined && !isBoundTo(connection, expected))) {
       return { ok: false, reason: 'not-connected' }
     }
-    const result = await this.outbox.enqueue(bindingOf(connection), capture, this.now())
+    const now = this.now()
+    const result = await this.outbox.enqueue(bindingOf(connection), capture, now)
+    // Callers reject private-window tabs before queueCapture, so private browsing is never counted.
+    const activity = { ...describeCapture(capture), byteSize: result.byteSize }
     if (result.ok) {
+      // Record before starting delivery so completion updates this entry in place.
+      await this.recordMetric(() =>
+        this.metrics.recordQueued({ ...activity, activityId: result.activityId }, now),
+      )
       void this.courier.deliver()
+    } else {
+      const dropReason = result.reason === 'full' ? 'outbox-full' : 'too-large'
+      await this.recordMetric(() =>
+        this.metrics.recordDropped({ ...activity, reason: dropReason }, now),
+      )
     }
     return result
+  }
+
+  /** Courier callbacks that record deliveries, server refusals, and retries in `metrics`. */
+  private buildDeliveryHooks(): OutboxCourierHooks {
+    return {
+      onDelivered: ({ delivery, bytesSent, savedBytes, at }) =>
+        this.metrics.recordDelivered(
+          { ...toFinishedActivity(delivery), bytesSent, savedBytes },
+          at,
+        ),
+      onQuarantined: ({ delivery, reason, at }) =>
+        this.metrics.recordQuarantined({ ...toFinishedActivity(delivery), reason }, at),
+      onRetry: ({ at }) => this.metrics.recordRetry(at),
+    }
+  }
+
+  /** Runs a metrics write and ignores its failure so counting never blocks a capture. */
+  private async recordMetric(write: () => Promise<unknown>) {
+    try {
+      await write()
+    } catch {
+      // Metrics are best effort; the capture itself is already in the outbox or refused.
+    }
   }
 
   /**
@@ -133,17 +184,60 @@ export class BackgroundService {
   async passiveCaptureFor(
     tab: Pick<Browser.tabs.Tab, 'url' | 'incognito'>,
   ): Promise<PassiveCaptureDecision> {
+    return (await this.evaluatePassiveTab(tab)).decision
+  }
+
+  /**
+   * Evaluates passive capture for a tab and returns the settings read during evaluation, or null
+   * when storage could not be read.
+   */
+  private async evaluatePassiveTab(
+    tab: Pick<Browser.tabs.Tab, 'url' | 'incognito'>,
+  ): Promise<{ decision: PassiveCaptureDecision; settings: PassiveCaptureSettings | null }> {
     try {
       const [connection, settings] = await Promise.all([
         loadConnection(),
         loadPassiveCaptureSettings(),
       ])
-      return evaluatePassiveCapture(buildPassiveTabContext(tab), {
+      const decision = evaluatePassiveCapture(buildPassiveTabContext(tab), {
         pairedServerOrigin: connection?.serverOrigin ?? null,
         settings,
       })
+      return { decision, settings }
     } catch {
-      return { capture: 'none', reason: 'settings-unavailable' }
+      return { decision: { capture: 'none', reason: 'settings-unavailable' }, settings: null }
+    }
+  }
+
+  /**
+   * Reports passive capture status for `tabId` from the browser's own tab record: active mode or
+   * skip reason, matching domain rules, and current-route observer progress. Returns null when
+   * the tab is closed or unreadable.
+   */
+  async tabStatus(tabId: number): Promise<CurrentTabStatus | null> {
+    const tab = await readTab(tabId)
+    if (tab === null) {
+      return null
+    }
+    const [{ decision, settings }, hasSiteAccess] = await Promise.all([
+      this.evaluatePassiveTab(tab),
+      hasWebsiteAccess(),
+    ])
+    const base = {
+      tabId,
+      ...inspectTabDomainRules(tab.url, settings ?? defaultPassiveCaptureSettings),
+    }
+    if (decision.capture === 'none') {
+      return { ...base, capture: 'none', reason: decision.reason }
+    }
+    // Policy allows the page; check optional host permission last so policy exclusions take precedence.
+    if (!hasSiteAccess) {
+      return { ...base, capture: 'none', reason: 'website-access-missing' }
+    }
+    return {
+      ...base,
+      capture: decision.capture,
+      progress: this.passiveTabs.progressFor(tabId, tab.url),
     }
   }
 
@@ -159,14 +253,16 @@ export class BackgroundService {
   /** Builds the redacted status shown by settings and the popup. */
   async status(): Promise<ExtensionStatus> {
     const connection = await loadConnection()
-    const [issue, pairing, outbox, delivery, passiveCapture, websiteAccess] = await Promise.all([
-      loadConnectionIssue(),
-      loadPairingView(),
-      this.outbox.summarize(connection === null ? null : bindingOf(connection)),
-      loadDeliveryStatus(),
-      loadPassiveCaptureSettings(),
-      hasWebsiteAccess(),
-    ])
+    const [issue, pairing, outbox, delivery, passiveCapture, websiteAccess, metrics] =
+      await Promise.all([
+        loadConnectionIssue(),
+        loadPairingView(),
+        this.outbox.summarize(connection === null ? null : bindingOf(connection)),
+        loadDeliveryStatus(),
+        loadPassiveCaptureSettings(),
+        hasWebsiteAccess(),
+        this.metrics.snapshot(this.now()),
+      ])
     return {
       connection: connection === null ? null : viewConnection(connection),
       issue,
@@ -176,24 +272,27 @@ export class BackgroundService {
       passiveCapture,
       websiteAccess,
       syncing: this.courier.isDelivering,
-      // Placeholder until the metrics store is wired in.
-      metrics: emptyExtensionMetrics(this.now()),
+      metrics,
     }
   }
 
   /** Carries out one request from an extension page and replies with fresh status. */
   async handleRequest(request: BackgroundRequest): Promise<BackgroundReply> {
     const outcome = await this.carryOut(request)
-    const reply: BackgroundReply = {
+    if (request.type === 'tab/status') {
+      const [status, tabStatus] = await Promise.all([this.status(), this.tabStatus(request.tabId)])
+      return {
+        status,
+        problem: outcome.problem,
+        retryAfterSeconds: outcome.retryAfterSeconds,
+        tabStatus,
+      }
+    }
+    return {
       status: await this.status(),
       problem: outcome.problem,
       retryAfterSeconds: outcome.retryAfterSeconds,
     }
-    if (request.type === 'tab/status') {
-      // Tab status is not evaluated yet, so the popup treats the tab as unknown.
-      reply.tabStatus = null
-    }
-    return reply
   }
 
   /** Performs the request and reports its problem, if any. */
@@ -244,6 +343,7 @@ export class BackgroundService {
         return succeeded
       }
       case 'disconnect': {
+        // Metrics and recent activity stay; only `metrics/reset` clears them.
         await cancelPairing()
         const previous = await loadConnection()
         await clearConnection()
@@ -313,7 +413,7 @@ export class BackgroundService {
           settings: withoutDomainRule(settings, request.domain),
         }))
       case 'metrics/reset':
-        // Metrics are not persisted yet, so reset has nothing to clear.
+        await this.metrics.reset(this.now())
         return succeeded
     }
   }
@@ -388,6 +488,27 @@ interface RequestOutcome {
 }
 
 const succeeded: RequestOutcome = { problem: null, retryAfterSeconds: null }
+
+/** Reads a browser tab by ID, or returns null when the tab is closed or inaccessible. */
+async function readTab(tabId: number): Promise<Browser.tabs.Tab | null> {
+  try {
+    return (await browser.tabs.get(tabId)) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Extracts the redacted activity fields from a finished outbox delivery. */
+function toFinishedActivity(delivery: OutboxDelivery): FinishedActivity {
+  return {
+    tier: delivery.tier,
+    kind: delivery.kind,
+    host: delivery.host,
+    title: delivery.title,
+    byteSize: delivery.byteSize,
+    activityId: delivery.activityId,
+  }
+}
 
 /**
  * Gives back the optional host permission for a server the extension no longer uses, unless

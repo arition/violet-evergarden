@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import type { BackgroundReply } from '@/lib/backgroundMessages'
+import type { QueuedCapture } from '@/lib/captureContract'
+import { emptyExtensionMetrics } from '@/lib/extensionStatus'
 import { BackgroundHarness, otherServerOrigin, serverOrigin } from '@/test/backgroundHarness'
 import { imageCapture, webpageCapture } from '@/test/captureFixtures'
 import {
@@ -10,6 +12,8 @@ import {
   fixtureRequesterProof,
 } from '@/test/fakeVioletServer'
 import { isExtensionPageSender } from './backgroundService'
+import type { BackgroundService } from './backgroundService'
+import { utf8ByteLength } from './captureOutbox'
 import { restrictLocalStorageToExtensionContexts } from './deviceConnection'
 import { OutboxCourier } from './outboxCourier'
 
@@ -645,5 +649,193 @@ describe('offline outbox delivery', () => {
       reason: 'not-connected',
     })
     expect((await service.status()).outbox.entryCount).toBe(0)
+  })
+})
+
+describe('local capture and delivery metrics', () => {
+  /** A passive viewport image carrying its hash, as the observer queues it. */
+  function viewportImage(sha256: string): QueuedCapture {
+    return {
+      kind: 'image',
+      request: {
+        tier: 'Stream',
+        sha256,
+        bytes: btoa('synthetic viewport image'),
+        url: 'https://images.example.com/cat.png',
+        sourcePageUrl: 'https://example.com/gallery?token=secret#top',
+        title: 'Gallery',
+      },
+    }
+  }
+
+  /** Queues a capture through the service and returns the accepted outbox metadata. */
+  async function enqueueCapture(service: BackgroundService, capture: QueuedCapture) {
+    const result = await service.queueCapture(capture)
+    if (!result.ok) {
+      throw new Error(`Expected the capture to be queued, got ${result.reason}.`)
+    }
+    return result
+  }
+
+  it('counts queued and delivered captures, preflight savings, and updates activity in place', async () => {
+    const { service } = await harness.start()
+    await harness.pair(service)
+    const storedHash = 'a'.repeat(64)
+    harness.server.storedImageHashes.add(storedHash)
+    harness.server.captureMode = 'offline'
+    const capturedAt = harness.now
+
+    const page = await enqueueCapture(service, webpageCapture(1))
+    const image = await enqueueCapture(service, viewportImage(storedHash))
+    await service.resume()
+
+    const waiting = (await service.status()).metrics
+    expect(waiting.today.queued.stream).toEqual({ webpage: 1, image: 1 })
+    expect(waiting.today.retries).toBe(1)
+    expect(waiting.recent.map((item) => [item.id, item.outcome])).toEqual([
+      [image.activityId, 'queued'],
+      [page.activityId, 'queued'],
+    ])
+
+    harness.server.captureMode = 'online'
+    harness.now += 60_000
+    await service.deliverNow()
+
+    const { metrics } = await service.status()
+    const uploads = harness.server.acceptedCaptures.map((body) =>
+      utf8ByteLength(JSON.stringify(body)),
+    )
+    const bytesUploaded = uploads.reduce((total, size) => total + size, 0)
+    for (const counters of [metrics.today, metrics.allTime]) {
+      expect(counters).toMatchObject({
+        queued: { stream: { webpage: 1, image: 1 }, vault: { webpage: 0, image: 0 } },
+        delivered: { stream: { webpage: 1, image: 1 }, vault: { webpage: 0, image: 0 } },
+        dedupHits: 1,
+        bytesUploaded,
+        bytesSaved: image.byteSize - (uploads[1] ?? 0),
+        retries: 1,
+        quarantined: 0,
+        dropped: 0,
+      })
+    }
+    expect(metrics.today.bytesSaved).toBeGreaterThan(0)
+    expect(metrics.lastCapturedAt).toBe(capturedAt)
+    expect(metrics.lastDeliveredAt).toBe(harness.now)
+    expect(metrics.recent).toMatchObject([
+      {
+        id: image.activityId,
+        tier: 'Stream',
+        kind: 'image',
+        host: 'example.com',
+        outcome: 'deduped',
+        savedBytes: metrics.today.bytesSaved,
+        createdAt: capturedAt,
+        updatedAt: harness.now,
+      },
+      { id: page.activityId, kind: 'webpage', outcome: 'delivered', title: 'Synthetic article 1' },
+    ])
+    expect(JSON.stringify(metrics)).not.toMatch(/secret|gallery|readableMarkdown|Fixture text/)
+  })
+
+  it('counts captures the server refuses', async () => {
+    const { service } = await harness.start()
+    await harness.pair(service)
+    harness.server.captureStatusByPath.set('/api/ingest/image', 413)
+
+    const refused = await enqueueCapture(service, imageCapture(1))
+    await enqueueCapture(service, webpageCapture(2))
+    await service.resume()
+
+    const { metrics } = await service.status()
+    expect(metrics.today).toMatchObject({
+      queued: { vault: { image: 1 }, stream: { webpage: 1 } },
+      delivered: { vault: { image: 0 }, stream: { webpage: 1 } },
+      quarantined: 1,
+    })
+    expect(metrics.recent).toMatchObject([
+      { kind: 'webpage', outcome: 'delivered' },
+      { id: refused.activityId, tier: 'Vault', outcome: 'quarantined', reason: 'too-large' },
+    ])
+  })
+
+  it('counts captures refused locally because the outbox is full or the capture is too large', async () => {
+    const { service } = await harness.start({
+      outboxLimits: { maxEntries: 1, maxEntryBytes: 2_000, maxTotalBytes: 1_000_000 },
+    })
+    await harness.pair(service)
+    harness.server.captureMode = 'offline'
+    const oversized: QueuedCapture = {
+      kind: 'webpage',
+      request: {
+        tier: 'Stream',
+        url: 'https://example.com/articles/3',
+        title: 'Synthetic article 3',
+        readableMarkdown: 'Long synthetic text. '.repeat(200),
+      },
+    }
+
+    await enqueueCapture(service, webpageCapture(1))
+    const full = await service.queueCapture(webpageCapture(2))
+    const tooLarge = await service.queueCapture(oversized)
+
+    expect(full).toEqual({ ok: false, reason: 'full', byteSize: expect.any(Number) })
+    expect(tooLarge).toEqual({ ok: false, reason: 'too-large', byteSize: expect.any(Number) })
+    const { metrics } = await service.status()
+    expect(metrics.today.dropped).toBe(2)
+    expect(metrics.allTime.dropped).toBe(2)
+    expect(metrics.recent).toMatchObject([
+      {
+        outcome: 'dropped',
+        reason: 'too-large',
+        byteSize: 'byteSize' in tooLarge ? tooLarge.byteSize : undefined,
+      },
+      { outcome: 'dropped', reason: 'outbox-full', title: 'Synthetic article 2' },
+      { outcome: 'queued', title: 'Synthetic article 1' },
+    ])
+  })
+
+  it('keeps metrics across a disconnect, pairing again, and restarts until reset', async () => {
+    const first = await harness.start()
+    await harness.pair(first.service)
+    await enqueueCapture(first.service, webpageCapture(1))
+    await first.service.resume()
+    const delivered = (await first.service.status()).metrics
+    expect(delivered.today.delivered.stream.webpage).toBe(1)
+
+    const disconnected = await first.service.handleRequest({ type: 'disconnect' })
+    expect(disconnected.status.metrics).toEqual(delivered)
+
+    first.outbox.close()
+    first.metrics.close()
+    const second = await harness.start()
+    expect((await second.service.status()).metrics).toEqual(delivered)
+
+    // Disconnecting released the server host grant, so grant it again before re-pairing.
+    harness.grantedOrigins.add(`${origin}/*`)
+    const paired = await second.service.handleRequest({
+      type: 'token/save',
+      serverUrl: origin,
+      deviceName: 'Test browser',
+      token: fixtureManualToken,
+    })
+    expect(paired.status.metrics).toEqual(delivered)
+    await enqueueCapture(second.service, webpageCapture(2))
+    await second.service.resume()
+    const afterPairing = (await second.service.status()).metrics
+    expect(afterPairing.allTime.delivered.stream.webpage).toBe(2)
+    expect(afterPairing.recent).toHaveLength(2)
+
+    harness.now += 60_000
+    const reset = await second.service.handleRequest({ type: 'metrics/reset' })
+
+    expect(reset.problem).toBeNull()
+    expect(reset.status.metrics).toEqual(emptyExtensionMetrics(harness.now))
+    second.outbox.close()
+    second.metrics.close()
+
+    const third = await harness.start()
+    expect((await third.service.status()).metrics).toEqual(emptyExtensionMetrics(harness.now))
+    third.outbox.close()
+    third.metrics.close()
   })
 })

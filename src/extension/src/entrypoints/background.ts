@@ -3,6 +3,7 @@ import { defineBackground } from 'wxt/utils/define-background'
 import { BackgroundService, isExtensionPageSender } from '@/background/backgroundService'
 import { CaptureOutbox } from '@/background/captureOutbox'
 import { restrictLocalStorageToExtensionContexts } from '@/background/deviceConnection'
+import { ExtensionMetricsStore } from '@/background/extensionMetrics'
 import { createSaveImageMenu, showImageSaveResult } from '@/background/vaultCapture'
 import { isBackgroundRequest } from '@/lib/backgroundMessages'
 import { isPassiveContentRequest } from '@/lib/passiveObservation'
@@ -19,7 +20,8 @@ export default defineBackground(() => {
   const service = Promise.all([
     restrictLocalStorageToExtensionContexts(),
     CaptureOutbox.open(),
-  ]).then(([, outbox]) => new BackgroundService({ outbox }))
+    ExtensionMetricsStore.open(),
+  ]).then(([, outbox, metrics]) => new BackgroundService({ outbox, metrics }))
 
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!isBackgroundRequest(message) || !isExtensionPageSender(sender)) {

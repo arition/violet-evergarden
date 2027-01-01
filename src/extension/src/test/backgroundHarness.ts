@@ -5,6 +5,7 @@ import { BackgroundService } from '@/background/backgroundService'
 import type { BackgroundServiceOptions } from '@/background/backgroundService'
 import { CaptureOutbox } from '@/background/captureOutbox'
 import type { AcceptedEnqueueResult } from '@/background/captureOutbox'
+import { ExtensionMetricsStore } from '@/background/extensionMetrics'
 import { bindingOf, loadConnection } from '@/background/deviceConnection'
 import { OutboxCourier } from '@/background/outboxCourier'
 import type {
@@ -15,6 +16,7 @@ import type {
 } from '@/background/outboxCourier'
 import { isBackgroundRequest } from '@/lib/backgroundMessages'
 import type { QueuedCapture } from '@/lib/captureContract'
+import type { OutboxLimits } from '@/lib/extensionStatus'
 import { isVaultPageSaveRequest } from '@/lib/vaultCapture'
 import { FakeVioletServer } from './fakeVioletServer'
 
@@ -95,20 +97,27 @@ export class BackgroundHarness {
   }
 
   /**
-   * Starts the background as a browser would, over whatever the outbox database already holds.
-   * `options` overrides service dependencies, such as the screenshot canvas.
+   * Starts the background over whatever the outbox and metrics databases already hold. `options`
+   * overrides service dependencies, such as the screenshot canvas, and `outboxLimits` opens the
+   * outbox with custom bounds.
    */
-  async start(options: Partial<BackgroundServiceOptions> = {}) {
-    const outbox = await CaptureOutbox.open(this.factory)
+  async start(options: Partial<BackgroundServiceOptions> & { outboxLimits?: OutboxLimits } = {}) {
+    const { outboxLimits, ...overrides } = options
+    const [outbox, metrics] = await Promise.all([
+      overrides.outbox ?? CaptureOutbox.open(this.factory, outboxLimits),
+      overrides.metrics ?? ExtensionMetricsStore.open(this.factory, () => this.now),
+    ])
     const service = new BackgroundService({
+      ...overrides,
       outbox,
-      now: () => this.now,
-      random: () => 1,
-      createPairingId: () => `pairing-${++this.pairingCount}`,
-      createPassiveSessionId: () => `session-${++this.sessionCount}`,
-      ...options,
+      metrics,
+      now: overrides.now ?? (() => this.now),
+      random: overrides.random ?? (() => 1),
+      createPairingId: overrides.createPairingId ?? (() => `pairing-${++this.pairingCount}`),
+      createPassiveSessionId:
+        overrides.createPassiveSessionId ?? (() => `session-${++this.sessionCount}`),
     })
-    return { service, outbox }
+    return { service, outbox, metrics }
   }
 
   /**
