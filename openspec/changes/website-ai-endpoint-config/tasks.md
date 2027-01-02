@@ -22,4 +22,4 @@
 
 ## 5. Final Verification
 
-- [ ] 5.1 Run the full backend test suite (`dotnet test` in `src/backend`), web test/lint/format/build/E2E checks (`pnpm --filter web test`, `lint`, `format:check`, `build`, `test:e2e`), and `openspec validate website-ai-endpoint-config` to confirm all requirements and scenarios are satisfied end to end.
+- [x] 5.1 Run the full backend test suite (`dotnet test` in `src/backend`), web test/lint/format/build/E2E checks (`pnpm --filter web test`, `lint`, `format:check`, `build`, `test:e2e`), and `openspec validate website-ai-endpoint-config` to confirm all requirements and scenarios are satisfied end to end.

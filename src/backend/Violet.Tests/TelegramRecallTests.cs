@@ -83,7 +83,6 @@ public sealed class TelegramRecallTests
             {
                 ["DeepEnrichment:Revision"] = "1",
                 ["DeepEnrichment:Embeddings:BaseUrl"] = providerUrl,
-                ["DeepEnrichment:Embeddings:AllowPrivateHttp"] = "true",
                 ["DeepEnrichment:Embeddings:Model"] = "synthetic-embed",
                 ["DeepEnrichment:Embeddings:Dimensions"] = "2",
                 ["HybridSearch:AllowExternalQueryEmbeddings"] = null,
