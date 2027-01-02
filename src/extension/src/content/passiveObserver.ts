@@ -1,5 +1,6 @@
 import { encodeBase64 } from '@/lib/base64'
-import { maxImagesPerRoute, passiveDwellMs } from '@/lib/passiveObservation'
+import { defaultPassiveCaptureThresholds } from '@/lib/passiveCapturePolicy'
+import type { PassiveCaptureThresholds } from '@/lib/passiveCapturePolicy'
 import type {
   PassiveBackgroundCommand,
   PassiveContentRequest,
@@ -10,7 +11,7 @@ import { ActiveDwellTimer } from './activeDwellTimer'
 import { readImageBytes } from './imageReader'
 import { extractReadablePage, findCanonicalHref, readPageTitle } from './readablePage'
 import { watchRouteChanges } from './routeWatcher'
-import { ViewportImageSweeper } from './viewportImageSweeper'
+import { imageSweeperConfigFor, ViewportImageSweeper } from './viewportImageSweeper'
 
 /** What the observer needs from its environment. Tests pass a jsdom window and a fake background. */
 export interface PassiveObserverOptions {
@@ -35,9 +36,15 @@ type PassiveGrant =
  * Passive observer for one document, run as a content script in a tab's top frame.
  *
  * It does nothing until the background grants a session. Then it counts active dwell time on
- * the current route, captures the readable page once the route reaches `passiveDwellMs`, and,
+ * the current route, captures the readable page once the route reaches the page dwell time, and,
  * when the background allows images, reports large viewport images. The background checks the
  * tab again at every step and may stop the observer at any time.
+ *
+ * Each route keeps the thresholds it started with. The observer takes new thresholds from the
+ * background only when a session starts (page load, or after the observer went idle) and when a
+ * single-page app moves to another route. Returning to the page, a `passive/ping` while a
+ * session runs, and `passive/policy` commands leave them alone, so saving new thresholds in
+ * Settings never changes a route halfway through. Pausing or blocking still stops it at once.
  *
  * Any answer other than an explicit permission, including no answer, stops all work. A route
  * change, a return to the page or a `passive/ping` asks the background again. The observer never
@@ -57,13 +64,30 @@ export class PassiveObserver {
   private imageReads: Promise<void> = Promise.resolve()
   private wasActive = false
   private pendingHello: Promise<void> | null = null
+  /** Thresholds the current route runs with, taken from the background when the route started. */
+  private activeThresholds: PassiveCaptureThresholds = defaultPassiveCaptureThresholds
+  /** Whether the current route still needs thresholds from the next granted `hello` or `check`. */
+  private needsRouteThresholds = true
+  /**
+   * Incremented on every route change so an in-flight `hello` or `check` reply for an earlier
+   * URL cannot set the new route's thresholds.
+   */
+  private routeGeneration = 0
 
   constructor(options: PassiveObserverOptions) {
     this.win = options.window
     this.send = options.send
     this.signal = options.signal
-    this.dwell = new ActiveDwellTimer(passiveDwellMs, () => void this.captureRoute(), options.now)
-    this.images = new ViewportImageSweeper(this.win.document, (image) => this.queueImage(image))
+    this.dwell = new ActiveDwellTimer(
+      this.activeThresholds.pageDwellMs,
+      () => void this.captureRoute(),
+      options.now,
+    )
+    this.images = new ViewportImageSweeper(
+      this.win.document,
+      (image) => this.queueImage(image),
+      imageSweeperConfigFor(this.activeThresholds),
+    )
     this.signal.addEventListener('abort', () => this.idle(), { once: true })
   }
 
@@ -121,9 +145,10 @@ export class PassiveObserver {
       return this.pendingHello
     }
     const url = this.win.location.href
+    const routeGeneration = this.routeGeneration
     this.pendingHello = this.request({ type: 'passive/hello', url }).then((reply) => {
       this.pendingHello = null
-      this.apply(reply)
+      this.applyRouteReply(reply, routeGeneration)
       // The route changed while the background was answering; ask about the new URL.
       if (this.win.location.href !== url && !this.signal.aborted) {
         void this.check()
@@ -138,13 +163,33 @@ export class PassiveObserver {
       await this.hello()
       return
     }
-    this.apply(
-      await this.request({
-        type: 'passive/check',
-        sessionId: this.sessionId,
-        url: this.win.location.href,
-      }),
-    )
+    const routeGeneration = this.routeGeneration
+    const reply = await this.request({
+      type: 'passive/check',
+      sessionId: this.sessionId,
+      url: this.win.location.href,
+    })
+    this.applyRouteReply(reply, routeGeneration)
+  }
+
+  /**
+   * Applies a `passive/hello` or `passive/check` reply. When the route still needs its
+   * thresholds and did not change while the request was in flight, the reply's thresholds
+   * are applied first so dwell and image waits start with them.
+   */
+  private applyRouteReply(reply: PassiveSessionReply, routeGeneration: number) {
+    if (
+      reply.capture !== 'none' &&
+      this.needsRouteThresholds &&
+      routeGeneration === this.routeGeneration &&
+      !this.signal.aborted
+    ) {
+      this.needsRouteThresholds = false
+      this.activeThresholds = reply.thresholds
+      this.dwell.setThreshold(reply.thresholds.pageDwellMs)
+      this.images.configure(imageSweeperConfigFor(reply.thresholds))
+    }
+    this.apply(reply)
   }
 
   /** Sends a request, treating a missing answer or a closed context as a refusal. */
@@ -184,6 +229,8 @@ export class PassiveObserver {
   private idle() {
     this.sessionId = null
     this.mode = 'none'
+    // Ending the session lets a later resume pick up any newly saved thresholds.
+    this.needsRouteThresholds = true
     this.dwell.stop()
     this.images.stop()
     this.routeWork.abort()
@@ -192,6 +239,8 @@ export class PassiveObserver {
 
   /** Starts over on a new route and asks the background about the new URL. */
   private changeRoute() {
+    this.routeGeneration += 1
+    this.needsRouteThresholds = true
     this.routeWork.abort()
     this.routeWork = new AbortController()
     this.imagesThisRoute = 0
@@ -248,21 +297,35 @@ export class PassiveObserver {
     if (work.aborted || sessionId !== this.sessionId) {
       return
     }
-    this.apply(
-      await this.request({
-        type: 'passive/page',
-        sessionId,
-        url,
-        canonicalUrl: page.canonicalHref,
-        title: page.title,
-        readableMarkdown: page.readableMarkdown,
-      }),
-    )
+    const reply = await this.request({
+      type: 'passive/page',
+      sessionId,
+      url,
+      canonicalUrl: page.canonicalHref,
+      title: page.title,
+      readableMarkdown: page.readableMarkdown,
+    })
+    this.applyCaptureReply(reply, work)
   }
 
-  /** Reads and sends seen images one at a time, up to `maxImagesPerRoute` per route. */
+  /**
+   * Applies a `passive/page` or `passive/image` reply. A reply that arrives after its route
+   * ended can still stop the observer, but it cannot resume work on the new route before that
+   * route's own check answers.
+   */
+  private applyCaptureReply(reply: PassiveSessionReply, work: AbortSignal) {
+    if (work.aborted && reply.capture !== 'none') {
+      return
+    }
+    this.apply(reply)
+  }
+
+  /** Reads and sends seen images one at a time, up to the route's `maxImagesPerRoute`. */
   private queueImage(image: HTMLImageElement) {
-    if (this.mode !== 'pages-and-images' || this.imagesThisRoute >= maxImagesPerRoute) {
+    if (
+      this.mode !== 'pages-and-images' ||
+      this.imagesThisRoute >= this.activeThresholds.maxImagesPerRoute
+    ) {
       return
     }
     this.imagesThisRoute += 1
@@ -288,16 +351,15 @@ export class PassiveObserver {
     ) {
       return
     }
-    this.apply(
-      await this.request({
-        type: 'passive/image',
-        sessionId,
-        pageUrl,
-        canonicalPageUrl: findCanonicalHref(this.win.document),
-        title: readPageTitle(this.win.document),
-        imageUrl: read.imageUrl,
-        bytes: encodeBase64(read.bytes),
-      }),
-    )
+    const reply = await this.request({
+      type: 'passive/image',
+      sessionId,
+      pageUrl,
+      canonicalPageUrl: findCanonicalHref(this.win.document),
+      title: readPageTitle(this.win.document),
+      imageUrl: read.imageUrl,
+      bytes: encodeBase64(read.bytes),
+    })
+    this.applyCaptureReply(reply, work)
   }
 }

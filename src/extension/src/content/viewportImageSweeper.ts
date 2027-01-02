@@ -1,9 +1,6 @@
-import {
-  maxWatchedImages,
-  minPassiveImageSidePx,
-  passiveImageVisibleMs,
-  passiveImageVisibleRatio,
-} from '@/lib/passiveObservation'
+import { defaultPassiveCaptureThresholds } from '@/lib/passiveCapturePolicy'
+import type { PassiveCaptureThresholds } from '@/lib/passiveCapturePolicy'
+import { maxWatchedImages } from '@/lib/passiveObservation'
 
 /** Visibility and size thresholds an image must meet before it is reported. */
 export interface ViewportImageSweeperConfig {
@@ -15,12 +12,20 @@ export interface ViewportImageSweeperConfig {
   minImageSidePx: number
 }
 
-/** Default visibility and size thresholds for `ViewportImageSweeper`. */
-export const defaultViewportImageSweeperConfig: Readonly<ViewportImageSweeperConfig> = {
-  visibleMs: passiveImageVisibleMs,
-  visibleRatio: passiveImageVisibleRatio,
-  minImageSidePx: minPassiveImageSidePx,
+/** Picks the image visibility and size thresholds out of `PassiveCaptureThresholds`. */
+export function imageSweeperConfigFor(
+  thresholds: PassiveCaptureThresholds,
+): ViewportImageSweeperConfig {
+  return {
+    visibleMs: thresholds.imageVisibleMs,
+    visibleRatio: thresholds.imageVisiblePercent / 100,
+    minImageSidePx: thresholds.minImageSidePx,
+  }
 }
+
+/** Default visibility and size thresholds for `ViewportImageSweeper`. */
+export const defaultViewportImageSweeperConfig: Readonly<ViewportImageSweeperConfig> =
+  imageSweeperConfigFor(defaultPassiveCaptureThresholds)
 
 /**
  * Watches the page's `<img>` elements with an `IntersectionObserver` and reports each one that

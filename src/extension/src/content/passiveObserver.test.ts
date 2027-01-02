@@ -7,6 +7,8 @@ import { computeSha256 } from '@/background/imageBytes'
 import type { BackgroundService } from '@/background/backgroundService'
 import { encodeBase64 } from '@/lib/base64'
 import type { ImageCaptureRequest, WebpageCaptureRequest } from '@/lib/captureContract'
+import { defaultPassiveCaptureThresholds } from '@/lib/passiveCapturePolicy'
+import type { PassiveCaptureThresholds } from '@/lib/passiveCapturePolicy'
 import type { PassiveContentRequest } from '@/lib/passiveObservation'
 import { BackgroundHarness, otherServerOrigin } from '@/test/backgroundHarness'
 import { fixtureManualToken } from '@/test/fakeVioletServer'
@@ -77,6 +79,23 @@ function imageCaptures() {
   )
 }
 
+/**
+ * Waits for at least `count` image captures, or gives up after a bounded number of rounds, and
+ * returns the captures. The background hashes image bytes with Web Crypto, which finishes on a
+ * worker thread, so a fixed number of `setImmediate` rounds is sometimes not enough.
+ */
+async function settledImageCaptures(count: number) {
+  for (let round = 0; round < 20 && imageCaptures().length < count; round += 1) {
+    await settleBackground()
+  }
+  return imageCaptures()
+}
+
+/** URLs of the accepted image captures after waiting for at least `count` of them to settle. */
+async function settledImageUrls(count = 1) {
+  return (await settledImageCaptures(count)).map((capture) => capture.url)
+}
+
 /** Types of the requests the observer sent to the background. */
 function observerRequestTypes(spy: { mock: { calls: Array<[PassiveContentRequest, unknown]> } }) {
   return spy.mock.calls.map(([request]) => request.type)
@@ -86,6 +105,35 @@ function observerRequestTypes(spy: { mock: { calls: Array<[PassiveContentRequest
 async function startObserving() {
   await page.observeTab()
   await settleBackground()
+}
+
+/** Saves thresholds in Settings, starting from the defaults, and lets the background settle. */
+async function saveThresholds(change: Partial<PassiveCaptureThresholds>) {
+  const thresholds = { ...defaultPassiveCaptureThresholds, ...change }
+  const reply = await service.handleRequest({ type: 'passive/set-thresholds', thresholds })
+  expect(reply.problem).toBeNull()
+  await settleBackground()
+}
+
+/** Serves a synthetic image at a URL. */
+function serveImage(url: string, bytes: Uint8Array = pngBytes) {
+  harness.webResources.set(
+    url,
+    () => new Response(bytes as BufferSource, { headers: { 'Content-Type': 'image/png' } }),
+  )
+}
+
+/** Adds a served image on `news.example.com` to the page and returns it. */
+function addServedImage(
+  path: string,
+  options: {
+    bytes?: Uint8Array
+    natural?: [number, number]
+    rendered?: [number, number]
+  } = {},
+) {
+  serveImage(`https://news.example.com${path}`, options.bytes)
+  return page.addImage(path, options.natural ?? [1000, 1000], options.rendered)
 }
 
 describe('passive page dwell', () => {
@@ -432,14 +480,6 @@ describe('observer message binding', () => {
 })
 
 describe('viewport image sweeping', () => {
-  /** Serves a synthetic image at a URL and returns the request log. */
-  function serveImage(url: string, bytes = pngBytes) {
-    harness.webResources.set(
-      url,
-      () => new Response(bytes as BufferSource, { headers: { 'Content-Type': 'image/png' } }),
-    )
-  }
-
   it('captures a large image in view for 1.5 seconds with its bytes and page link', async () => {
     serveImage('https://news.example.com/media/cat.png?sig=abc')
     const image = page.addImage('/media/cat.png?sig=abc', [1200, 800], [600, 400])
@@ -450,7 +490,7 @@ describe('viewport image sweeping', () => {
     expect(imageCaptures()).toEqual([])
     await elapse(100)
 
-    expect(imageCaptures()).toEqual([
+    expect(await settledImageCaptures(1)).toEqual([
       {
         captureId: expect.any(String),
         capturedAt: new Date(harness.now).toISOString(),
@@ -485,9 +525,7 @@ describe('viewport image sweeping', () => {
     await elapse(1_500)
     await elapse(0)
 
-    expect(imageCaptures().map((capture) => capture.url)).toEqual([
-      'https://cdn.example.net/open.png',
-    ])
+    expect(await settledImageUrls()).toEqual(['https://cdn.example.net/open.png'])
     for (const request of harness.webRequests) {
       expect(request.init).toMatchObject({ mode: 'cors', credentials: 'omit' })
       expect(request.init).not.toHaveProperty('referrer')
@@ -563,5 +601,193 @@ describe('viewport image sweeping', () => {
     expect(harness.webRequests).toEqual([])
     expect(imageCaptures()).toEqual([])
     expect(pageCaptures()).toHaveLength(1)
+  })
+})
+
+describe('configurable passive capture thresholds', () => {
+  it('captures the page after a custom dwell time', async () => {
+    await saveThresholds({ pageDwellMs: 4_000 })
+    await startObserving()
+
+    await elapse(3_900)
+    expect(pageCaptures()).toEqual([])
+    await elapse(100)
+
+    expect(pageCaptures()).toHaveLength(1)
+  })
+
+  it('captures an image after a custom visibility wait', async () => {
+    await saveThresholds({ imageVisibleMs: 600 })
+    const image = addServedImage('/media/quick.png')
+    await startObserving()
+
+    page.showImage(image, 1)
+    await elapse(500)
+    expect(imageCaptures()).toEqual([])
+    await elapse(100)
+
+    expect(await settledImageUrls()).toEqual(['https://news.example.com/media/quick.png'])
+  })
+
+  it('captures only images that reach a custom visible area', async () => {
+    await saveThresholds({ imageVisiblePercent: 80 })
+    const partly = addServedImage('/media/partly.png')
+    const mostly = addServedImage('/media/mostly.png')
+    await startObserving()
+
+    page.showImage(partly, 0.7)
+    page.showImage(mostly, 0.8)
+    await elapse(1_500)
+
+    expect(await settledImageUrls()).toEqual(['https://news.example.com/media/mostly.png'])
+  })
+
+  it('captures images down to a custom minimum size', async () => {
+    await saveThresholds({ minImageSidePx: 200 })
+    const medium = addServedImage('/media/medium.png', { natural: [200, 200] })
+    const narrow = addServedImage('/media/narrow.png', {
+      natural: [400, 400],
+      rendered: [199, 400],
+    })
+    await startObserving()
+
+    page.showImage(medium, 1)
+    page.showImage(narrow, 1)
+    await elapse(1_500)
+
+    expect(await settledImageUrls()).toEqual(['https://news.example.com/media/medium.png'])
+  })
+
+  it('stops capturing images on a route after a custom maximum', async () => {
+    await saveThresholds({ maxImagesPerRoute: 2 })
+    // Distinct bytes per image, since the background skips bytes it already queued.
+    const images = ['/media/a.png', '/media/b.png', '/media/c.png'].map((path, index) =>
+      addServedImage(path, { bytes: new Uint8Array([...pngBytes, index]) }),
+    )
+    await startObserving()
+
+    for (const image of images) {
+      page.showImage(image, 1)
+    }
+    await elapse(6_500)
+
+    expect(await settledImageCaptures(3)).toHaveLength(2)
+  })
+
+  it('keeps a running route on its thresholds after returning to it or a ping', async () => {
+    const image = addServedImage('/media/cat.png')
+    await startObserving()
+    await elapse(5_000)
+
+    await saveThresholds({ pageDwellMs: 3_000, imageVisiblePercent: 80 })
+    page.setFocused(false)
+    page.setFocused(true)
+    await settleBackground()
+    // A background restart pings the observer, which starts a new session on the same route.
+    await browser.tabs.sendMessage(page.tabId, { type: 'passive/ping' })
+    await settleBackground()
+
+    page.showImage(image, 0.6)
+    await elapse(4_900)
+    expect(pageCaptures()).toEqual([])
+    await elapse(100)
+
+    expect(pageCaptures()).toHaveLength(1)
+    expect(await settledImageUrls()).toEqual(['https://news.example.com/media/cat.png'])
+  })
+
+  it('applies newly saved thresholds on the next single-page app route', async () => {
+    await startObserving()
+    await elapse(5_000)
+
+    await saveThresholds({ pageDwellMs: 3_000, imageVisiblePercent: 80 })
+    const partly = addServedImage('/media/partly.png')
+    const mostly = addServedImage('/media/mostly.png')
+    await page.navigate('/articles/2')
+    await elapse(1_000)
+
+    page.showImage(partly, 0.6)
+    page.showImage(mostly, 0.8)
+    await elapse(2_900)
+    expect(pageCaptures()).toEqual([])
+    await elapse(100)
+
+    expect(pageCaptures().map((capture) => capture.url)).toEqual([
+      'https://news.example.com/articles/2',
+    ])
+    expect(await settledImageUrls()).toEqual(['https://news.example.com/media/mostly.png'])
+  })
+
+  it('applies newly saved thresholds on the next page load', async () => {
+    await startObserving()
+    await elapse(5_000)
+
+    await saveThresholds({ pageDwellMs: 3_000 })
+    page.unloadObserver()
+    await startObserving()
+    expect(page.injections).toBe(2)
+
+    await elapse(2_900)
+    expect(pageCaptures()).toEqual([])
+    await elapse(100)
+    expect(pageCaptures()).toHaveLength(1)
+  })
+
+  it('uses thresholds from the new route check when a previous capture reply arrives late', async () => {
+    await saveThresholds({ pageDwellMs: 4_000 })
+    await startObserving()
+    const tabs = service.passiveTabs
+    const handle = tabs.handleRequest.bind(tabs)
+    const pageReply = Promise.withResolvers<void>()
+    const checkReply = Promise.withResolvers<void>()
+    vi.spyOn(tabs, 'handleRequest').mockImplementation(async (request, sender) => {
+      if (request.type === 'passive/page') {
+        const reply = await handle(request, sender)
+        await pageReply.promise
+        return reply
+      }
+      if (request.type === 'passive/check') {
+        await checkReply.promise
+      }
+      return handle(request, sender)
+    })
+
+    // The first route's capture is still waiting for its reply when the route changes.
+    await elapse(4_000)
+    await page.navigate('/articles/2')
+    await elapse(1_000)
+    await saveThresholds({ pageDwellMs: 8_000 })
+    pageReply.resolve()
+    await settleBackground()
+    checkReply.resolve()
+    await settleBackground()
+
+    await elapse(7_900)
+    expect(pageCaptures().map((capture) => capture.url)).toEqual([
+      'https://news.example.com/articles/1?topic=cats',
+    ])
+    await elapse(100)
+    expect(pageCaptures().map((capture) => capture.url)).toEqual([
+      'https://news.example.com/articles/1?topic=cats',
+      'https://news.example.com/articles/2',
+    ])
+  })
+
+  it.each([
+    ['pausing', { type: 'passive/set-paused', paused: true }],
+    ['blocking the domain', { type: 'passive/set-rule', domain: 'example.com', mode: 'block' }],
+  ] as const)('stops a route on custom thresholds right away when %s', async (_name, request) => {
+    await saveThresholds({ pageDwellMs: 4_000, imageVisibleMs: 2_000 })
+    const image = addServedImage('/media/cat.png')
+    await startObserving()
+    page.showImage(image, 1)
+    await elapse(1_000)
+
+    await service.handleRequest(request)
+    await elapse(30_000)
+
+    expect(pageCaptures()).toEqual([])
+    expect(imageCaptures()).toEqual([])
+    expect(harness.webRequests).toEqual([])
   })
 })
