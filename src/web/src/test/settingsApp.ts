@@ -18,7 +18,6 @@ export function providerView(overrides: Partial<ProviderSettingsView> = {}): Pro
     revision: null,
     lastRebuildAt: null,
     canStoreApiKeys: false,
-    allowedBaseUrls: [],
     vision: null,
     embeddings: null,
     sendsSearchQueries: false,

@@ -39,7 +39,7 @@ export type ProviderStatus = 'Off' | 'Active' | 'Inactive' | 'Blocked'
 
 /** One configured provider. The server reports only whether it holds a key, never the key. */
 export interface ProviderView {
-  /** Allowed base URL in owner mode, or the provider origin without path segments in deployment mode. */
+  /** Canonical base URL in owner mode, or the provider origin without path segments in deployment mode. */
   baseUrl: string
   model: string
   /** Embedding vector length; `null` for vision. */
@@ -55,10 +55,8 @@ export interface ProviderSettingsView {
   status: ProviderStatus
   revision: number | null
   lastRebuildAt: string | null
-  /** Whether the owner can enter API keys; false without the operator's key storage. */
+  /** Whether the owner can enter API keys; false in deployment mode or when the server can't write its key ring. */
   canStoreApiKeys: boolean
-  /** Endpoints the operator allows the owner to choose, in canonical form. */
-  allowedBaseUrls: string[]
   vision: ProviderView | null
   embeddings: ProviderView | null
   /** Whether search sends the owner's query text to the embedding provider. */
@@ -81,8 +79,110 @@ export interface ProviderInput {
   sendDimensions?: boolean
 }
 
+/** Payload sent to `PUT /api/auth/deep-enrichment/settings`. */
+export interface ProviderSettingsInput {
+  vision: ProviderInput | null
+  embeddings: ProviderInput | null
+  /**
+   * Whether search sends the owner's query text to the embedding provider. The server stores
+   * `false` when `embeddings` is `null`. Changing only this flag never re-indexes Vault.
+   */
+  sendsSearchQueries?: boolean
+}
+
 /** Largest embedding dimension the server accepts. */
 export const maxEmbeddingDimensions = 4096
+
+/** Longest provider base URL the server accepts, in characters. */
+export const maxProviderBaseUrlLength = 2048
+
+/** Longest provider model name the server accepts, in characters. */
+export const maxProviderModelLength = 256
+
+/** Longest provider API key the server accepts, in characters. */
+export const maxProviderApiKeyLength = 1024
+
+// Whitespace, C0/C1 control characters, and backslashes, which the server refuses in a base URL.
+const unsafeBaseUrlCharacters = /[\s\p{Cc}\\]/u
+
+type ProviderBaseUrlParseResult =
+  | { canonicalUrl: string; error: null }
+  | { canonicalUrl: null; error: string }
+
+/** Validates a provider base URL once and computes the canonical form the server stores. */
+function parseProviderBaseUrl(value: string): ProviderBaseUrlParseResult {
+  if (value === '') {
+    return {
+      canonicalUrl: null,
+      error: 'Enter the API base URL, such as https://api.openai.com/v1.',
+    }
+  }
+  if (value.length > maxProviderBaseUrlLength) {
+    return { canonicalUrl: null, error: 'Use an address of at most 2,048 characters.' }
+  }
+  if (unsafeBaseUrlCharacters.test(value)) {
+    return { canonicalUrl: null, error: 'Remove spaces and backslashes from the address.' }
+  }
+  if (!/^https?:\/\//i.test(value)) {
+    return {
+      canonicalUrl: null,
+      error: 'Enter a full address that starts with https:// or http://.',
+    }
+  }
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return {
+      canonicalUrl: null,
+      error: 'Enter a full address that starts with https:// or http://.',
+    }
+  }
+  const hostname = url.hostname.replace(/\.+$/, '')
+  if (hostname === '') {
+    return {
+      canonicalUrl: null,
+      error: 'Enter a full address that starts with https:// or http://.',
+    }
+  }
+  // `URL` drops an empty user name (`http://@host`), so inspect the raw authority for `@` too.
+  const authority = value.slice(value.indexOf('//') + 2).split(/[/?#]/, 1)[0] ?? ''
+  if (url.username !== '' || url.password !== '' || authority.includes('@')) {
+    return {
+      canonicalUrl: null,
+      error: 'Remove the user name or password from the address. Put a key in the API key field.',
+    }
+  }
+  // Even a bare `?` or `#` is empty in `url.search` and `url.hash`, and the server refuses both.
+  if (value.includes('?') || value.includes('#')) {
+    return {
+      canonicalUrl: null,
+      error: 'Remove the query (?…) and fragment (#…) from the address.',
+    }
+  }
+  const host = url.port === '' ? hostname : `${hostname}:${url.port}`
+  const path = `${url.pathname.replace(/\/+$/, '')}/`
+  return { canonicalUrl: `${url.protocol}//${host}${path}`, error: null }
+}
+
+/**
+ * Checks a provider base URL the way the server does: an absolute `http` or `https` URL of at
+ * most 2,048 characters, without a user name or password, query, fragment, whitespace, control
+ * characters or backslashes. Returns a message, or `null` when the URL can be sent.
+ */
+export function checkProviderBaseUrl(value: string): string | null {
+  return parseProviderBaseUrl(value).error
+}
+
+/**
+ * Returns the form the server stores a provider base URL in, or `null` when the server would
+ * refuse it. The scheme and host are lowercased, a default port and a trailing dot on the host are
+ * dropped, and the path ends in exactly one slash, so `https://API.example.com:443/v1` and
+ * `https://api.example.com/v1/` give the same result.
+ */
+export function canonicalProviderBaseUrl(value: string): string | null {
+  return parseProviderBaseUrl(value).canonicalUrl
+}
 
 /** Reads the provider settings and whether they run. */
 export function readProviderSettings(): Promise<OwnerApiResponse<ProviderSettingsView>> {
@@ -93,10 +193,9 @@ export function readProviderSettings(): Promise<OwnerApiResponse<ProviderSetting
  * Replaces both provider choices; `null` turns one off. `200` returns the new settings. The
  * server refuses with `400` or `409` and a problem detail that never repeats the key.
  */
-export function saveProviderSettings(input: {
-  vision: ProviderInput | null
-  embeddings: ProviderInput | null
-}): Promise<OwnerApiResponse<ProviderSettingsView>> {
+export function saveProviderSettings(
+  input: ProviderSettingsInput,
+): Promise<OwnerApiResponse<ProviderSettingsView>> {
   return callAuthApi<ProviderSettingsView>('/api/auth/deep-enrichment/settings', {
     method: 'PUT',
     json: input,

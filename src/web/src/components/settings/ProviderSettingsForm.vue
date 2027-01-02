@@ -9,6 +9,7 @@ import {
   shallowRef,
   useId,
   useTemplateRef,
+  watch,
 } from 'vue'
 import ProviderFields from '@/components/settings/ProviderFields.vue'
 import type { ProviderFieldErrors } from '@/components/settings/ProviderFields.vue'
@@ -19,9 +20,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { describeAuthFailure, unreachableMessage } from '@/lib/authApi'
 import { formatLibraryDate } from '@/lib/libraryItemText'
 import { readProblemDetail } from '@/lib/ownerApi'
+import type { OwnerApiResponse } from '@/lib/ownerApi'
 import { describeOwnerFailure } from '@/lib/ownerSession'
 import {
+  checkProviderBaseUrl,
   maxEmbeddingDimensions,
+  maxProviderApiKeyLength,
+  maxProviderModelLength,
   readProviderSettings,
   requestEmbeddingRebuild,
   saveProviderSettings,
@@ -50,14 +55,25 @@ const emit = defineEmits<{
   sessionEnded: []
 }>()
 
+const printableAsciiWithoutSpaces = /^[\x21-\x7e]+$/
+
+const statusLabels: Record<ProviderStatus, string> = {
+  Off: 'Off',
+  Active: 'Running',
+  Inactive: 'Not running',
+  Blocked: 'Blocked',
+}
+
 const headingId = useId()
-const status = shallowRef<'loading' | 'ready' | 'error'>('loading')
+const loadState = shallowRef<'loading' | 'ready' | 'error'>('loading')
 const loadError = shallowRef('')
 const settings = shallowRef<ProviderSettingsView | null>(null)
 const vision = reactive<ProviderDraft>(emptyDraft())
 const embeddings = reactive<ProviderDraft>(emptyDraft())
 const visionErrors = shallowRef<ProviderFieldErrors>({})
 const embeddingErrors = shallowRef<ProviderFieldErrors>({})
+/** Whether search should send query text to the embedding provider once saved. */
+const sendsSearchQueries = shallowRef(false)
 const isSaving = shallowRef(false)
 const saveError = shallowRef('')
 const savedMessage = shallowRef('')
@@ -66,13 +82,6 @@ const rebuildMessage = shallowRef('')
 const rebuildError = shallowRef('')
 const form = useTemplateRef<HTMLFormElement>('form')
 
-const statusText: Record<ProviderStatus, string> = {
-  Off: 'Off',
-  Active: 'Running',
-  Inactive: 'Not running',
-  Blocked: 'Blocked',
-}
-
 const statusDetail = computed(() => {
   switch (settings.value?.status) {
     case 'Off':
@@ -80,7 +89,7 @@ const statusDetail = computed(() => {
     case 'Inactive':
       return 'The server is running a different provider configuration. Check that every server instance uses the same settings.'
     case 'Blocked':
-      return 'A saved endpoint is no longer allowed by the server operator, or a saved API key can’t be read. Nothing is sent until the settings are saved again.'
+      return 'A saved API key can’t be read, usually because the server’s key storage changed or was lost. Nothing is sent to the providers until you enter the keys again and save.'
     default:
       return ''
   }
@@ -91,6 +100,14 @@ const deployedProviders = computed(() => [
   { label: 'Image descriptions', provider: settings.value?.vision ?? null },
   { label: 'Text embeddings', provider: settings.value?.embeddings ?? null },
 ])
+
+/**
+ * The read-only line about search words. In owner mode the embedding fields carry an editable
+ * switch, so the line only shows while no embedding provider is saved.
+ */
+const shouldShowSearchSummary = computed(
+  () => settings.value?.management !== 'Owner' || settings.value.embeddings === null,
+)
 
 const canRebuild = computed(
   () => settings.value?.embeddings != null && settings.value.management !== 'Unavailable',
@@ -110,10 +127,10 @@ function emptyDraft(): ProviderDraft {
 }
 
 /** Fills a draft from what the server holds, forgetting any typed key. */
-function resetDraft(draft: ProviderDraft, stored: ProviderView | null, allowed: string[]) {
+function resetDraft(draft: ProviderDraft, stored: ProviderView | null) {
   Object.assign(draft, {
     enabled: stored !== null,
-    baseUrl: stored?.baseUrl ?? allowed[0] ?? '',
+    baseUrl: stored?.baseUrl ?? '',
     model: stored?.model ?? '',
     dimensions: stored?.dimensions == null ? '' : String(stored.dimensions),
     sendDimensions: stored?.sendDimensions ?? false,
@@ -123,22 +140,34 @@ function resetDraft(draft: ProviderDraft, stored: ProviderView | null, allowed: 
 }
 
 /** Shows new server settings and resets both drafts to them. */
-function apply(view: ProviderSettingsView) {
+function applySettings(view: ProviderSettingsView) {
   settings.value = view
-  resetDraft(vision, view.vision, view.allowedBaseUrls)
-  resetDraft(embeddings, view.embeddings, view.allowedBaseUrls)
+  resetDraft(vision, view.vision)
+  resetDraft(embeddings, view.embeddings)
+  sendsSearchQueries.value = view.sendsSearchQueries
   visionErrors.value = {}
   embeddingErrors.value = {}
 }
 
-/** Reads the provider settings. */
-async function load() {
-  status.value = 'loading'
+// Turning text embeddings on when none are saved yet suggests semantic search for queries too.
+// `applySettings` also flips `enabled`, but only for a saved provider, which this check skips.
+watch(
+  () => embeddings.enabled,
+  (enabled, wasEnabled) => {
+    if (enabled && !wasEnabled && settings.value?.embeddings === null) {
+      sendsSearchQueries.value = true
+    }
+  },
+)
+
+/** Fetches the current provider settings and runtime status. */
+async function loadSettings() {
+  loadState.value = 'loading'
   try {
     const response = await readProviderSettings()
     if (response.status === 200 && response.body !== null) {
-      apply(response.body)
-      status.value = 'ready'
+      applySettings(response.body)
+      loadState.value = 'ready'
       return
     }
     const message = await describeOwnerFailure(response, () => emit('sessionEnded'))
@@ -147,21 +176,24 @@ async function load() {
   } catch {
     loadError.value = unreachableMessage
   }
-  status.value = 'error'
+  loadState.value = 'error'
 }
 
-/** Checks one draft and turns it into a request, or records its field errors. */
-function toInput(
+/** Validates one draft and builds its request payload, recording any field errors. */
+function buildProviderInput(
   draft: ProviderDraft,
   kind: 'vision' | 'embeddings',
 ): { input: ProviderInput | null; errors: ProviderFieldErrors } {
   if (!draft.enabled) return { input: null, errors: {} }
   const errors: ProviderFieldErrors = {}
+  const baseUrl = draft.baseUrl.trim()
+  const baseUrlError = checkProviderBaseUrl(baseUrl)
+  if (baseUrlError !== null) errors.baseUrl = baseUrlError
   const model = draft.model.trim()
-  if (model === '' || model.length > 256) {
+  if (model === '' || model.length > maxProviderModelLength || /\p{Cc}/u.test(model)) {
     errors.model = 'Enter the model name the provider expects.'
   }
-  const input: ProviderInput = { baseUrl: draft.baseUrl, model, apiKeyAction: draft.apiKeyAction }
+  const input: ProviderInput = { baseUrl, model, apiKeyAction: draft.apiKeyAction }
   if (kind === 'embeddings') {
     const value = draft.dimensions.toString().trim()
     const dimensions = Number(value)
@@ -172,7 +204,11 @@ function toInput(
     input.sendDimensions = draft.sendDimensions
   }
   if (draft.apiKeyAction === 'replace') {
-    if (!/^[\x21-\x7e]{1,1024}$/.test(draft.apiKey)) {
+    if (
+      draft.apiKey.length === 0 ||
+      draft.apiKey.length > maxProviderApiKeyLength ||
+      !printableAsciiWithoutSpaces.test(draft.apiKey)
+    ) {
       errors.apiKey = 'Paste the key: up to 1,024 characters, without spaces.'
     }
     input.apiKey = draft.apiKey
@@ -180,16 +216,32 @@ function toInput(
   return { input, errors }
 }
 
+/** Checks whether a validated provider draft produced any field errors. */
+function hasFieldErrors(errors: ProviderFieldErrors): boolean {
+  return Object.keys(errors).length > 0
+}
+
+/** Maps a failed provider save response to an owner-facing message, or `null` when signing out. */
+async function describeSaveFailure(response: OwnerApiResponse): Promise<string | null> {
+  if (response.status === 400 || response.status === 409) {
+    return readProblemDetail(response) ?? 'Violet didn’t accept these provider settings.'
+  }
+  if (response.status === 503) {
+    return readProblemDetail(response) ?? describeAuthFailure(response)
+  }
+  return describeOwnerFailure(response, () => emit('sessionEnded'))
+}
+
 /** Saves both providers, or moves focus to the first field that needs fixing. */
 async function save() {
   if (isSaving.value) return
   saveError.value = ''
   savedMessage.value = ''
-  const visionResult = toInput(vision, 'vision')
-  const embeddingResult = toInput(embeddings, 'embeddings')
+  const visionResult = buildProviderInput(vision, 'vision')
+  const embeddingResult = buildProviderInput(embeddings, 'embeddings')
   visionErrors.value = visionResult.errors
   embeddingErrors.value = embeddingResult.errors
-  if (Object.keys(visionResult.errors).length + Object.keys(embeddingResult.errors).length > 0) {
+  if (hasFieldErrors(visionResult.errors) || hasFieldErrors(embeddingResult.errors)) {
     await nextTick()
     form.value?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
     return
@@ -199,18 +251,14 @@ async function save() {
     const response = await saveProviderSettings({
       vision: visionResult.input,
       embeddings: embeddingResult.input,
+      sendsSearchQueries: embeddingResult.input !== null && sendsSearchQueries.value,
     })
     if (response.status === 200 && response.body !== null) {
-      apply(response.body)
+      applySettings(response.body)
       savedMessage.value = 'AI provider settings saved.'
       return
     }
-    const message =
-      response.status === 400 || response.status === 409
-        ? (readProblemDetail(response) ?? 'Violet didn’t accept these provider settings.')
-        : response.status === 503
-          ? (readProblemDetail(response) ?? describeAuthFailure(response))
-          : await describeOwnerFailure(response, () => emit('sessionEnded'))
+    const message = await describeSaveFailure(response)
     if (message !== null) saveError.value = message
   } catch {
     saveError.value = unreachableMessage
@@ -220,7 +268,7 @@ async function save() {
 }
 
 /** Schedules re-embedding of stored text with the active embedding model. */
-async function rebuild() {
+async function scheduleRebuild() {
   if (isRebuilding.value) return
   rebuildMessage.value = ''
   rebuildError.value = ''
@@ -244,7 +292,7 @@ async function rebuild() {
   }
 }
 
-onMounted(load)
+onMounted(loadSettings)
 // Do not keep a typed key after leaving the screen.
 onBeforeUnmount(() => {
   vision.apiKey = ''
@@ -262,16 +310,16 @@ onBeforeUnmount(() => {
       </p>
     </div>
 
-    <div v-if="status === 'loading'" class="flex flex-col gap-3">
+    <div v-if="loadState === 'loading'" class="flex flex-col gap-3">
       <p role="status" class="sr-only">Loading AI provider settings…</p>
       <Skeleton class="h-5 w-48 motion-reduce:animate-none" aria-hidden="true" />
       <Skeleton class="h-40 w-full motion-reduce:animate-none" aria-hidden="true" />
     </div>
 
-    <Alert v-else-if="status === 'error'" variant="destructive">
+    <Alert v-else-if="loadState === 'error'" variant="destructive">
       <AlertDescription class="flex flex-col items-start gap-2">
         <span>{{ loadError }}</span>
-        <Button type="button" variant="outline" size="sm" @click="load">Try Again</Button>
+        <Button type="button" variant="outline" size="sm" @click="loadSettings">Try Again</Button>
       </AlertDescription>
     </Alert>
 
@@ -280,7 +328,7 @@ onBeforeUnmount(() => {
         <p class="flex flex-wrap items-center gap-2 text-sm">
           <span class="font-medium">Status:</span>
           <Badge :variant="settings.status === 'Blocked' ? 'destructive' : 'secondary'">
-            {{ statusText[settings.status] }}
+            {{ statusLabels[settings.status] }}
           </Badge>
           <span v-if="settings.revision !== null" class="text-muted-foreground">
             Revision {{ settings.revision }}
@@ -292,7 +340,7 @@ onBeforeUnmount(() => {
         <p v-if="statusDetail" class="text-sm text-pretty text-muted-foreground">
           {{ statusDetail }}
         </p>
-        <p class="text-sm text-pretty text-muted-foreground">
+        <p v-if="shouldShowSearchSummary" class="text-sm text-pretty text-muted-foreground">
           {{
             settings.sendsSearchQueries
               ? 'Your search words are also sent to the embedding provider.'
@@ -305,18 +353,18 @@ onBeforeUnmount(() => {
         <CircleAlert aria-hidden="true" />
         <AlertTitle>AI enrichment is off on this server</AlertTitle>
         <AlertDescription>
-          The server’s DeepEnrichment configuration is invalid. Ask the operator to use either
-          deployment provider settings or an owner allowlist
-          (<code>DeepEnrichment__OwnerSettings__AllowedBaseUrls</code>), not both, and check the API
-          log.
+          The server’s deployment provider settings are invalid. Ask the operator to fix or remove
+          the <code>DeepEnrichment__Revision</code>, <code>DeepEnrichment__Vision__*</code> and
+          <code>DeepEnrichment__Embeddings__*</code> variables, and check the API log.
         </AlertDescription>
       </Alert>
 
       <div v-else-if="settings.management === 'Deployment'" class="flex flex-col gap-3">
         <p class="text-sm text-pretty">
-          The server’s deployment configuration manages these providers, so they can’t be changed
-          here. To let you choose providers in Settings, the operator lists the allowed endpoints in
-          <code>DeepEnrichment__OwnerSettings__AllowedBaseUrls</code>.
+          Deployment environment variables manage these providers, so they can’t be changed here. To
+          choose providers in Settings instead, the operator removes the
+          <code>DeepEnrichment__Revision</code>, <code>DeepEnrichment__Vision__*</code> and
+          <code>DeepEnrichment__Embeddings__*</code> variables.
         </p>
         <dl class="grid gap-x-4 gap-y-2 rounded-xl border p-4 text-sm sm:grid-cols-[auto_1fr]">
           <template v-for="{ label, provider } in deployedProviders" :key="label">
@@ -355,7 +403,6 @@ onBeforeUnmount(() => {
           v-model:api-key="vision.apiKey"
           kind="vision"
           :stored="settings.vision"
-          :allowed-base-urls="settings.allowedBaseUrls"
           :can-store-api-keys="settings.canStoreApiKeys"
           :errors="visionErrors"
         />
@@ -368,9 +415,9 @@ onBeforeUnmount(() => {
           v-model:send-dimensions="embeddings.sendDimensions"
           v-model:api-key-action="embeddings.apiKeyAction"
           v-model:api-key="embeddings.apiKey"
+          v-model:sends-search-queries="sendsSearchQueries"
           kind="embeddings"
           :stored="settings.embeddings"
-          :allowed-base-urls="settings.allowedBaseUrls"
           :can-store-api-keys="settings.canStoreApiKeys"
           :errors="embeddingErrors"
         />
@@ -396,7 +443,7 @@ onBeforeUnmount(() => {
             variant="outline"
             class="h-10"
             :disabled="isRebuilding"
-            @click="rebuild"
+            @click="scheduleRebuild"
           >
             {{ isRebuilding ? 'Scheduling…' : 'Re-index Text Embeddings' }}
           </Button>

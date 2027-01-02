@@ -1,4 +1,5 @@
 import { flushPromises } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PairedDevice } from '@/lib/settingsApi'
 import { mountAppAt, sessionActive, sessionMissing, stubSecureContext } from '@/test/authApp'
@@ -30,6 +31,12 @@ const desktop: PairedDevice = {
   revokedAt: null,
 }
 
+/** Submits the form inside a named settings section and flushes pending updates. */
+async function submitSectionForm(wrapper: VueWrapper, heading: string) {
+  await sectionNamed(wrapper, heading).get('form').trigger('submit')
+  await flushPromises()
+}
+
 describe('SettingsView', () => {
   beforeEach(() => stubSecureContext())
   afterEach(() => {
@@ -57,8 +64,7 @@ describe('SettingsView', () => {
 
     await days.setValue('7')
     await screenshots.trigger('click')
-    await sectionNamed(wrapper, 'Capture').get('form').trigger('submit')
-    await flushPromises()
+    await submitSectionForm(wrapper, 'Capture')
 
     expect(requestsTo(requests, 'PUT', '/api/settings').map((request) => request.body)).toEqual([
       stored,
@@ -85,8 +91,7 @@ describe('SettingsView', () => {
 
     const days = controlLabelled(wrapper, 'Keep Stream captures for (days)')
     await days.setValue('0')
-    await sectionNamed(wrapper, 'Capture').get('form').trigger('submit')
-    await flushPromises()
+    await submitSectionForm(wrapper, 'Capture')
 
     expect(wrapper.text()).toContain('Enter a whole number of days from 1 to 3,650.')
     expect(days.attributes('aria-invalid')).toBe('true')
@@ -148,13 +153,12 @@ describe('SettingsView', () => {
     expect(router.currentRoute.value.query).toEqual({ next: '/settings' })
   })
 
-  it('saves an owner-managed embedding provider and never shows the key again', async () => {
+  it('saves a free-form embedding endpoint and never shows the key again', async () => {
     const saved = providerView({
       management: 'Owner',
       status: 'Active',
       revision: 3,
       canStoreApiKeys: true,
-      allowedBaseUrls: [hostedBase, localBase],
       embeddings: {
         baseUrl: hostedBase,
         model: 'embed-small',
@@ -162,15 +166,12 @@ describe('SettingsView', () => {
         sendDimensions: false,
         hasApiKey: true,
       },
+      sendsSearchQueries: true,
     })
     const { requests } = stubSettings({
       [`GET ${providerPath}`]: {
         status: 200,
-        json: providerView({
-          management: 'Owner',
-          canStoreApiKeys: true,
-          allowedBaseUrls: [hostedBase, localBase],
-        }),
+        json: providerView({ management: 'Owner', canStoreApiKeys: true }),
       },
       [`PUT ${providerPath}`]: { status: 200, json: saved },
     })
@@ -179,6 +180,10 @@ describe('SettingsView', () => {
 
     await controlLabelled(wrapper, 'Use a provider for text embeddings').trigger('click')
     await flushPromises()
+    expect(
+      controlLabelled(wrapper, 'Use this provider for search queries').attributes('aria-checked'),
+    ).toBe('true')
+    await controlLabelled(wrapper, 'Endpoint').setValue(' https://Models.Example.test/v1 ')
     await controlLabelled(wrapper, 'Model name').setValue('embed-small')
     await controlLabelled(wrapper, 'Dimensions').setValue('768')
     await controlLabelled(wrapper, 'Enter a key').trigger('click')
@@ -187,41 +192,86 @@ describe('SettingsView', () => {
     expect(wrapper.get('button[aria-label="Show API key"]').attributes('aria-pressed')).toBe(
       'false',
     )
-    await sectionNamed(wrapper, 'AI enrichment').get('form').trigger('submit')
-    await flushPromises()
+    await submitSectionForm(wrapper, 'AI enrichment')
 
     expect(requestsTo(requests, 'PUT', providerPath).map((request) => request.body)).toEqual([
       {
         vision: null,
         embeddings: {
-          baseUrl: hostedBase,
+          baseUrl: 'https://Models.Example.test/v1',
           model: 'embed-small',
           apiKeyAction: 'replace',
           apiKey: 'sk-synthetic-fixture',
           dimensions: 768,
           sendDimensions: false,
         },
+        sendsSearchQueries: true,
       },
     ])
     expect(wrapper.text()).toContain('AI provider settings saved.')
     expect(wrapper.text()).toContain('Running')
     expect(wrapper.html()).not.toContain('sk-synthetic-fixture')
+    expect(controlLabelled(wrapper, 'Endpoint').element.value).toBe(hostedBase)
     const keep = controlLabelled(wrapper, 'Keep the saved key')
     expect(keep.attributes('aria-checked')).toBe('true')
 
-    // A saved key never follows a new endpoint, and a private HTTP endpoint takes no key.
+    // The same endpoint written differently keeps the saved key.
+    await controlLabelled(wrapper, 'Endpoint').setValue('https://MODELS.example.test:443/v1')
+    await flushPromises()
+    expect(controlLabelled(wrapper, 'Keep the saved key').attributes('aria-checked')).toBe('true')
+    expect(wrapper.text()).not.toContain('The saved key belongs to the previous endpoint.')
+
+    // A saved key never follows a new endpoint, and an HTTP endpoint can take a new key.
     await controlLabelled(wrapper, 'Endpoint').setValue(localBase)
     await flushPromises()
     expect(wrapper.text()).toContain('The saved key belongs to the previous endpoint.')
     expect(controlLabelled(wrapper, 'Remove the key').attributes('aria-checked')).toBe('true')
-    expect(controlLabelled(wrapper, 'Enter a new key').attributes('disabled')).toBeDefined()
+    await controlLabelled(wrapper, 'Enter a new key').trigger('click')
+    await flushPromises()
+    const newKey = controlLabelled(wrapper, 'New API key')
+    await newKey.setValue('lan-proxy-token')
+    expect(newKey.element.value).toBe('lan-proxy-token')
+  })
+
+  it('sends a new key to an HTTP endpoint', async () => {
+    const { requests } = stubSettings({
+      [`GET ${providerPath}`]: {
+        status: 200,
+        json: providerView({ management: 'Owner', canStoreApiKeys: true }),
+      },
+      [`PUT ${providerPath}`]: { status: 200, json: providerView({ management: 'Owner' }) },
+    })
+    const { wrapper } = await mountAppAt('/settings')
+    await flushPromises()
+
+    await controlLabelled(wrapper, 'Use a provider for image descriptions').trigger('click')
+    await flushPromises()
+    await controlLabelled(wrapper, 'Endpoint').setValue(localBase)
+    await controlLabelled(wrapper, 'Model name').setValue('vision-small')
+    await controlLabelled(wrapper, 'Enter a key').trigger('click')
+    await flushPromises()
+    await controlLabelled(wrapper, 'New API key').setValue('local-proxy-token')
+    await submitSectionForm(wrapper, 'AI enrichment')
+
+    expect(requestsTo(requests, 'PUT', providerPath).map((request) => request.body)).toEqual([
+      {
+        vision: {
+          baseUrl: localBase,
+          model: 'vision-small',
+          apiKeyAction: 'replace',
+          apiKey: 'local-proxy-token',
+        },
+        embeddings: null,
+        sendsSearchQueries: false,
+      },
+    ])
   })
 
   it('checks provider fields before saving', async () => {
     const { requests } = stubSettings({
       [`GET ${providerPath}`]: {
         status: 200,
-        json: providerView({ management: 'Owner', allowedBaseUrls: [hostedBase] }),
+        json: providerView({ management: 'Owner' }),
       },
     })
     const { wrapper } = await mountAppAt('/settings')
@@ -230,14 +280,128 @@ describe('SettingsView', () => {
     await controlLabelled(wrapper, 'Use a provider for text embeddings').trigger('click')
     await flushPromises()
     await controlLabelled(wrapper, 'Dimensions').setValue('5000')
-    await sectionNamed(wrapper, 'AI enrichment').get('form').trigger('submit')
-    await flushPromises()
+    await submitSectionForm(wrapper, 'AI enrichment')
 
+    const endpoint = controlLabelled(wrapper, 'Endpoint')
+    expect(wrapper.text()).toContain('Enter the API base URL, such as https://api.openai.com/v1.')
     expect(wrapper.text()).toContain('Enter the model name the provider expects.')
     expect(wrapper.text()).toContain('Enter a whole number from 1 to 4,096.')
-    expect(document.activeElement).toBe(controlLabelled(wrapper, 'Model name').element)
+    expect(endpoint.attributes('aria-invalid')).toBe('true')
+    expect(document.activeElement).toBe(endpoint.element)
     expect(requestsTo(requests, 'PUT', providerPath)).toEqual([])
     expect(controlLabelled(wrapper, 'Enter a key').attributes('disabled')).toBeDefined()
+  })
+
+  it.each([
+    ['ftp://models.example.test/v1', 'Enter a full address that starts with https:// or http://.'],
+    ['https:/models.example.test/v1', 'Enter a full address that starts with https:// or http://.'],
+    ['models.example.test/v1', 'Enter a full address that starts with https:// or http://.'],
+    ['https://user:secret@models.example.test/v1', 'Remove the user name or password'],
+    ['https://@models.example.test/v1', 'Remove the user name or password'],
+    ['https://models.example.test/v1?key=1', 'Remove the query (?…) and fragment (#…)'],
+    ['https://models.example.test/v1#top', 'Remove the query (?…) and fragment (#…)'],
+    ['https://models.example.test/my v1', 'Remove spaces and backslashes'],
+    ['https://models.example.test\\v1', 'Remove spaces and backslashes'],
+    [`https://models.example.test/${'a'.repeat(2048)}`, 'at most 2,048 characters'],
+  ])('refuses the endpoint %s without sending it', async (url, message) => {
+    const { requests } = stubSettings({
+      [`GET ${providerPath}`]: { status: 200, json: providerView({ management: 'Owner' }) },
+    })
+    const { wrapper } = await mountAppAt('/settings')
+    await flushPromises()
+
+    await controlLabelled(wrapper, 'Use a provider for image descriptions').trigger('click')
+    await flushPromises()
+    const endpoint = controlLabelled(wrapper, 'Endpoint')
+    await endpoint.setValue(url)
+    await controlLabelled(wrapper, 'Model name').setValue('vision-small')
+    await submitSectionForm(wrapper, 'AI enrichment')
+
+    expect(wrapper.text()).toContain(message)
+    expect(document.activeElement).toBe(endpoint.element)
+    expect(requestsTo(requests, 'PUT', providerPath)).toEqual([])
+  })
+
+  it('turns search queries off for a saved embedding provider', async () => {
+    const stored = providerView({
+      management: 'Owner',
+      status: 'Active',
+      revision: 5,
+      embeddings: {
+        baseUrl: hostedBase,
+        model: 'embed-small',
+        dimensions: 768,
+        sendDimensions: true,
+        hasApiKey: false,
+      },
+      sendsSearchQueries: true,
+    })
+    const { requests } = stubSettings({
+      [`GET ${providerPath}`]: { status: 200, json: stored },
+      [`PUT ${providerPath}`]: {
+        status: 200,
+        json: { ...stored, revision: 6, sendsSearchQueries: false },
+      },
+    })
+    const { wrapper } = await mountAppAt('/settings')
+    await flushPromises()
+
+    const toggle = controlLabelled(wrapper, 'Use this provider for search queries')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await toggle.trigger('click')
+    await submitSectionForm(wrapper, 'AI enrichment')
+
+    expect(requestsTo(requests, 'PUT', providerPath).map((request) => request.body)).toEqual([
+      {
+        vision: null,
+        embeddings: {
+          baseUrl: hostedBase,
+          model: 'embed-small',
+          apiKeyAction: 'clear',
+          dimensions: 768,
+          sendDimensions: true,
+        },
+        sendsSearchQueries: false,
+      },
+    ])
+    expect(
+      controlLabelled(wrapper, 'Use this provider for search queries').attributes('aria-checked'),
+    ).toBe('false')
+  })
+
+  it('stops sending search queries when text embeddings are turned off', async () => {
+    const { requests } = stubSettings({
+      [`GET ${providerPath}`]: {
+        status: 200,
+        json: providerView({
+          management: 'Owner',
+          status: 'Active',
+          revision: 2,
+          embeddings: {
+            baseUrl: hostedBase,
+            model: 'embed-small',
+            dimensions: 768,
+            sendDimensions: false,
+            hasApiKey: false,
+          },
+          sendsSearchQueries: true,
+        }),
+      },
+      [`PUT ${providerPath}`]: {
+        status: 200,
+        json: providerView({ management: 'Owner', revision: 3 }),
+      },
+    })
+    const { wrapper } = await mountAppAt('/settings')
+    await flushPromises()
+
+    await controlLabelled(wrapper, 'Use a provider for text embeddings').trigger('click')
+    await submitSectionForm(wrapper, 'AI enrichment')
+
+    expect(requestsTo(requests, 'PUT', providerPath).map((request) => request.body)).toEqual([
+      { vision: null, embeddings: null, sendsSearchQueries: false },
+    ])
+    expect(wrapper.text()).toContain('Your search words are never sent to a provider.')
   })
 
   it('shows deployment providers read-only and schedules a re-index', async () => {

@@ -5,15 +5,21 @@ import PasswordInput from '@/components/PasswordInput.vue'
 import { FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Switch } from '@/components/ui/switch'
 import { stepMotion, stepTransition } from '@/lib/motion'
-import { maxEmbeddingDimensions } from '@/lib/settingsApi'
+import {
+  canonicalProviderBaseUrl,
+  maxEmbeddingDimensions,
+  maxProviderApiKeyLength,
+  maxProviderBaseUrlLength,
+  maxProviderModelLength,
+} from '@/lib/settingsApi'
 import type { ApiKeyAction, ProviderView } from '@/lib/settingsApi'
 
 /** Field errors the parent found when the owner tried to save. */
 export interface ProviderFieldErrors {
+  baseUrl?: string
   model?: string
   dimensions?: string
   apiKey?: string
@@ -24,8 +30,6 @@ const props = defineProps<{
   kind: 'vision' | 'embeddings'
   /** What the server holds now, used to decide whether the saved key can be kept. */
   stored: ProviderView | null
-  /** Endpoints the operator allows, in canonical form. */
-  allowedBaseUrls: string[]
   /** Whether the server can store an API key at all. */
   canStoreApiKeys: boolean
   errors: ProviderFieldErrors
@@ -38,12 +42,15 @@ const dimensions = defineModel<string | number>('dimensions', { required: true }
 const sendDimensions = defineModel<boolean>('sendDimensions', { required: true })
 const apiKeyAction = defineModel<ApiKeyAction>('apiKeyAction', { required: true })
 const apiKey = defineModel<string>('apiKey', { required: true })
+/** Whether search sends query text to this provider. Shown and bound for embeddings only. */
+const sendsSearchQueries = defineModel<boolean>('sendsSearchQueries', { default: false })
 
 const ids = {
   enabled: useId(),
   enabledHint: useId(),
   endpoint: useId(),
   endpointHint: useId(),
+  endpointError: useId(),
   model: useId(),
   modelError: useId(),
   dimensions: useId(),
@@ -51,56 +58,75 @@ const ids = {
   dimensionsError: useId(),
   sendDimensions: useId(),
   sendDimensionsHint: useId(),
+  searchQueries: useId(),
+  searchQueriesHint: useId(),
   keyLegend: useId(),
   keyHint: useId(),
   key: useId(),
   keyError: useId(),
 }
 
-const title = computed(() => (props.kind === 'vision' ? 'Image descriptions' : 'Text embeddings'))
-const sharing = computed(() =>
-  props.kind === 'vision'
-    ? 'Sends the main image of each Vault item, without its address, to describe it and suggest tags.'
-    : 'Sends the readable text and image descriptions of Vault items to build semantic search vectors.',
+const providerCopy = {
+  vision: {
+    title: 'Image descriptions',
+    sharing:
+      'Sends the main image of each Vault item, without its address, to describe it and suggest tags.',
+    route: 'chat/completions',
+  },
+  embeddings: {
+    title: 'Text embeddings',
+    sharing:
+      'Sends the readable text and image descriptions of Vault items to build semantic search vectors.',
+    route: 'embeddings',
+  },
+} as const
+
+const copy = computed(() => providerCopy[props.kind])
+const storedKeyEndpoint = computed(() =>
+  props.stored?.hasApiKey ? canonicalProviderBaseUrl(props.stored.baseUrl) : null,
 )
-const isHttp = computed(() => baseUrl.value.startsWith('http:'))
-/** A saved key stays bound to the endpoint it was entered for. */
+/**
+ * A saved key stays bound to the endpoint it was entered for. Both sides are compared in the
+ * server's canonical form, so a missing trailing slash, default port or different host casing
+ * still counts as the same endpoint.
+ */
 const canKeepKey = computed(
-  () => props.stored?.hasApiKey === true && props.stored.baseUrl === baseUrl.value,
+  () =>
+    storedKeyEndpoint.value !== null &&
+    canonicalProviderBaseUrl(baseUrl.value.trim()) === storedKeyEndpoint.value,
 )
-const canEnterKey = computed(() => props.canStoreApiKeys && !isHttp.value)
 const keyNote = shallowRef('')
 
 // A saved key never follows a changed endpoint, so "keep" turns into "no key" with a note.
-watch(baseUrl, () => {
-  if (apiKeyAction.value === 'keep' && !canKeepKey.value && props.stored?.hasApiKey) {
+watch(canKeepKey, (canKeep) => {
+  if (canKeep) {
+    keyNote.value = ''
+  } else if (apiKeyAction.value === 'keep') {
     apiKeyAction.value = 'clear'
     keyNote.value =
       'The saved key belongs to the previous endpoint. Enter a key for this one if it needs one.'
-  } else if (canKeepKey.value) {
-    keyNote.value = ''
-  }
-  if (apiKeyAction.value === 'replace' && !canEnterKey.value) {
-    apiKeyAction.value = 'clear'
   }
 })
 
-const keyHint = computed(() => {
-  if (isHttp.value) return 'Keys are sent only over HTTPS, so this private HTTP endpoint gets none.'
-  if (!props.canStoreApiKeys)
-    return 'This server has no key storage, so choose an endpoint that needs no key.'
-  return 'The key is stored encrypted for this endpoint only and is never shown again.'
-})
+const keyHint = computed(() =>
+  props.canStoreApiKeys
+    ? 'The key is stored encrypted for this endpoint only and is never shown again. Over http:// it travels unencrypted, so use HTTP only on a network you trust.'
+    : 'This server can’t store API keys right now, so choose an endpoint that needs no key.',
+)
 
 /** Joins the IDs of a field's hint and, when present, its error. */
-function describedBy(hintId: string | null, errorId: string, error: string | undefined) {
+function describedBy(
+  hintId: string | null,
+  errorId: string,
+  error: string | undefined,
+): string | undefined {
   return [hintId, error ? errorId : null].filter((id) => id !== null).join(' ') || undefined
 }
 </script>
 
 <template>
   <fieldset class="flex min-w-0 flex-col gap-4 rounded-xl border p-4">
-    <legend class="px-1 font-medium">{{ title }}</legend>
+    <legend class="px-1 font-medium">{{ copy.title }}</legend>
     <div class="flex items-start gap-3">
       <Switch
         :id="ids.enabled"
@@ -109,8 +135,10 @@ function describedBy(hintId: string | null, errorId: string, error: string | und
         class="mt-0.5"
       />
       <div class="flex flex-col gap-1">
-        <FieldLabel :for="ids.enabled">Use a provider for {{ title.toLowerCase() }}</FieldLabel>
-        <FieldDescription :id="ids.enabledHint">{{ sharing }}</FieldDescription>
+        <FieldLabel :for="ids.enabled">
+          Use a provider for {{ copy.title.toLowerCase() }}
+        </FieldLabel>
+        <FieldDescription :id="ids.enabledHint">{{ copy.sharing }}</FieldDescription>
       </div>
     </div>
 
@@ -125,19 +153,29 @@ function describedBy(hintId: string | null, errorId: string, error: string | und
         <div class="flex flex-col gap-2">
           <FieldLabel :for="ids.endpoint">Endpoint</FieldLabel>
           <FieldDescription :id="ids.endpointHint">
-            The server operator decides which OpenAI-compatible endpoints can be used.
+            The base URL of an OpenAI-compatible API, starting with <code>https://</code> or
+            <code>http://</code>. Violet adds <code>{{ copy.route }}</code> to it.
           </FieldDescription>
-          <NativeSelect
+          <Input
             :id="ids.endpoint"
             v-model="baseUrl"
             :name="`${kind}-endpoint`"
-            :aria-describedby="ids.endpointHint"
-            class="w-full max-w-full [&_[data-slot=native-select]]:h-10"
-          >
-            <NativeSelectOption v-for="url in allowedBaseUrls" :key="url" :value="url">
-              {{ url }}
-            </NativeSelectOption>
-          </NativeSelect>
+            type="url"
+            inputmode="url"
+            placeholder="https://api.openai.com/v1"
+            required
+            :maxlength="maxProviderBaseUrlLength"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            :aria-invalid="errors.baseUrl ? true : undefined"
+            :aria-describedby="describedBy(ids.endpointHint, ids.endpointError, errors.baseUrl)"
+            class="h-10 font-mono"
+          />
+          <p v-if="errors.baseUrl" :id="ids.endpointError" class="text-sm text-destructive">
+            {{ errors.baseUrl }}
+          </p>
         </div>
 
         <div class="flex flex-col gap-2">
@@ -146,7 +184,7 @@ function describedBy(hintId: string | null, errorId: string, error: string | und
             :id="ids.model"
             v-model="model"
             :name="`${kind}-model`"
-            maxlength="256"
+            :maxlength="maxProviderModelLength"
             required
             autocomplete="off"
             autocapitalize="none"
@@ -206,6 +244,22 @@ function describedBy(hintId: string | null, errorId: string, error: string | und
               </FieldDescription>
             </div>
           </div>
+          <div class="flex items-start gap-3">
+            <Switch
+              :id="ids.searchQueries"
+              v-model="sendsSearchQueries"
+              :aria-describedby="ids.searchQueriesHint"
+              class="mt-0.5"
+            />
+            <div class="flex flex-col gap-1">
+              <FieldLabel :for="ids.searchQueries">Use this provider for search queries</FieldLabel>
+              <FieldDescription :id="ids.searchQueriesHint">
+                Search on the website and in Telegram sends your search words here to find Vault
+                items by meaning. When off, search words stay on the server. Changing this applies
+                at once and doesn’t re-index Vault.
+              </FieldDescription>
+            </div>
+          </div>
         </template>
 
         <div role="group" :aria-labelledby="ids.keyLegend" class="flex flex-col gap-2">
@@ -222,7 +276,11 @@ function describedBy(hintId: string | null, errorId: string, error: string | und
               <Label :for="`${ids.key}-keep`" class="font-normal">Keep the saved key</Label>
             </div>
             <div class="flex items-center gap-2">
-              <RadioGroupItem :id="`${ids.key}-replace`" value="replace" :disabled="!canEnterKey" />
+              <RadioGroupItem
+                :id="`${ids.key}-replace`"
+                value="replace"
+                :disabled="!canStoreApiKeys"
+              />
               <Label :for="`${ids.key}-replace`" class="font-normal">
                 {{ stored?.hasApiKey ? 'Enter a new key' : 'Enter a key' }}
               </Label>
@@ -243,7 +301,7 @@ function describedBy(hintId: string | null, errorId: string, error: string | und
               value-name="API key"
               :name="`${kind}-api-key`"
               required
-              maxlength="1024"
+              :maxlength="maxProviderApiKeyLength"
               autocomplete="off"
               autocapitalize="none"
               autocorrect="off"
