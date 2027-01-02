@@ -1,18 +1,35 @@
 <script setup lang="ts">
-import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { browser } from 'wxt/browser'
 import ActionButton from '@/components/ActionButton.vue'
 import type { BackgroundAction } from '@/composables/useExtensionStatus'
 import type { ExtensionStatus } from '@/lib/extensionStatus'
-import { domainRuleModes, parseRuleDomain } from '@/lib/passiveCapturePolicy'
-import type { DomainRuleMode } from '@/lib/passiveCapturePolicy'
+import {
+  defaultPassiveCaptureThresholds,
+  domainRuleModes,
+  parseRuleDomain,
+} from '@/lib/passiveCapturePolicy'
+import type {
+  DomainRuleMode,
+  PassiveCaptureThresholdField,
+  PassiveCaptureThresholds,
+} from '@/lib/passiveCapturePolicy'
 import { describeProblem, domainRuleModeLabels } from '@/lib/statusText'
+import {
+  areThresholdsEqual,
+  formatSecondCount,
+  formatThresholdDrafts,
+  parseThresholdDrafts,
+  thresholdInputSpecs,
+} from '@/lib/thresholdInput'
+import type { ThresholdDrafts, ThresholdFieldErrors } from '@/lib/thresholdInput'
 import { websiteAccessOrigins } from '@/lib/websiteAccess'
 
 /**
  * Settings for Mode 1 passive capture: the browser's website access grant, the global pause,
- * the built-in exclusions and the owner's per-domain rules. Rule and pause changes go to the
- * background, which stores them; the website grant is asked for and removed here, from a click.
+ * the capture thresholds, the built-in exclusions and the owner's per-domain rules. Rule, pause
+ * and threshold changes go to the background, which stores them; the website grant is asked for
+ * and removed here, from a click.
  */
 const props = defineProps<{
   status: ExtensionStatus
@@ -26,6 +43,104 @@ const newMode = shallowRef<DomainRuleMode>('block')
 const domainError = shallowRef('')
 const domainInput = useTemplateRef<HTMLInputElement>('domainInput')
 const accessError = shallowRef('')
+
+const savedThresholds = computed(() => settings.value.thresholds)
+const pageDwellText = computed(() => formatSecondCount(savedThresholds.value.pageDwellMs / 1_000))
+const defaultThresholdDrafts = formatThresholdDrafts(defaultPassiveCaptureThresholds)
+/** The threshold fields as typed, so half-finished values survive re-renders. */
+const thresholdDrafts = shallowRef<ThresholdDrafts>(formatThresholdDrafts(savedThresholds.value))
+const thresholdErrors = shallowRef<ThresholdFieldErrors>({})
+/** True once the owner edits a threshold, until the edit is saved or reset. */
+const hasUnsavedThresholds = shallowRef(false)
+const thresholdMessage = shallowRef('')
+const thresholdForm = useTemplateRef<HTMLFormElement>('thresholdForm')
+const isAtDefaultThresholds = computed(
+  () =>
+    areThresholdsEqual(savedThresholds.value, defaultPassiveCaptureThresholds) &&
+    thresholdInputSpecs.every(
+      (spec) => thresholdDrafts.value[spec.field].trim() === defaultThresholdDrafts[spec.field],
+    ),
+)
+
+// Settings reread status every few seconds. Only copy stored values into the fields while the
+// owner has nothing unsaved, or the refresh would wipe what they are typing.
+watch(savedThresholds, (thresholds) => {
+  if (!hasUnsavedThresholds.value) {
+    thresholdDrafts.value = formatThresholdDrafts(thresholds)
+  }
+})
+
+/**
+ * Keeps the typed text, marks the form as edited and clears the field's error and the last
+ * confirmation. The raw text is read instead of using `v-model`, because `v-model` on a number
+ * input converts `1e2` to `100` and `10.0` to `10` before the strict check can refuse them.
+ */
+function editThreshold(field: PassiveCaptureThresholdField, event: Event) {
+  thresholdDrafts.value = {
+    ...thresholdDrafts.value,
+    [field]: (event.target as HTMLInputElement).value,
+  }
+  hasUnsavedThresholds.value = true
+  thresholdMessage.value = ''
+  if (thresholdErrors.value[field] !== undefined) {
+    thresholdErrors.value = { ...thresholdErrors.value, [field]: undefined }
+  }
+}
+
+/** Moves focus to one threshold input, found by its `name` inside the form. */
+function focusThreshold(name: string | undefined) {
+  if (!name) {
+    return
+  }
+  const input = thresholdForm.value?.elements.namedItem(name)
+  if (input instanceof HTMLInputElement) {
+    input.focus()
+  }
+}
+
+/**
+ * Sends thresholds to the background. On success the fields show what was stored and the form
+ * counts as clean again. Returns whether the background accepted them.
+ */
+async function storeThresholds(thresholds: PassiveCaptureThresholds, confirmation: string) {
+  thresholdMessage.value = ''
+  if (!(await props.act({ type: 'passive/set-thresholds', thresholds }))) {
+    return false
+  }
+  hasUnsavedThresholds.value = false
+  thresholdErrors.value = {}
+  thresholdDrafts.value = formatThresholdDrafts(savedThresholds.value)
+  thresholdMessage.value = confirmation
+  return true
+}
+
+/** Checks all five fields, then saves them or focuses the first invalid input. */
+async function saveThresholds() {
+  const result = parseThresholdDrafts(thresholdDrafts.value)
+  if (!result.ok) {
+    thresholdMessage.value = ''
+    thresholdErrors.value = result.errors
+    const firstInvalid = thresholdInputSpecs.find((spec) => result.errors[spec.field])
+    await nextTick()
+    focusThreshold(firstInvalid?.id)
+    return
+  }
+  thresholdErrors.value = {}
+  await storeThresholds(result.thresholds, 'Capture thresholds saved.')
+}
+
+/** Saves the default thresholds, discarding any unsaved edits. */
+async function resetThresholds() {
+  const isReset = await storeThresholds(
+    { ...defaultPassiveCaptureThresholds },
+    'Capture thresholds reset to defaults.',
+  )
+  if (isReset) {
+    // The reset button is now disabled, so move focus to the first threshold input.
+    await nextTick()
+    focusThreshold(thresholdInputSpecs[0]?.id)
+  }
+}
 
 /**
  * Asks the browser for access to websites. The request comes before any other `await`, because
@@ -98,8 +213,8 @@ async function removeRule(domain: string) {
   <section aria-labelledby="passive-heading" class="flex flex-col gap-4">
     <h2 id="passive-heading" class="text-base font-semibold">Passive capture</h2>
     <p class="text-sm text-pretty text-neutral-600 dark:text-neutral-400">
-      While this browser is paired, Violet saves pages you read for 10 seconds and large images you
-      look at to Stream, where they expire unless you keep them.
+      While this browser is paired, Violet saves pages you read for {{ pageDwellText }} and large
+      images you look at to Stream, where they expire unless you keep them.
     </p>
     <p v-if="!status.connection" class="text-sm text-pretty">
       Passive capture starts once this browser is paired.
@@ -148,6 +263,73 @@ async function removeRule(domain: string) {
       />
       <span>Pause passive capture everywhere</span>
     </label>
+
+    <form
+      ref="thresholdForm"
+      method="post"
+      novalidate
+      aria-labelledby="thresholds-heading"
+      class="flex flex-col gap-4"
+      @submit.prevent="saveThresholds"
+    >
+      <div class="flex flex-col gap-1">
+        <h3 id="thresholds-heading" class="text-sm font-semibold">Capture thresholds</h3>
+        <p class="text-sm text-pretty text-neutral-600 dark:text-neutral-400">
+          These apply to every site. Changes take effect on the next page load or route change;
+          pages already open keep their current values until then.
+        </p>
+      </div>
+      <div v-for="spec in thresholdInputSpecs" :key="spec.field" class="flex flex-col gap-1.5">
+        <label :for="spec.id" class="text-sm font-medium">{{ spec.label }}</label>
+        <p
+          :id="`${spec.id}-hint`"
+          class="text-sm text-pretty text-neutral-600 dark:text-neutral-400"
+        >
+          {{ spec.hint }}
+        </p>
+        <input
+          :id="spec.id"
+          :value="thresholdDrafts[spec.field]"
+          :name="spec.id"
+          type="number"
+          :inputmode="spec.inputMode"
+          :min="spec.min"
+          :max="spec.max"
+          :step="spec.step"
+          autocomplete="off"
+          enterkeyhint="done"
+          :aria-invalid="thresholdErrors[spec.field] ? 'true' : undefined"
+          :aria-describedby="
+            thresholdErrors[spec.field] ? `${spec.id}-hint ${spec.id}-error` : `${spec.id}-hint`
+          "
+          class="h-10 w-32 rounded-lg border border-neutral-400 bg-transparent px-3 text-base tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-violet-500/50 aria-invalid:border-red-600 dark:border-neutral-600"
+          @input="editThreshold(spec.field, $event)"
+        />
+        <p
+          v-if="thresholdErrors[spec.field]"
+          :id="`${spec.id}-error`"
+          class="text-sm text-red-700 dark:text-red-400"
+        >
+          {{ thresholdErrors[spec.field] }}
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <ActionButton type="submit" variant="primary" :disabled="isBusy">
+          Save thresholds
+        </ActionButton>
+        <ActionButton :disabled="isBusy || isAtDefaultThresholds" @click="resetThresholds">
+          Reset to defaults
+        </ActionButton>
+        <p role="status" class="text-sm text-neutral-600 dark:text-neutral-400">
+          <Transition
+            enter-from-class="opacity-0"
+            enter-active-class="motion-safe:transition-opacity motion-safe:duration-200 motion-safe:ease-out"
+          >
+            <span v-if="thresholdMessage" :key="thresholdMessage">{{ thresholdMessage }}</span>
+          </Transition>
+        </p>
+      </div>
+    </form>
 
     <div class="flex flex-col gap-2">
       <h3 class="text-sm font-semibold">Always skipped</h3>

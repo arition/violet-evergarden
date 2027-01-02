@@ -8,6 +8,7 @@ import type { BackgroundReply } from '@/lib/backgroundMessages'
 import type { QueuedCapture, WebpageCaptureRequest } from '@/lib/captureContract'
 import { emptyExtensionMetrics } from '@/lib/extensionStatus'
 import type { CaptureCounters, ExtensionStatus, OutboxLimits } from '@/lib/extensionStatus'
+import { defaultPassiveCaptureThresholds } from '@/lib/passiveCapturePolicy'
 import { formatBytes, formatDateTime } from '@/lib/statusText'
 import { BackgroundHarness, serverOrigin } from '@/test/backgroundHarness'
 import { installDialogMethods } from '@/test/dialogStub'
@@ -407,6 +408,212 @@ describe('OptionsApp passive capture', () => {
     expect(settings.get('#rule-domain').attributes('aria-invalid')).toBe('true')
     expect(document.activeElement?.id).toBe('rule-domain')
     expect((await service.status()).passiveCapture.rules).toEqual([])
+  })
+})
+
+describe('OptionsApp capture thresholds', () => {
+  const fieldSelectors = {
+    pageDwell: '#threshold-page-dwell',
+    imageWait: '#threshold-image-wait',
+    imageArea: '#threshold-image-area',
+    imageSize: '#threshold-image-size',
+    maxImages: '#threshold-max-images',
+  } as const
+
+  type ThresholdFieldValues = Record<keyof typeof fieldSelectors, string>
+
+  const defaultFieldValues: ThresholdFieldValues = {
+    pageDwell: '10',
+    imageWait: '1.5',
+    imageArea: '50',
+    imageSize: '300',
+    maxImages: '32',
+  }
+
+  const customFieldValues: ThresholdFieldValues = {
+    pageDwell: '25',
+    imageWait: '2.5',
+    imageArea: '75',
+    imageSize: '400',
+    maxImages: '10',
+  }
+
+  const customThresholds = {
+    pageDwellMs: 25_000,
+    imageVisibleMs: 2_500,
+    imageVisiblePercent: 75,
+    minImageSidePx: 400,
+    maxImagesPerRoute: 10,
+  }
+
+  function getThresholdForm(settings: VueWrapper) {
+    return settings.get('form[aria-labelledby="thresholds-heading"]')
+  }
+
+  /** Reads what each threshold field currently shows. */
+  function readFields(settings: VueWrapper): ThresholdFieldValues {
+    const entries = Object.entries(fieldSelectors).map(([key, selector]) => [
+      key,
+      (settings.get(selector).element as HTMLInputElement).value,
+    ])
+    return Object.fromEntries(entries) as ThresholdFieldValues
+  }
+
+  /** Types into the specified threshold fields. */
+  async function fillFields(settings: VueWrapper, values: Partial<ThresholdFieldValues>) {
+    for (const [key, value] of Object.entries(values)) {
+      await settings.get(fieldSelectors[key as keyof typeof fieldSelectors]).setValue(value)
+    }
+  }
+
+  function readIntro(settings: VueWrapper) {
+    return settings.get('section[aria-labelledby="passive-heading"] p').text()
+  }
+
+  async function readStoredThresholds() {
+    return (await service.status()).passiveCapture.thresholds
+  }
+
+  it('shows the default thresholds with their units, ranges and the tall image note', async () => {
+    const settings = await mountSettings()
+    const form = getThresholdForm(settings)
+
+    expect(readFields(settings)).toEqual(defaultFieldValues)
+    expect(form.text()).toContain('Page dwell time (seconds)')
+    expect(form.text()).toContain('Image visibility wait (seconds)')
+    expect(form.text()).toContain('Image visible area (%)')
+    expect(form.text()).toContain('Minimum image size (pixels)')
+    expect(form.text()).toContain('Maximum images per route')
+    expect(form.text()).toContain('50 to 4,096 pixels')
+    expect(form.text()).toContain('At 100%, images taller than the window may never be saved.')
+    expect(form.text()).toContain('next page load or route change')
+    expect(settings.get(fieldSelectors.pageDwell).attributes('aria-invalid')).toBeUndefined()
+    expect(readIntro(settings)).toContain('saves pages you read for 10 seconds')
+    expect(findButton(settings, 'Reset to defaults').attributes('disabled')).toBeDefined()
+  })
+
+  it('explains each value it cannot use, focuses the first one and saves nothing', async () => {
+    const settings = await mountSettings()
+
+    await fillFields(settings, {
+      imageWait: '1.25',
+      imageArea: '105',
+      imageSize: '49',
+      maxImages: '1e2',
+    })
+    await getThresholdForm(settings).trigger('submit')
+    await flushPromises()
+
+    const form = getThresholdForm(settings)
+    expect(form.text()).toContain(
+      'Enter a number of seconds from 0.5 to 30, with at most one decimal place.',
+    )
+    expect(form.text()).toContain('Enter a whole percentage from 10 to 100.')
+    expect(form.text()).toContain('Enter a whole number of pixels from 50 to 4,096.')
+    expect(form.text()).toContain('Enter a whole number from 1 to 200.')
+    expect(settings.get(fieldSelectors.pageDwell).attributes('aria-invalid')).toBeUndefined()
+    for (const selector of [
+      fieldSelectors.imageWait,
+      fieldSelectors.imageArea,
+      fieldSelectors.imageSize,
+      fieldSelectors.maxImages,
+    ]) {
+      expect(settings.get(selector).attributes('aria-invalid')).toBe('true')
+    }
+    expect(document.activeElement?.id).toBe('threshold-image-wait')
+    expect(getThresholdForm(settings).get('[role="status"]').text()).toBe('')
+    expect(await readStoredThresholds()).toEqual(defaultPassiveCaptureThresholds)
+
+    await fillFields(settings, { pageDwell: '10.5', imageWait: '2' })
+    await getThresholdForm(settings).trigger('submit')
+    await flushPromises()
+
+    expect(getThresholdForm(settings).text()).toContain(
+      'Enter a whole number of seconds from 1 to 300.',
+    )
+    expect(settings.get(fieldSelectors.imageWait).attributes('aria-invalid')).toBeUndefined()
+    expect(document.activeElement?.id).toBe('threshold-page-dwell')
+    expect(await readStoredThresholds()).toEqual(defaultPassiveCaptureThresholds)
+  })
+
+  it('saves custom thresholds, confirms it and shows the new dwell time', async () => {
+    const settings = await mountSettings()
+
+    await fillFields(settings, customFieldValues)
+    await getThresholdForm(settings).trigger('submit')
+
+    await vi.waitFor(() =>
+      expect(getThresholdForm(settings).get('[role="status"]').text()).toBe(
+        'Capture thresholds saved.',
+      ),
+    )
+    expect(await readStoredThresholds()).toEqual(customThresholds)
+    expect(readIntro(settings)).toContain('saves pages you read for 25 seconds')
+    expect(readFields(settings)).toEqual(customFieldValues)
+
+    // Once saved, the form follows what the background stores again.
+    await service.handleRequest({
+      type: 'passive/set-thresholds',
+      thresholds: { ...customThresholds, pageDwellMs: 1_000 },
+    })
+    await refreshOnce()
+    expect(readFields(settings).pageDwell).toBe('1')
+    expect(readIntro(settings)).toContain('saves pages you read for 1 second and')
+  })
+
+  it('resets custom thresholds to the defaults and confirms it', async () => {
+    await service.handleRequest({ type: 'passive/set-thresholds', thresholds: customThresholds })
+    const settings = await mountSettings()
+    expect(readFields(settings).pageDwell).toBe('25')
+
+    await findButton(settings, 'Reset to defaults').trigger('click')
+
+    await vi.waitFor(() =>
+      expect(getThresholdForm(settings).get('[role="status"]').text()).toBe(
+        'Capture thresholds reset to defaults.',
+      ),
+    )
+    expect(await readStoredThresholds()).toEqual(defaultPassiveCaptureThresholds)
+    expect(readFields(settings)).toEqual(defaultFieldValues)
+    expect(readIntro(settings)).toContain('saves pages you read for 10 seconds')
+    expect(findButton(settings, 'Reset to defaults').attributes('disabled')).toBeDefined()
+    expect(document.activeElement?.id).toBe('threshold-page-dwell')
+  })
+
+  it('offers a reset for unsaved edits and throws them away', async () => {
+    const settings = await mountSettings()
+
+    await fillFields(settings, { maxImages: '12' })
+    expect(findButton(settings, 'Reset to defaults').attributes('disabled')).toBeUndefined()
+    await findButton(settings, 'Reset to defaults').trigger('click')
+
+    await vi.waitFor(() => expect(readFields(settings)).toEqual(defaultFieldValues))
+    expect(await readStoredThresholds()).toEqual(defaultPassiveCaptureThresholds)
+  })
+
+  it('keeps unsaved edits when the page refreshes its status', async () => {
+    const settings = await mountSettings()
+
+    await fillFields(settings, { pageDwell: '42' })
+    await service.handleRequest({ type: 'passive/set-thresholds', thresholds: customThresholds })
+    await refreshOnce()
+    await refreshOnce()
+
+    expect(readFields(settings)).toMatchObject({ pageDwell: '42', imageArea: '50' })
+    // The intro describes what is saved, not what is being typed.
+    expect(readIntro(settings)).toContain('saves pages you read for 25 seconds')
+
+    await fillFields(settings, { imageWait: '0.6' })
+    await getThresholdForm(settings).trigger('submit')
+    await vi.waitFor(async () =>
+      expect(await readStoredThresholds()).toEqual({
+        pageDwellMs: 42_000,
+        imageVisibleMs: 600,
+        imageVisiblePercent: 50,
+        minImageSidePx: 300,
+        maxImagesPerRoute: 32,
+      }),
+    )
   })
 })
 
