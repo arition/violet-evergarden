@@ -363,7 +363,8 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
                 (embeddings_base_url IS NULL) = (embeddings_dimensions IS NULL) AND
                 (embeddings_api_key IS NULL OR embeddings_base_url IS NOT NULL) AND
                 (embeddings_dimensions IS NULL OR embeddings_dimensions BETWEEN 1 AND 4096) AND
-                (embeddings_base_url IS NOT NULL OR NOT embeddings_send_dimensions)
+                (embeddings_base_url IS NOT NULL OR NOT embeddings_send_dimensions) AND
+                (embeddings_base_url IS NOT NULL OR NOT embeddings_send_search_queries)
                 """);
         });
         providers.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
@@ -376,6 +377,7 @@ public sealed class VioletDbContext(DbContextOptions<VioletDbContext> options) :
         providers.Property(x => x.EmbeddingsApiKey).HasColumnName("embeddings_api_key");
         providers.Property(x => x.EmbeddingsDimensions).HasColumnName("embeddings_dimensions");
         providers.Property(x => x.EmbeddingsSendDimensions).HasColumnName("embeddings_send_dimensions");
+        providers.Property(x => x.EmbeddingsSendSearchQueries).HasColumnName("embeddings_send_search_queries").HasDefaultValue(false);
         providers.Property(x => x.UpdatedAt).HasColumnName("updated_at");
 
         var embedding = modelBuilder.Entity<TextEmbedding>();

@@ -256,6 +256,12 @@ namespace Violet.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("embeddings_send_dimensions");
 
+                    b.Property<bool>("EmbeddingsSendSearchQueries")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("embeddings_send_search_queries");
+
                     b.Property<long>("Revision")
                         .HasColumnType("bigint")
                         .HasColumnName("revision");
@@ -280,7 +286,7 @@ namespace Violet.Infrastructure.Persistence.Migrations
 
                     b.ToTable("deep_provider_settings", null, t =>
                         {
-                            t.HasCheckConstraint("ck_deep_provider_settings_embeddings", "(embeddings_base_url IS NULL) = (embeddings_model IS NULL) AND\n(embeddings_base_url IS NULL) = (embeddings_dimensions IS NULL) AND\n(embeddings_api_key IS NULL OR embeddings_base_url IS NOT NULL) AND\n(embeddings_dimensions IS NULL OR embeddings_dimensions BETWEEN 1 AND 4096) AND\n(embeddings_base_url IS NOT NULL OR NOT embeddings_send_dimensions)");
+                            t.HasCheckConstraint("ck_deep_provider_settings_embeddings", "(embeddings_base_url IS NULL) = (embeddings_model IS NULL) AND\n(embeddings_base_url IS NULL) = (embeddings_dimensions IS NULL) AND\n(embeddings_api_key IS NULL OR embeddings_base_url IS NOT NULL) AND\n(embeddings_dimensions IS NULL OR embeddings_dimensions BETWEEN 1 AND 4096) AND\n(embeddings_base_url IS NOT NULL OR NOT embeddings_send_dimensions) AND\n(embeddings_base_url IS NOT NULL OR NOT embeddings_send_search_queries)");
 
                             t.HasCheckConstraint("ck_deep_provider_settings_revision", "revision > 0");
 

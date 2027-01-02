@@ -2,7 +2,7 @@
 
 ## 1. Persistence & Data Protection Key Ring
 
-- [ ] 1.1 Add `EmbeddingsSendSearchQueries` (`embeddings_send_search_queries`, default `false`) to `DeepProviderSettings`, update the `deep_provider_settings` check constraint in `VioletDbContext` so it is `false` when `embeddings_base_url` is null, and generate the EF Core migration; verify with `dotnet build` in `src/backend` and verify the migration snapshot and PostgreSQL schema tests pass.
+- [x] 1.1 Add `EmbeddingsSendSearchQueries` (`embeddings_send_search_queries`, default `false`) to `DeepProviderSettings`, update the `deep_provider_settings` check constraint in `VioletDbContext` so it is `false` when `embeddings_base_url` is null, and generate the EF Core migration; verify with `dotnet build` in `src/backend` and verify the migration snapshot and PostgreSQL schema tests pass.
 - [ ] 1.2 Update `DeepProviderKeyRing` in `src/backend/Violet.Api/DeepProviderKeyRing.cs` so an explicit `DeepEnrichment:OwnerSettings:KeyDirectory` uses (and creates if writable) that absolute directory and an unset value falls back to ASP.NET Core Data Protection's persistent local key directory (verifying writability and stored `key-*.xml` files without silently using an ephemeral key ring); verify with unit/integration tests covering default key storage, explicit directory storage, and unwritable/missing key ring failure.
 
 ## 2. Backend Provider Settings, Transport, and Hybrid Search

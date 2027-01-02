@@ -49,6 +49,35 @@ public sealed class VioletDbContextTests
         await AssertRejectedAsync(db, PostgresErrorCodes.CheckViolation, cancellationToken);
     }
 
+    /// <summary>Defaults search query sharing to off and requires a configured embedding provider when enabled.</summary>
+    [Fact]
+    public async Task SendingSearchQueriesRequiresAnEmbeddingProvider()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var db = PostgresTestDatabase.CreateContext();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var settings = new DeepProviderSettings
+        {
+            Revision = 1,
+            UpdatedAt = DateTimeOffset.UnixEpoch,
+            EmbeddingsBaseUrl = "https://embeddings.example/v1",
+            EmbeddingsModel = "test-model",
+            EmbeddingsDimensions = 768,
+        };
+        db.DeepProviderSettings.Add(settings);
+        await db.SaveChangesAsync(cancellationToken);
+        Assert.False((await db.DeepProviderSettings.AsNoTracking().SingleAsync(cancellationToken)).EmbeddingsSendSearchQueries);
+
+        settings.EmbeddingsSendSearchQueries = true;
+        await db.SaveChangesAsync(cancellationToken);
+        Assert.True((await db.DeepProviderSettings.AsNoTracking().SingleAsync(cancellationToken)).EmbeddingsSendSearchQueries);
+
+        settings.EmbeddingsBaseUrl = null;
+        settings.EmbeddingsModel = null;
+        settings.EmbeddingsDimensions = null;
+        await AssertRejectedAsync(db, PostgresErrorCodes.CheckViolation, cancellationToken);
+    }
+
     /// <summary>Round-trips a pending pairing challenge and paired owner while rejecting a second row.</summary>
     [Fact]
     public async Task StoresTelegramBotPairingForOneBot()

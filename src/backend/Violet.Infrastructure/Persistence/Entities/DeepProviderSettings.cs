@@ -38,6 +38,9 @@ public sealed class DeepProviderSettings
     /// <summary>Whether embedding requests include the <c>dimensions</c> field.</summary>
     public bool EmbeddingsSendDimensions { get; set; }
 
+    /// <summary>Whether the owner allows Violet to send search queries to the embedding provider.</summary>
+    public bool EmbeddingsSendSearchQueries { get; set; }
+
     /// <summary>Database time of the last save.</summary>
     public DateTimeOffset UpdatedAt { get; set; }
 }
