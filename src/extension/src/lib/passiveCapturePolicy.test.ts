@@ -14,6 +14,7 @@ import type {
   DomainRule,
   PassiveCaptureDecision,
   PassiveCaptureSettings,
+  PassiveCaptureThresholdField,
   PassiveCaptureThresholds,
   PassiveTabContext,
 } from './passiveCapturePolicy'
@@ -430,6 +431,30 @@ describe('parseRuleDomain', () => {
   })
 })
 
+const customThresholds: PassiveCaptureThresholds = {
+  pageDwellMs: 25_000,
+  imageVisibleMs: 2_500,
+  imageVisiblePercent: 75,
+  minImageSidePx: 400,
+  maxImagesPerRoute: 10,
+}
+
+const minThresholds: PassiveCaptureThresholds = {
+  pageDwellMs: 1_000,
+  imageVisibleMs: 500,
+  imageVisiblePercent: 10,
+  minImageSidePx: 50,
+  maxImagesPerRoute: 1,
+}
+
+const maxThresholds: PassiveCaptureThresholds = {
+  pageDwellMs: 300_000,
+  imageVisibleMs: 30_000,
+  imageVisiblePercent: 100,
+  minImageSidePx: 4_096,
+  maxImagesPerRoute: 200,
+}
+
 describe('readPassiveCaptureSettings', () => {
   it('starts with capture on, no rules, and default thresholds on a fresh install', () => {
     expect(readPassiveCaptureSettings(undefined)).toEqual({
@@ -499,6 +524,124 @@ describe('readPassiveCaptureSettings', () => {
     ).toEqual({ paused: true, rules: [block], thresholds: defaultPassiveCaptureThresholds })
   })
 
+  it('reads valid custom thresholds and keeps capture running', () => {
+    expect(
+      readPassiveCaptureSettings({ paused: false, rules: [], thresholds: customThresholds }),
+    ).toEqual({
+      paused: false,
+      rules: [],
+      thresholds: customThresholds,
+    })
+  })
+
+  it.each([minThresholds, maxThresholds])(
+    'reads boundary thresholds %o without pausing',
+    (thresholds) => {
+      expect(readPassiveCaptureSettings({ paused: false, rules: [], thresholds })).toEqual({
+        paused: false,
+        rules: [],
+        thresholds,
+      })
+    },
+  )
+
+  it('applies default thresholds and keeps pause state when thresholds are omitted', () => {
+    const block: DomainRule = { domain: 'example.com', mode: 'block' }
+
+    expect(readPassiveCaptureSettings({ paused: false, rules: [block] })).toEqual({
+      paused: false,
+      rules: [block],
+      thresholds: defaultPassiveCaptureThresholds,
+    })
+    expect(readPassiveCaptureSettings({ paused: true, rules: [] })).toEqual({
+      paused: true,
+      rules: [],
+      thresholds: defaultPassiveCaptureThresholds,
+    })
+  })
+
+  it.each<readonly [PassiveCaptureThresholdField, unknown]>([
+    ['pageDwellMs', 999],
+    ['pageDwellMs', 301_000],
+    ['pageDwellMs', 10_500],
+    ['imageVisibleMs', 400],
+    ['imageVisibleMs', 30_100],
+    ['imageVisibleMs', 1_550],
+    ['imageVisiblePercent', 9],
+    ['imageVisiblePercent', 101],
+    ['imageVisiblePercent', 50.5],
+    ['minImageSidePx', 49],
+    ['minImageSidePx', 4_097],
+    ['maxImagesPerRoute', 0],
+    ['maxImagesPerRoute', 201],
+    ['maxImagesPerRoute', '10'],
+    ['imageVisibleMs', Number.NaN],
+    ['minImageSidePx', Number.POSITIVE_INFINITY],
+    ['minImageSidePx', null],
+  ])('pauses capture and resets only %s when stored as %o', (field, invalidValue) => {
+    const block: DomainRule = { domain: 'example.com', mode: 'block' }
+
+    expect(
+      readPassiveCaptureSettings({
+        paused: false,
+        rules: [block],
+        thresholds: { ...customThresholds, [field]: invalidValue },
+      }),
+    ).toEqual({
+      paused: true,
+      rules: [block],
+      thresholds: { ...customThresholds, [field]: defaultPassiveCaptureThresholds[field] },
+    })
+  })
+
+  it('pauses capture and fills in defaults for missing threshold fields', () => {
+    expect(
+      readPassiveCaptureSettings({
+        paused: false,
+        rules: [],
+        thresholds: { pageDwellMs: 30_000, maxImagesPerRoute: 5 },
+      }),
+    ).toEqual({
+      paused: true,
+      rules: [],
+      thresholds: { ...defaultPassiveCaptureThresholds, pageDwellMs: 30_000, maxImagesPerRoute: 5 },
+    })
+  })
+
+  it.each([null, 42, 'fast', [], {}])(
+    'pauses capture with default thresholds when stored thresholds are %o',
+    (thresholds) => {
+      const rule: DomainRule = { domain: 'example.com', mode: 'pages-only' }
+
+      expect(readPassiveCaptureSettings({ paused: false, rules: [rule], thresholds })).toEqual({
+        paused: true,
+        rules: [rule],
+        thresholds: defaultPassiveCaptureThresholds,
+      })
+    },
+  )
+
+  it('keeps valid thresholds when paused state or rules are malformed', () => {
+    expect(
+      readPassiveCaptureSettings({ paused: 'no', rules: [], thresholds: customThresholds }),
+    ).toEqual({
+      paused: true,
+      rules: [],
+      thresholds: customThresholds,
+    })
+    expect(
+      readPassiveCaptureSettings({
+        paused: false,
+        rules: ['not-a-rule'],
+        thresholds: customThresholds,
+      }),
+    ).toEqual({
+      paused: true,
+      rules: [],
+      thresholds: customThresholds,
+    })
+  })
+
   it('keeps the more restrictive rule when a domain is stored twice', () => {
     expect(
       readPassiveCaptureSettings({
@@ -523,37 +666,14 @@ describe('isValidPassiveCaptureThresholds', () => {
   }
 
   it('accepts the defaults and custom values inside every range', () => {
-    const custom: PassiveCaptureThresholds = {
-      pageDwellMs: 25_000,
-      imageVisibleMs: 2_500,
-      imageVisiblePercent: 75,
-      minImageSidePx: 400,
-      maxImagesPerRoute: 10,
-    }
-
     expect(isValidPassiveCaptureThresholds(defaultPassiveCaptureThresholds)).toBe(true)
-    expect(isValidPassiveCaptureThresholds(custom)).toBe(true)
-    expect(isValidPassiveCaptureThresholds({ ...custom, extra: true })).toBe(true)
+    expect(isValidPassiveCaptureThresholds(customThresholds)).toBe(true)
+    expect(isValidPassiveCaptureThresholds({ ...customThresholds, extra: true })).toBe(true)
   })
 
   it('accepts the smallest and largest value of each range', () => {
-    const smallest = {
-      pageDwellMs: 1_000,
-      imageVisibleMs: 500,
-      imageVisiblePercent: 10,
-      minImageSidePx: 50,
-      maxImagesPerRoute: 1,
-    }
-    const largest = {
-      pageDwellMs: 300_000,
-      imageVisibleMs: 30_000,
-      imageVisiblePercent: 100,
-      minImageSidePx: 4_096,
-      maxImagesPerRoute: 200,
-    }
-
-    expect(isValidPassiveCaptureThresholds(smallest)).toBe(true)
-    expect(isValidPassiveCaptureThresholds(largest)).toBe(true)
+    expect(isValidPassiveCaptureThresholds(minThresholds)).toBe(true)
+    expect(isValidPassiveCaptureThresholds(maxThresholds)).toBe(true)
   })
 
   it.each([

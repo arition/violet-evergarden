@@ -290,8 +290,10 @@ export function parseRuleDomain(input: string): string | null {
 
 /**
  * Reads stored settings. Nothing stored means a fresh install. Anything malformed fails
- * closed: passive capture is paused and only the rules that are still valid are kept, so the
- * owner sees the pause and decides whether to resume.
+ * closed: passive capture is paused, valid rules and threshold fields are kept, and invalid
+ * threshold fields fall back to defaults so the owner sees the pause and decides whether to
+ * resume. Records saved before thresholds existed omit `thresholds`, so they get the defaults
+ * and keep their pause state.
  */
 export function readPassiveCaptureSettings(stored: unknown): PassiveCaptureSettings {
   if (stored === undefined) {
@@ -300,22 +302,74 @@ export function readPassiveCaptureSettings(stored: unknown): PassiveCaptureSetti
   if (!isPlainObject(stored)) {
     return { paused: true, rules: [], thresholds: { ...defaultPassiveCaptureThresholds } }
   }
-  const storedRules: unknown[] = Array.isArray(stored.rules) ? stored.rules : []
-  // One rule per domain; if a domain appears twice, the more restrictive mode is kept.
+  const { rules, isWellFormed: areRulesWellFormed } = readStoredRules(stored.rules)
+  const { thresholds, isWellFormed: areThresholdsWellFormed } = readStoredThresholds(
+    stored.thresholds,
+  )
+  return {
+    paused:
+      typeof stored.paused === 'boolean' && areRulesWellFormed && areThresholdsWellFormed
+        ? stored.paused
+        : true,
+    rules,
+    thresholds,
+  }
+}
+
+/**
+ * Reads the `rules` list from a stored settings record. Invalid entries are dropped, duplicate
+ * domains keep the more restrictive mode, and `isWellFormed` is false when `storedRules` is
+ * not an array or any entry was dropped or merged.
+ */
+function readStoredRules(storedRules: unknown): {
+  rules: DomainRule[]
+  isWellFormed: boolean
+} {
+  if (!Array.isArray(storedRules)) {
+    return { rules: [], isWellFormed: false }
+  }
   const rulesByDomain = new Map<string, DomainRule>()
-  for (const rule of storedRules.filter(isDomainRule)) {
+  for (const rule of storedRules) {
+    if (!isDomainRule(rule)) {
+      continue
+    }
     const existing = rulesByDomain.get(rule.domain)
     if (existing === undefined || restrictiveness[rule.mode] > restrictiveness[existing.mode]) {
       rulesByDomain.set(rule.domain, { domain: rule.domain, mode: rule.mode })
     }
   }
-  const areRulesWellFormed =
-    Array.isArray(stored.rules) && rulesByDomain.size === storedRules.length
   return {
-    paused: typeof stored.paused === 'boolean' && areRulesWellFormed ? stored.paused : true,
     rules: sortRules([...rulesByDomain.values()]),
-    thresholds: { ...defaultPassiveCaptureThresholds },
+    isWellFormed: rulesByDomain.size === storedRules.length,
   }
+}
+
+/**
+ * Reads the `thresholds` object from a stored settings record. Valid fields are kept, missing
+ * or invalid fields fall back to defaults, and `isWellFormed` is false whenever a fallback was
+ * needed. An omitted `thresholds` value (`undefined`) counts as well formed for older records.
+ */
+function readStoredThresholds(storedThresholds: unknown): {
+  thresholds: PassiveCaptureThresholds
+  isWellFormed: boolean
+} {
+  if (storedThresholds === undefined) {
+    return { thresholds: { ...defaultPassiveCaptureThresholds }, isWellFormed: true }
+  }
+  if (!isPlainObject(storedThresholds)) {
+    return { thresholds: { ...defaultPassiveCaptureThresholds }, isWellFormed: false }
+  }
+  const thresholds: PassiveCaptureThresholds = { ...defaultPassiveCaptureThresholds }
+  let isWellFormed = true
+  for (const field of passiveCaptureThresholdFields) {
+    const value = storedThresholds[field]
+    if (isValidPassiveCaptureThreshold(field, value)) {
+      thresholds[field] = value
+    } else {
+      isWellFormed = false
+    }
+  }
+  return { thresholds, isWellFormed }
 }
 
 /** How much each mode holds back, for resolving duplicates in stored settings. */
