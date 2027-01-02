@@ -23,6 +23,7 @@ services:
         condition: service_healthy
     environment:
       ASPNETCORE_HTTP_PORTS: "8080"
+      DeepEnrichment__OwnerSettings__KeyDirectory: /data/keys
       ConnectionStrings__Violet: Host=postgres;Database=violet;Username=violet;GSS Encryption Mode=Disable
       PGPASSWORD: ${VIOLET_POSTGRES_PASSWORD:?Set VIOLET_POSTGRES_PASSWORD}
     ports:
@@ -30,6 +31,7 @@ services:
     # To set up the Telegram bot from /settings, bind-mount a persistent directory writable by UID 1654
     # in a Compose override and set TelegramBot__OwnerSettings__KeyDirectory to its container path.
     volumes:
+      - data-protection-keys:/data/keys
       - type: bind
         source: ${VIOLET_BLOBS_DIR:-./data/blobs}
         target: /data/blobs
@@ -80,3 +82,4 @@ networks:
 
 volumes:
   postgres-data:
+  data-protection-keys:

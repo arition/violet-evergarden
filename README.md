@@ -26,9 +26,11 @@ VIOLET_BLOBS_DIR=/volume1/violet/blobs
 - `VIOLET_BLOBS_DIR` defaults to `deploy/data/blobs` (resolved relative to `deploy/`). On a NAS, set it to an absolute path on mounted storage. Create the directory before starting the app and give the app's user write access: the image runs as UID `1654` (for example, `chown 1654:1654 /volume1/violet/blobs`). Compose mounts it at `/data/blobs` with `create_host_path: false`, so starting `app` fails if the host path is missing instead of creating a directory on the wrong filesystem.
 - `VIOLET_HTTP_PORT` defaults to `8080`. Only `app` publishes a host port, bound to `127.0.0.1`. Put an HTTPS reverse proxy in front of it for remote access.
 
-PostgreSQL stores its data in the Docker-managed `postgres-data` volume (`violet-evergarden_postgres-data` unless overridden with `-p` or `COMPOSE_PROJECT_NAME`), separate from `VIOLET_BLOBS_DIR`. Back up PostgreSQL and the blob directory at the same point in time.
+PostgreSQL stores its data in the Docker-managed `postgres-data` volume (`violet-evergarden_postgres-data` unless overridden with `-p` or `COMPOSE_PROJECT_NAME`), separate from `VIOLET_BLOBS_DIR`.
 
-Back up any Data Protection key rings separately as secrets: `OwnerAuth__TotpKeyDirectory` for TOTP, `DeepEnrichment__OwnerSettings__KeyDirectory` for provider keys, and `TelegramBot__OwnerSettings__KeyDirectory` for a Telegram bot token saved in `/settings`. Restore those directories with restricted access before starting the API. Without their keys, the API cannot verify existing TOTP enrollments or decrypt stored credentials.
+With the default Compose setup, you can configure AI providers and enter API keys in `/settings` without editing `deploy/.env`. ASP.NET Core Data Protection encrypts those keys before Violet saves them in PostgreSQL, storing its key ring in the `data-protection-keys` volume mounted at `/data/keys`.
+
+Back up PostgreSQL, the blob directory, and `data-protection-keys` at the same point in time, and keep the key backup private and separate from the database dump. Also back up `OwnerAuth__TotpKeyDirectory` for TOTP and `TelegramBot__OwnerSettings__KeyDirectory` for a Telegram bot token saved in `/settings`. Restore the key rings with restricted access before starting the API; without them, the API cannot verify existing TOTP enrollments or decrypt stored credentials.
 
 `postgres` attaches only to the internal `database` network shared with `app` and `migrate`. With the overlay enabled, `renderer` joins the default network alongside `app` so it can serve internal render requests and fetch external pages without exposing a host port or reaching `postgres`.
 

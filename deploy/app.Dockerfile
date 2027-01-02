@@ -56,6 +56,7 @@ RUN dotnet publish Violet.Api/Violet.Api.csproj --configuration Release -a "$TAR
 RUN case "$TARGETARCH" in amd64) runtime=linux-x64 ;; arm64) runtime=linux-arm64 ;; *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; esac \
     && ASPNETCORE_ENVIRONMENT=Production dotnet ef migrations bundle --project Violet.Infrastructure --startup-project Violet.Api \
         --configuration Release --target-runtime "$runtime" --output /out/efbundle \
+    && mkdir -m 0700 /out/keys \
     && mkdir /out/licenses \
     && cp "$HOME/.nuget/packages/netvips.native.$runtime/"*/THIRD-PARTY-NOTICES.md /out/licenses/libvips-THIRD-PARTY-NOTICES.md
 
@@ -65,6 +66,8 @@ WORKDIR /app
 COPY --from=backend /out/app ./
 COPY --from=backend /out/efbundle ./efbundle
 COPY --from=backend /out/licenses ./licenses
+# Chiseled runtime has no shell, so copy an empty 0700 directory to initialize the key volume for $APP_UID.
+COPY --from=backend --chown=$APP_UID:$APP_UID /out/keys /data/keys
 COPY --from=web /src/src/web/dist ./wwwroot
 COPY --from=models /models ./models
 ENV ASPNETCORE_ENVIRONMENT=Production \

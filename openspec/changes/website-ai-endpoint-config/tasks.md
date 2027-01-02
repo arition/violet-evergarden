@@ -13,7 +13,7 @@
 
 ## 3. Docker & Deployment Configuration
 
-- [ ] 3.1 Update `deploy/app.Dockerfile` to pre-create `/data/keys` owned by `$APP_UID`, add the `data-protection-keys:/data/keys` named volume and `DeepEnrichment__OwnerSettings__KeyDirectory: /data/keys` environment variable to `app` in `deploy/docker-compose.yml`, and update `README.md` setup and backup documentation; verify Compose validation passes with `docker compose` config checks (`deploy/docker-compose.yml` and with `deploy/docker-compose.renderer.yml`).
+- [x] 3.1 Update `deploy/app.Dockerfile` to pre-create `/data/keys` owned by `$APP_UID`, add the `data-protection-keys:/data/keys` named volume and `DeepEnrichment__OwnerSettings__KeyDirectory: /data/keys` environment variable to `app` in `deploy/docker-compose.yml`, and update `README.md` setup and backup documentation; verify Compose validation passes with `docker compose` config checks (`deploy/docker-compose.yml` and with `deploy/docker-compose.renderer.yml`).
 
 ## 4. Website Settings UI & E2E Tests
 
