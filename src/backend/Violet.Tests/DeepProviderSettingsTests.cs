@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Violet.Api;
 using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Persistence.Entities;
 using Xunit;
@@ -18,7 +20,7 @@ using static Violet.Tests.WorkspaceReadEndpointsTests;
 
 namespace Violet.Tests;
 
-/// <summary>Exercises owner-managed Deep Enrichment providers with disposable PostgreSQL schemas and loopback mock providers only.</summary>
+/// <summary>Checks provider management modes and the owner settings API.</summary>
 public sealed class DeepProviderSettingsTests
 {
     private const string SettingsPath = "/api/auth/deep-enrichment/settings";
@@ -26,6 +28,61 @@ public sealed class DeepProviderSettingsTests
     private const string KeyedBase = "https://keyed-provider.invalid/v1/";
     private const string OtherKeyedBase = "https://other-provider.invalid/v1/";
     private const string SyntheticKey = "synthetic-provider-key-1";
+
+    /// <summary>Defaults to owner management even when obsolete allowlist or HTTP flags remain configured.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OwnerManagesProvidersByDefault(bool hasLegacySettings)
+    {
+        var values = new Dictionary<string, string?>();
+        if (hasLegacySettings)
+        {
+            values["OwnerSettings:AllowedBaseUrls:0"] = "invalid";
+            values["OwnerSettings:AllowPrivateHttp"] = "invalid";
+            values["Vision:AllowPrivateHttp"] = "true";
+            values["Embeddings:AllowPrivateHttp"] = "true";
+        }
+        var settings = ResolveSettings(values);
+        Assert.Equal(DeepProviderManagement.Owner, settings.Management);
+        Assert.True(settings.Current.IsOwnerManaged);
+        Assert.False(settings.Current.IsEnabled);
+    }
+
+    /// <summary>Deployment settings take precedence even if an old endpoint list remains.</summary>
+    [Fact]
+    public void ValidDeploymentControlsProviders()
+    {
+        var settings = ResolveSettings(new Dictionary<string, string?>
+        {
+            ["Revision"] = "3",
+            ["Vision:BaseUrl"] = KeyedBase,
+            ["Vision:Model"] = "vision",
+            ["OwnerSettings:AllowedBaseUrls:0"] = OtherKeyedBase,
+        });
+        Assert.Equal(DeepProviderManagement.Deployment, settings.Management);
+        Assert.False(settings.Current.IsOwnerManaged);
+        Assert.True(settings.Current.IsEnabled);
+    }
+
+    /// <summary>Any invalid deployment provider key marks enrichment unavailable and keeps owner mode off.</summary>
+    [Theory]
+    [InlineData("Revision")]
+    [InlineData("Vision:BaseUrl")]
+    [InlineData("Vision:Model")]
+    [InlineData("Vision:ApiKey")]
+    [InlineData("Embeddings:BaseUrl")]
+    [InlineData("Embeddings:Model")]
+    [InlineData("Embeddings:ApiKey")]
+    [InlineData("Embeddings:Dimensions")]
+    [InlineData("Embeddings:SendDimensions")]
+    public void InvalidDeploymentIsUnavailable(string key)
+    {
+        var settings = ResolveSettings(new Dictionary<string, string?> { [key] = "invalid" });
+        Assert.Equal(DeepProviderManagement.Unavailable, settings.Management);
+        Assert.False(settings.Current.IsOwnerManaged);
+        Assert.False(settings.Current.IsEnabled);
+    }
 
     /// <summary>
     /// A save activates a new revision on every owner-managed replica and re-indexes Vault text when the model changes. A replica
@@ -44,7 +101,7 @@ public sealed class DeepProviderSettingsTests
             var isSecond = payload.GetProperty("model").GetString() == "second-model";
             return ReplyEmbeddingsAsync(context, payload, dimensions: isSecond ? 4 : 3, firstValue: isSecond ? 20 : 10);
         }, token);
-        await using var app = CreateOwnerManagedApp(database, blobs.Path, keys.Path, model.BaseUrl, KeyedBase);
+        await using var app = CreateOwnerManagedApp(database, blobs.Path, keys.Path);
         using var owner = new Browser(app);
         using var client = CreateReadClient(app);
         var (session, bearer) = await SignInAndPairAsync(owner);
@@ -52,8 +109,7 @@ public sealed class DeepProviderSettingsTests
         var initial = await ReadSettingsAsync(client, session);
         Assert.Equal("Owner", initial.GetProperty("management").GetString());
         Assert.Equal("Off", initial.GetProperty("status").GetString());
-        string?[] allowedBaseUrls = [model.BaseUrl, KeyedBase];
-        Assert.Equal(allowedBaseUrls, initial.GetProperty("allowedBaseUrls").EnumerateArray().Select(url => url.GetString()));
+        Assert.False(initial.TryGetProperty("allowedBaseUrls", out _));
         Assert.True(initial.GetProperty("canStoreApiKeys").GetBoolean());
         Assert.False(initial.GetProperty("sendsSearchQueries").GetBoolean());
         await AssertStatusAsync(HttpStatusCode.ServiceUnavailable, owner.PostAsync(RebuildPath));
@@ -61,18 +117,33 @@ public sealed class DeepProviderSettingsTests
 
         var first = await SaveAsync(client, session, new { embeddings = Embeddings(model.BaseUrl, "first-model", 3) });
         Assert.Equal("Active", first.GetProperty("status").GetString());
+        Assert.True(first.GetProperty("sendsSearchQueries").GetBoolean());
         var firstRevision = first.GetProperty("revision").GetInt64();
         await using var db = database.CreateContext();
         var firstId = Assert.Single(await WaitForVectorsAsync(db, [page], dimensions: 3, firstValue: 10, token)).ModelId;
 
-        await using var replica = CreateOwnerManagedApp(database, blobs.Path, keys.Path, model.BaseUrl, KeyedBase);
+        await using var replica = CreateOwnerManagedApp(database, blobs.Path, keys.Path);
         using var replicaClient = CreateReadClient(replica);
         var mirrored = await ReadSettingsAsync(replicaClient, session);
         Assert.Equal(("Active", firstRevision), (mirrored.GetProperty("status").GetString(), mirrored.GetProperty("revision").GetInt64()));
+        Assert.True(mirrored.GetProperty("sendsSearchQueries").GetBoolean());
+        var replicaSettings = replica.Services.GetRequiredService<DeepEnrichmentSettings>();
+        Assert.True(replicaSettings.Current.SendSearchQueries);
+
+        // A query preference changes the revision across replicas without invalidating indexed vectors.
+        var indexBeforeToggle = await db.Set<DeepIndexState>().AsNoTracking().SingleAsync(token);
+        var toggled = await SaveAsync(client, session, new { embeddings = Embeddings(model.BaseUrl, "first-model", 3), sendsSearchQueries = false });
+        var toggledRevision = toggled.GetProperty("revision").GetInt64();
+        Assert.False(toggled.GetProperty("sendsSearchQueries").GetBoolean());
+        Assert.True(toggledRevision > firstRevision);
+        Assert.False((await ReadSettingsAsync(replicaClient, session)).GetProperty("sendsSearchQueries").GetBoolean());
+        Assert.False(replicaSettings.Current.SendSearchQueries);
+        var indexAfterToggle = await db.Set<DeepIndexState>().AsNoTracking().SingleAsync(token);
+        Assert.Equal((indexBeforeToggle.Generation, firstId), (indexAfterToggle.Generation, indexAfterToggle.ModelId));
 
         var second = await SaveAsync(client, session, new { embeddings = Embeddings(model.BaseUrl, "second-model", 4) });
         var secondRevision = second.GetProperty("revision").GetInt64();
-        Assert.True(secondRevision > firstRevision);
+        Assert.True(secondRevision > toggledRevision);
         var secondId = Assert.Single(await WaitForVectorsAsync(db, [page], dimensions: 4, firstValue: 20, token)).ModelId;
         Assert.NotEqual(firstId, secondId);
         Assert.All(model.Requests, request => Assert.Null(request.Authorization));
@@ -95,7 +166,9 @@ public sealed class DeepProviderSettingsTests
         Assert.Equal(secondRevision, state.Revision);
         Assert.Equal(secondId, state.ModelId);
 
-        var off = await SaveAsync(client, session, new { });
+        var off = await SaveAsync(client, session, new { sendsSearchQueries = true });
+        Assert.False(off.GetProperty("sendsSearchQueries").GetBoolean());
+        Assert.False((await ReadSettingsAsync(replicaClient, session)).GetProperty("sendsSearchQueries").GetBoolean());
         Assert.Equal("Off", off.GetProperty("status").GetString());
         await AssertStatusAsync(HttpStatusCode.ServiceUnavailable, owner.PostAsync(RebuildPath));
     }
@@ -108,7 +181,7 @@ public sealed class DeepProviderSettingsTests
         using var blobs = new TestBlobDirectory();
         using var keys = new KeyDirectory();
         var token = TestCancellation;
-        await using var app = CreateOwnerManagedApp(database, blobs.Path, keys.Path, KeyedBase, OtherKeyedBase, "http://localhost:9/v1");
+        await using var app = CreateOwnerManagedApp(database, blobs.Path, keys.Path);
         using var owner = new Browser(app);
         using var client = CreateReadClient(app);
         var (session, _) = await SignInAndPairAsync(owner);
@@ -126,7 +199,7 @@ public sealed class DeepProviderSettingsTests
         Assert.DoesNotContain(SyntheticKey, read.GetRawText(), StringComparison.Ordinal);
         Assert.Equal(KeyedBase, read.GetProperty("vision").GetProperty("baseUrl").GetString());
         await using var db = database.CreateContext();
-        var stored = await db.Set<DeepProviderSettings>().AsNoTracking().SingleAsync(token);
+        var stored = await db.DeepProviderSettings.AsNoTracking().SingleAsync(token);
         Assert.False(Encoding.UTF8.GetString(stored.VisionApiKey!).Contains(SyntheticKey, StringComparison.Ordinal));
         Assert.Equal(SyntheticKey, settings.Current.Vision!.ApiKey);
 
@@ -137,8 +210,7 @@ public sealed class DeepProviderSettingsTests
         object[] rejected =
         [
             new { vision = Vision(OtherKeyedBase, "vision-b", "keep") },
-            new { vision = Vision("http://localhost:9/v1", "vision-b", "replace", SyntheticKey) },
-            new { vision = Vision("https://unlisted-provider.invalid/v1", "vision-b", "clear") },
+            new { vision = Vision("ftp://provider.invalid/v1", "vision-b", "replace", SyntheticKey) },
             new { vision = Vision(KeyedBase, " padded ", "keep") },
             new { vision = Vision(KeyedBase, "vision-b", "rotate") },
             new { vision = Vision(KeyedBase, "vision-b", "keep", SyntheticKey) },
@@ -153,18 +225,23 @@ public sealed class DeepProviderSettingsTests
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
             Assert.DoesNotContain(SyntheticKey, await response.Content.ReadAsStringAsync(token), StringComparison.Ordinal);
         }
-        var unchanged = await db.Set<DeepProviderSettings>().AsNoTracking().SingleAsync(token);
+        var unchanged = await db.DeepProviderSettings.AsNoTracking().SingleAsync(token);
         Assert.Equal((KeyedBase, "vision-b"), (unchanged.VisionBaseUrl, unchanged.VisionModel));
 
         // A ciphertext copied to another endpoint does not decrypt, so the stored settings are blocked instead of sending the key.
-        await db.Set<DeepProviderSettings>().ExecuteUpdateAsync(update => update.SetProperty(row => row.VisionBaseUrl, OtherKeyedBase)
+        await db.DeepProviderSettings.ExecuteUpdateAsync(update => update.SetProperty(row => row.VisionBaseUrl, OtherKeyedBase)
             .SetProperty(row => row.Revision, row => row.Revision + 1), token);
         Assert.Equal("Blocked", (await ReadSettingsAsync(client, session)).GetProperty("status").GetString());
         Assert.Null(settings.Current.Vision);
 
         var cleared = await SaveAsync(client, session, new { vision = Vision(OtherKeyedBase, "vision-c", "clear") });
         Assert.False(cleared.GetProperty("vision").GetProperty("hasApiKey").GetBoolean());
-        Assert.Null((await db.Set<DeepProviderSettings>().AsNoTracking().SingleAsync(token)).VisionApiKey);
+        Assert.Null((await db.DeepProviderSettings.AsNoTracking().SingleAsync(token)).VisionApiKey);
+
+        var http = await SaveAsync(client, session, new { vision = Vision("http://localhost:9/v1", "vision-d", "replace", SyntheticKey) });
+        Assert.Equal("http://localhost:9/v1/", http.GetProperty("vision").GetProperty("baseUrl").GetString());
+        Assert.DoesNotContain(SyntheticKey, http.GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(SyntheticKey, settings.Current.Vision!.ApiKey);
 
         await AssertStatusAsync(HttpStatusCode.Unauthorized, SendAsync(client, HttpMethod.Put, SettingsPath, null,
             content: Json(new { vision = Vision(KeyedBase, "vision-d", "clear") })));
@@ -175,14 +252,14 @@ public sealed class DeepProviderSettingsTests
         await AssertStatusAsync(HttpStatusCode.Unauthorized, SendAsync(client, HttpMethod.Get, SettingsPath, null, origin: null));
     }
 
-    /// <summary>Removing an endpoint from the allowlist or the key ring from the deployment fails closed.</summary>
+    /// <summary>A missing key ring blocks saved credentials but still lets the owner clear them.</summary>
     [Fact]
-    public async Task MissingAllowlistEntryOrKeyStorageFailsClosed()
+    public async Task UnavailableKeyStorageFailsClosed()
     {
         await using var database = await OwnerBootstrapTestDatabase.CreateAsync();
         using var blobs = new TestBlobDirectory();
         using var keys = new KeyDirectory();
-        await using (var app = CreateOwnerManagedApp(database, blobs.Path, keys.Path, KeyedBase))
+        await using (var app = CreateOwnerManagedApp(database, blobs.Path, keys.Path))
         {
             using var owner = new Browser(app);
             await AssertStatusAsync(HttpStatusCode.NoContent, owner.PostAsync("/login", new { password = Password }));
@@ -190,16 +267,9 @@ public sealed class DeepProviderSettingsTests
             await SaveAsync(client, owner[SessionCookie]!, new { embeddings = Embeddings(KeyedBase, "embed", 3, "replace", SyntheticKey) });
         }
 
-        await using var narrowed = CreateOwnerManagedApp(database, blobs.Path, keys.Path, OtherKeyedBase);
-        using var narrowedOwner = new Browser(narrowed);
-        await AssertStatusAsync(HttpStatusCode.NoContent, narrowedOwner.PostAsync("/login", new { password = Password }));
-        using var narrowedClient = CreateReadClient(narrowed);
-        var session = narrowedOwner[SessionCookie]!;
-        Assert.Equal("Blocked", (await ReadSettingsAsync(narrowedClient, session)).GetProperty("status").GetString());
-        Assert.Null(narrowed.Services.GetRequiredService<DeepEnrichmentSettings>().Current.Embeddings);
-        await AssertStatusAsync(HttpStatusCode.ServiceUnavailable, narrowedOwner.PostAsync(RebuildPath));
-
-        await using var keyless = CreateOwnerManagedApp(database, blobs.Path, null, KeyedBase);
+        var occupiedKeyPath = Path.Combine(keys.Path, "not-a-directory");
+        await File.WriteAllTextAsync(occupiedKeyPath, string.Empty, TestCancellation);
+        await using var keyless = CreateOwnerManagedApp(database, blobs.Path, occupiedKeyPath);
         using var keylessOwner = new Browser(keyless);
         await AssertStatusAsync(HttpStatusCode.NoContent, keylessOwner.PostAsync("/login", new { password = Password }));
         using var keylessClient = CreateReadClient(keyless);
@@ -207,6 +277,8 @@ public sealed class DeepProviderSettingsTests
         var keylessView = await ReadSettingsAsync(keylessClient, keylessSession);
         Assert.False(keylessView.GetProperty("canStoreApiKeys").GetBoolean());
         Assert.Equal("Blocked", keylessView.GetProperty("status").GetString());
+        Assert.Null(keyless.Services.GetRequiredService<DeepEnrichmentSettings>().Current.Embeddings);
+        await AssertStatusAsync(HttpStatusCode.ServiceUnavailable, keylessOwner.PostAsync(RebuildPath));
         await AssertStatusAsync(HttpStatusCode.Conflict, SendAsync(keylessClient, HttpMethod.Put, SettingsPath, keylessSession,
             content: Json(new { embeddings = Embeddings(KeyedBase, "embed", 3, "replace", SyntheticKey) })));
         var keylessSaved = await SaveAsync(keylessClient, keylessSession, new { embeddings = Embeddings(KeyedBase, "embed", 3, "clear") });
@@ -214,12 +286,9 @@ public sealed class DeepProviderSettingsTests
             keylessSaved.GetProperty("embeddings").GetProperty("hasApiKey").GetBoolean()));
     }
 
-    /// <summary>
-    /// Deployment settings stay read-only and report only the provider origin without echoing URL path segments, and
-    /// mixing deployment settings with an owner allowlist turns Deep Enrichment off.
-    /// </summary>
+    /// <summary>Deployment settings hide URL paths and stay read-only even when invalid.</summary>
     [Fact]
-    public async Task DeploymentSettingsAreReadOnlyAndMixedConfigurationIsUnavailable()
+    public async Task DeploymentSettingsAreReadOnlyAndInvalidConfigurationIsUnavailable()
     {
         await using var database = await OwnerBootstrapTestDatabase.CreateAsync();
         using var blobs = new TestBlobDirectory();
@@ -234,36 +303,31 @@ public sealed class DeepProviderSettingsTests
         var embeddings = view.GetProperty("embeddings");
         Assert.Equal(("http://localhost:9", "first-model", 3, false), (embeddings.GetProperty("baseUrl").GetString(),
             embeddings.GetProperty("model").GetString(), embeddings.GetProperty("dimensions").GetInt32(), embeddings.GetProperty("hasApiKey").GetBoolean()));
-        Assert.Empty(view.GetProperty("allowedBaseUrls").EnumerateArray());
+        Assert.False(view.TryGetProperty("allowedBaseUrls", out _));
+        Assert.True(view.GetProperty("sendsSearchQueries").GetBoolean());
         await AssertStatusAsync(HttpStatusCode.Conflict, SendAsync(client, HttpMethod.Put, SettingsPath, session,
             content: Json(new { embeddings = Embeddings(deploymentBaseUrl, "other-model", 3) })));
 
-        await using var mixed = CreateDeploymentApp(database, blobs.Path, 4, deploymentBaseUrl)
-            .WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
-                new Dictionary<string, string?> { ["DeepEnrichment:OwnerSettings:AllowedBaseUrls:0"] = KeyedBase })));
-        using var mixedClient = CreateReadClient(mixed);
-        var mixedView = await ReadSettingsAsync(mixedClient, session);
-        Assert.Equal(("Unavailable", "Off"), (mixedView.GetProperty("management").GetString(), mixedView.GetProperty("status").GetString()));
-        await AssertStatusAsync(HttpStatusCode.Conflict, SendAsync(mixedClient, HttpMethod.Put, SettingsPath, session,
+        await using var invalid = CreateDeploymentApp(database, blobs.Path, 0, deploymentBaseUrl);
+        using var invalidClient = CreateReadClient(invalid);
+        var invalidView = await ReadSettingsAsync(invalidClient, session);
+        Assert.Equal(("Unavailable", "Off"), (invalidView.GetProperty("management").GetString(), invalidView.GetProperty("status").GetString()));
+        Assert.True(invalidView.GetProperty("sendsSearchQueries").GetBoolean());
+        await AssertStatusAsync(HttpStatusCode.Conflict, SendAsync(invalidClient, HttpMethod.Put, SettingsPath, session,
             content: Json(new { embeddings = Embeddings(KeyedBase, "embed", 3, "clear") })));
     }
 
-    /// <summary>Allows the owner to choose among the given base URLs; HTTP entries need the private HTTP opt-in, which is set.</summary>
-    private static WebApplicationFactory<Program> CreateOwnerManagedApp(OwnerBootstrapTestDatabase database, string blobRoot, string? keyDirectory,
-        params string[] allowedBaseUrls)
-    {
-        var settings = new Dictionary<string, string?>
-        {
-            ["DeepEnrichment:OwnerSettings:AllowPrivateHttp"] = "true",
-            ["DeepEnrichment:OwnerSettings:KeyDirectory"] = keyDirectory,
-        };
-        for (var index = 0; index < allowedBaseUrls.Length; index++)
-        {
-            settings[$"DeepEnrichment:OwnerSettings:AllowedBaseUrls:{index}"] = allowedBaseUrls[index];
-        }
-        return Create(database, blobRoot: blobRoot).WithWebHostBuilder(builder =>
-            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(settings)));
-    }
+    /// <summary>Resolves startup settings without a database or access to the user's key ring.</summary>
+    private static DeepEnrichmentSettings ResolveSettings(Dictionary<string, string?> values) =>
+        new(values.GetValueOrDefault, new DeepProviderKeyRing(new ConfigurationBuilder().Build(), string.Empty, null), NullLogger.Instance);
+
+    /// <summary>Isolates provider keys without setting any deployment providers.</summary>
+    private static WebApplicationFactory<Program> CreateOwnerManagedApp(OwnerBootstrapTestDatabase database, string blobRoot, string keyDirectory) =>
+        Create(database, blobRoot: blobRoot).WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DeepEnrichment:OwnerSettings:KeyDirectory"] = keyDirectory,
+            })));
 
     /// <summary>Configures a keyless deployment-managed embedding provider at the given revision.</summary>
     private static WebApplicationFactory<Program> CreateDeploymentApp(OwnerBootstrapTestDatabase database, string blobRoot, long revision,
@@ -273,20 +337,20 @@ public sealed class DeepProviderSettingsTests
             ["DeepEnrichment:Revision"] = revision.ToString(CultureInfo.InvariantCulture),
             ["DeepEnrichment:Embeddings:BaseUrl"] = baseUrl,
             ["DeepEnrichment:Embeddings:Model"] = "first-model",
-            ["DeepEnrichment:Embeddings:AllowPrivateHttp"] = "true",
+            ["HybridSearch:AllowExternalQueryEmbeddings"] = "true",
             ["DeepEnrichment:Embeddings:Dimensions"] = "3",
             ["DeepEnrichment:Embeddings:SendDimensions"] = "true",
         })));
 
-    /// <summary>An embedding choice without a key by default.</summary>
+    /// <summary>Builds a request payload for the text embedding provider, clearing any stored key by default.</summary>
     private static object Embeddings(string baseUrl, string model, int dimensions, string apiKeyAction = "clear", string? apiKey = null) =>
         new { baseUrl, model, dimensions, sendDimensions = true, apiKeyAction, apiKey };
 
-    /// <summary>A vision choice.</summary>
+    /// <summary>Builds a request payload for the vision provider.</summary>
     private static object Vision(string baseUrl, string model, string apiKeyAction, string? apiKey = null) =>
         new { baseUrl, model, apiKeyAction, apiKey };
 
-    /// <summary>Saves settings and returns the view the server answered with.</summary>
+    /// <summary>Saves provider settings and returns the updated view JSON.</summary>
     private static async Task<JsonElement> SaveAsync(HttpClient client, string session, object body)
     {
         using var response = await SendAsync(client, HttpMethod.Put, SettingsPath, session, content: Json(body));
