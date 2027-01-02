@@ -18,7 +18,7 @@
 ## 4. Website Settings UI & E2E Tests
 
 - [x] 4.1 Update `src/web/src/lib/settingsApi.ts`, `src/web/src/components/settings/ProviderFields.vue`, and `src/web/src/components/settings/ProviderSettingsForm.vue` to remove `allowedBaseUrls`, replace the endpoint dropdown with a free-form `http(s)` URL input with client-side syntax validation, allow API keys on both `http://` and `https://` endpoints, reset `keep` to `clear` when the canonical endpoint changes, expose the "Use this provider for search queries" switch (defaulting to enabled when turning text embeddings on for the first time), and update deployment/unavailable copy; update `SettingsView.test.ts` and `src/web/README.md` and verify `pnpm --filter web test`, `pnpm --filter web lint`, `pnpm --filter web format:check`, and `pnpm --filter web build` pass.
-- [ ] 4.2 Update `src/web/e2e/settings.spec.ts` (mocked E2E) and `src/web/e2e-stack/` (`stack/compose.e2e.yml` and `owner-bootstrap.setup.ts`) to remove `AllowedBaseUrls` / `AllowPrivateHttp` and enter free-form provider URLs in Settings, adding E2E coverage for configuring a custom endpoint and toggling search query embeddings; verify `pnpm --filter web test:e2e` passes.
+- [x] 4.2 Update `src/web/e2e/settings.spec.ts` (mocked E2E) and `src/web/e2e-stack/` (`stack/compose.e2e.yml` and `owner-bootstrap.setup.ts`) to remove `AllowedBaseUrls` / `AllowPrivateHttp` and enter free-form provider URLs in Settings, adding E2E coverage for configuring a custom endpoint and toggling search query embeddings; verify `pnpm --filter web test:e2e` passes.
 
 ## 5. Final Verification
 

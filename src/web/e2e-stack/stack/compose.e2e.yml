@@ -1,5 +1,5 @@
 # Test-only overlay for the stack end-to-end tests (src/web/e2e-stack). Do not deploy with it: it
-# points the Telegram bot and the AI providers at local stand-ins and enables private HTTP providers.
+# points the Telegram bot and the AI providers at local stand-ins.
 #
 # `run.ts up` passes it after deploy/docker-compose.yml and deploy/docker-compose.renderer.yml and
 # sets every variable below from generated, untracked values. Relative paths resolve against
@@ -23,10 +23,8 @@ services:
       TelegramBot__Token: ${VIOLET_E2E_TELEGRAM_TOKEN:?Set VIOLET_E2E_TELEGRAM_TOKEN}
       TelegramBot__OwnerUserId: ${VIOLET_E2E_TELEGRAM_OWNER_ID:?Set VIOLET_E2E_TELEGRAM_OWNER_ID}
       TelegramBot__ApiBaseUrl: http://fakes:8081
-      # The owner picks the AI providers in Settings (the setup test does), so a test can switch
-      # the embedding model and watch the re-index. The stand-in is the only allowed endpoint.
-      DeepEnrichment__OwnerSettings__AllowedBaseUrls__0: http://fakes:8081/v1
-      DeepEnrichment__OwnerSettings__AllowPrivateHttp: 'true'
+      # Omit DeepEnrichment__* so the app stays in Owner mode (using /data/keys from
+      # deploy/docker-compose.yml), letting the setup and re-index tests configure providers in /settings.
     ports:
       - '127.0.0.1:${VIOLET_E2E_HTTPS_PORT:?Set VIOLET_E2E_HTTPS_PORT}:8443'
     tmpfs:

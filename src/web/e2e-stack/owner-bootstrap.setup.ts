@@ -51,34 +51,44 @@ test('first-run setup creates the owner once and signs them in', async ({
 })
 
 /**
- * Turns on the stand-in vision and embedding providers from Settings, as an owner would. Later
- * tests rely on the deep pass for AI tags and switch the embedding model to re-index. The fake
- * at `http://fakes:8081/v1/` is the only endpoint the stack's allowlist permits.
+ * Configures the stand-in vision and embedding providers (`http://fakes:8081/v1`) from Settings
+ * in default owner mode so later stack tests can exercise AI tags, semantic search, and
+ * embedding model re-indexing.
  */
 test('the owner chooses the AI providers in Settings', async ({ browser, stack }) => {
   const context = await browser.newContext({
     baseURL: stack.origin,
     storageState: stack.ownerStorageStatePath,
   })
-  const page = await context.newPage()
-  await page.goto('/settings')
-  const form = page.getByRole('form', { name: 'AI enrichment' })
-  for (const [legend, model] of [
-    ['Image descriptions', 'e2e-vision'],
-    ['Text embeddings', 'e2e-embeddings'],
-  ] as const) {
-    const provider = form.getByRole('group', { name: legend })
-    await provider
-      .getByRole('switch', { name: `Use a provider for ${legend.toLowerCase()}` })
-      .click()
-    await expect(provider.getByLabel('Endpoint')).toHaveValue('http://fakes:8081/v1/')
-    await provider.getByLabel('Model name').fill(model)
+  try {
+    const page = await context.newPage()
+    await page.goto('/settings')
+    const form = page.getByRole('form', { name: 'AI enrichment' })
+    const embeddingsGroup = form.getByRole('group', { name: 'Text embeddings' })
+    for (const [group, label, model] of [
+      [form.getByRole('group', { name: 'Image descriptions' }), 'image descriptions', 'e2e-vision'],
+      [embeddingsGroup, 'text embeddings', 'e2e-embeddings'],
+    ] as const) {
+      await group.getByRole('switch', { name: `Use a provider for ${label}` }).click()
+      await group.getByLabel('Endpoint').fill('http://fakes:8081/v1')
+      await group.getByLabel('Model name').fill(model)
+    }
+    await embeddingsGroup.getByLabel('Dimensions', { exact: true }).fill('64')
+    await expect(
+      embeddingsGroup.getByRole('switch', { name: 'Use this provider for search queries' }),
+    ).toBeChecked()
+    await form.getByRole('button', { name: 'Save AI Providers' }).click()
+    await expect(form.getByRole('status')).toHaveText('AI provider settings saved.')
+
+    const saved = await page.request.get('/api/auth/deep-enrichment/settings')
+    expect(saved.status()).toBe(200)
+    expect(await saved.json()).toMatchObject({
+      management: 'Owner',
+      vision: { baseUrl: 'http://fakes:8081/v1/', model: 'e2e-vision' },
+      embeddings: { baseUrl: 'http://fakes:8081/v1/', model: 'e2e-embeddings', dimensions: 64 },
+      sendsSearchQueries: true,
+    })
+  } finally {
+    await context.close()
   }
-  await form
-    .getByRole('group', { name: 'Text embeddings' })
-    .getByLabel('Dimensions', { exact: true })
-    .fill('64')
-  await form.getByRole('button', { name: 'Save AI Providers' }).click()
-  await expect(form.getByRole('status')).toHaveText('AI provider settings saved.')
-  await context.close()
 })
