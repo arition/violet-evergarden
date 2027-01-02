@@ -1,3 +1,4 @@
+import { defaultPassiveCaptureThresholds } from './passiveCapturePolicy'
 import type { PassiveCaptureDecision } from './passiveCapturePolicy'
 
 /**
@@ -6,18 +7,19 @@ import type { PassiveCaptureDecision } from './passiveCapturePolicy'
  * decides whether it may, checks the tab again and queues the capture.
  */
 
-/** Active time on one route before its readable content is captured. */
-export const passiveDwellMs = 10_000
-/** Smallest natural and rendered width and height of a captured viewport image, in CSS pixels. */
-export const minPassiveImageSidePx = 300
-/** How long an image must stay in view, without a break, before it is captured. */
-export const passiveImageVisibleMs = 1_500
-/** Share of an image's area that must be inside the viewport to count as in view. */
-export const passiveImageVisibleRatio = 0.5
+/** Default active time on one route before its readable content is captured. */
+export const passiveDwellMs = defaultPassiveCaptureThresholds.pageDwellMs
+/** Default smallest natural and rendered width and height of a captured viewport image, in CSS pixels. */
+export const minPassiveImageSidePx = defaultPassiveCaptureThresholds.minImageSidePx
+/** Default time an image must stay in view, without a break, before it is captured. */
+export const passiveImageVisibleMs = defaultPassiveCaptureThresholds.imageVisibleMs
+/** Default share of an image's area, from 0 to 1, that must be inside the viewport to count as in view. */
+export const passiveImageVisibleRatio = defaultPassiveCaptureThresholds.imageVisiblePercent / 100
+/** Default maximum viewport images captured on one route. */
+export const maxImagesPerRoute = defaultPassiveCaptureThresholds.maxImagesPerRoute
+
 /** Largest image the observer reads, matching the backend's `MaxImageBytes`. */
 export const maxPassiveImageBytes = 16 * 1024 * 1024
-/** Most viewport images captured from one route of a page. */
-export const maxImagesPerRoute = 32
 /** Most `<img>` elements watched in one document, so huge feeds cannot grow the work forever. */
 export const maxWatchedImages = 1_000
 /** Time allowed for reading one image's bytes. */

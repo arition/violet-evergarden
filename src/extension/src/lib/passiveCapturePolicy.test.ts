@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   defaultPassiveCaptureSettings,
+  defaultPassiveCaptureThresholds,
   evaluatePassiveCapture,
   inspectTabDomainRules,
+  isValidPassiveCaptureThresholds,
   parseRuleDomain,
   readPassiveCaptureSettings,
   withDomainRule,
@@ -12,6 +14,7 @@ import type {
   DomainRule,
   PassiveCaptureDecision,
   PassiveCaptureSettings,
+  PassiveCaptureThresholds,
   PassiveTabContext,
 } from './passiveCapturePolicy'
 
@@ -44,7 +47,7 @@ describe('evaluatePassiveCapture order of checks', () => {
   })
 
   it('stays off until the browser is paired', () => {
-    const settings = { paused: false, rules: [] }
+    const settings = defaultPassiveCaptureSettings
     const tab = { url: 'https://news.example.com/', isIncognito: false }
 
     expect(evaluatePassiveCapture(tab, { pairedServerOrigin: null, settings })).toEqual({
@@ -428,8 +431,18 @@ describe('parseRuleDomain', () => {
 })
 
 describe('readPassiveCaptureSettings', () => {
-  it('starts with capture on and no rules on a fresh install', () => {
-    expect(readPassiveCaptureSettings(undefined)).toEqual({ paused: false, rules: [] })
+  it('starts with capture on, no rules, and default thresholds on a fresh install', () => {
+    expect(readPassiveCaptureSettings(undefined)).toEqual({
+      paused: false,
+      rules: [],
+      thresholds: {
+        pageDwellMs: 10_000,
+        imageVisibleMs: 1_500,
+        imageVisiblePercent: 50,
+        minImageSidePx: 300,
+        maxImagesPerRoute: 32,
+      },
+    })
   })
 
   it('reads well-formed settings and sorts rules by domain', () => {
@@ -447,11 +460,16 @@ describe('readPassiveCaptureSettings', () => {
         { domain: 'alpha.example', mode: 'pages-only' },
         { domain: 'zeta.example', mode: 'block' },
       ],
+      thresholds: defaultPassiveCaptureThresholds,
     })
   })
 
   it.each([null, 'paused', 42, []])('pauses capture for the unreadable record %j', (stored) => {
-    expect(readPassiveCaptureSettings(stored)).toEqual({ paused: true, rules: [] })
+    expect(readPassiveCaptureSettings(stored)).toEqual({
+      paused: true,
+      rules: [],
+      thresholds: defaultPassiveCaptureThresholds,
+    })
   })
 
   it('pauses capture and keeps valid rules when part of the record is malformed', () => {
@@ -460,10 +478,12 @@ describe('readPassiveCaptureSettings', () => {
     expect(readPassiveCaptureSettings({ paused: 'no', rules: [block] })).toEqual({
       paused: true,
       rules: [block],
+      thresholds: defaultPassiveCaptureThresholds,
     })
     expect(readPassiveCaptureSettings({ paused: false, rules: 'example.com' })).toEqual({
       paused: true,
       rules: [],
+      thresholds: defaultPassiveCaptureThresholds,
     })
     expect(
       readPassiveCaptureSettings({
@@ -476,7 +496,7 @@ describe('readPassiveCaptureSettings', () => {
           null,
         ],
       }),
-    ).toEqual({ paused: true, rules: [block] })
+    ).toEqual({ paused: true, rules: [block], thresholds: defaultPassiveCaptureThresholds })
   })
 
   it('keeps the more restrictive rule when a domain is stored twice', () => {
@@ -488,7 +508,92 @@ describe('readPassiveCaptureSettings', () => {
           { domain: 'example.com', mode: 'always-stream' },
         ],
       }),
-    ).toEqual({ paused: true, rules: [{ domain: 'example.com', mode: 'block' }] })
+    ).toEqual({
+      paused: true,
+      rules: [{ domain: 'example.com', mode: 'block' }],
+      thresholds: defaultPassiveCaptureThresholds,
+    })
+  })
+})
+
+describe('isValidPassiveCaptureThresholds', () => {
+  /** Default thresholds with some fields replaced, possibly by values of the wrong type. */
+  function withFields(fields: Record<string, unknown>): unknown {
+    return { ...defaultPassiveCaptureThresholds, ...fields }
+  }
+
+  it('accepts the defaults and custom values inside every range', () => {
+    const custom: PassiveCaptureThresholds = {
+      pageDwellMs: 25_000,
+      imageVisibleMs: 2_500,
+      imageVisiblePercent: 75,
+      minImageSidePx: 400,
+      maxImagesPerRoute: 10,
+    }
+
+    expect(isValidPassiveCaptureThresholds(defaultPassiveCaptureThresholds)).toBe(true)
+    expect(isValidPassiveCaptureThresholds(custom)).toBe(true)
+    expect(isValidPassiveCaptureThresholds({ ...custom, extra: true })).toBe(true)
+  })
+
+  it('accepts the smallest and largest value of each range', () => {
+    const smallest = {
+      pageDwellMs: 1_000,
+      imageVisibleMs: 500,
+      imageVisiblePercent: 10,
+      minImageSidePx: 50,
+      maxImagesPerRoute: 1,
+    }
+    const largest = {
+      pageDwellMs: 300_000,
+      imageVisibleMs: 30_000,
+      imageVisiblePercent: 100,
+      minImageSidePx: 4_096,
+      maxImagesPerRoute: 200,
+    }
+
+    expect(isValidPassiveCaptureThresholds(smallest)).toBe(true)
+    expect(isValidPassiveCaptureThresholds(largest)).toBe(true)
+  })
+
+  it.each([
+    { pageDwellMs: 0 },
+    { pageDwellMs: 10_500 },
+    { pageDwellMs: 301_000 },
+    { imageVisibleMs: 200 },
+    { imageVisibleMs: 1_250 },
+    { imageVisibleMs: 30_100 },
+    { imageVisiblePercent: 5 },
+    { imageVisiblePercent: 105 },
+    { imageVisiblePercent: 50.5 },
+    { minImageSidePx: 49 },
+    { minImageSidePx: 4_097 },
+    { maxImagesPerRoute: 0 },
+    { maxImagesPerRoute: 201 },
+  ])('rejects the out-of-range or off-step value %j', (fields) => {
+    expect(isValidPassiveCaptureThresholds(withFields(fields))).toBe(false)
+  })
+
+  it.each([
+    { pageDwellMs: '10000' },
+    { imageVisibleMs: Number.NaN },
+    { minImageSidePx: Number.POSITIVE_INFINITY },
+    { maxImagesPerRoute: null },
+    { imageVisiblePercent: undefined },
+  ])('rejects the non-numeric value %j', (fields) => {
+    expect(isValidPassiveCaptureThresholds(withFields(fields))).toBe(false)
+  })
+
+  it.each([
+    undefined,
+    null,
+    42,
+    'thresholds',
+    [],
+    {},
+    { pageDwellMs: 10_000, imageVisibleMs: 1_500, imageVisiblePercent: 50, minImageSidePx: 300 },
+  ])('rejects the value %j that is not a full thresholds object', (value) => {
+    expect(isValidPassiveCaptureThresholds(value)).toBe(false)
   })
 })
 

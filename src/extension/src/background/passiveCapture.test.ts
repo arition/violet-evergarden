@@ -6,7 +6,7 @@ import type { BackgroundService } from '@/background/backgroundService'
 import { encodeBase64 } from '@/lib/base64'
 import { isBackgroundRequest } from '@/lib/backgroundMessages'
 import type { PassiveContentRequest } from '@/lib/passiveObservation'
-import { maxDomainRules } from '@/lib/passiveCapturePolicy'
+import { defaultPassiveCaptureThresholds, maxDomainRules } from '@/lib/passiveCapturePolicy'
 import { BackgroundHarness, serverOrigin } from '@/test/backgroundHarness'
 
 let harness: BackgroundHarness
@@ -224,6 +224,7 @@ describe('passive capture settings requests', () => {
         { domain: 'alpha.example', mode: 'pages-only' },
         { domain: 'beta.example', mode: 'block' },
       ],
+      thresholds: defaultPassiveCaptureThresholds,
     })
   })
 
@@ -233,7 +234,11 @@ describe('passive capture settings requests', () => {
       'violet:passiveCapture': { paused: false, rules: [{ domain: 'example.com', mode: 'allow' }] },
     })
 
-    expect((await service.status()).passiveCapture).toEqual({ paused: true, rules: [] })
+    expect((await service.status()).passiveCapture).toEqual({
+      paused: true,
+      rules: [],
+      thresholds: defaultPassiveCaptureThresholds,
+    })
     expect(await service.passiveCaptureFor(normalTab('https://news.example.com/'))).toEqual({
       capture: 'none',
       reason: 'paused',

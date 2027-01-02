@@ -5,7 +5,12 @@ import type { ExtensionStatus } from '@/lib/extensionStatus'
 import { BackgroundHarness } from '@/test/backgroundHarness'
 import { imageCapture, webpageCapture } from '@/test/captureFixtures'
 import { fixtureDeviceToken } from '@/test/fakeVioletServer'
-import { buildExtensionStatus, buildOutboxSummary, statusFixtureNow } from '@/test/statusFixtures'
+import {
+  buildExtensionStatus,
+  buildOutboxSummary,
+  buildPassiveCaptureSettings,
+  statusFixtureNow,
+} from '@/test/statusFixtures'
 import { ToolbarBadge, toolbarBadgeColors, toolbarBadgeViewOf } from './toolbarBadge'
 import type { ToolbarBadgeKind } from './toolbarBadge'
 import { showImageSaveResult } from './vaultCapture'
@@ -20,7 +25,7 @@ const rejectedTokenIssue = {
   serverOrigin: 'https://violet.example.test',
   at: statusFixtureNow,
 } as const
-const pausedPassiveCapture = { paused: true, rules: [] }
+const pausedPassiveCapture = buildPassiveCaptureSettings({ paused: true })
 
 /** Builds metrics with `count` Stream webpages queued today. */
 function buildMetricsWithTodayCaptures(count: number) {

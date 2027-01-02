@@ -27,16 +27,101 @@ export interface DomainRule {
   mode: DomainRuleMode
 }
 
+/**
+ * Global limits for passive page and image observation. Every field is stored as an integer so
+ * storage and form round trips avoid floating-point rounding.
+ */
+export interface PassiveCaptureThresholds {
+  /** Active time on one route before its readable content is captured (1,000 to 300,000 ms, step 1,000). */
+  pageDwellMs: number
+  /** Time an image must stay in view without a break before it is captured (500 to 30,000 ms, step 100). */
+  imageVisibleMs: number
+  /** Share of an image's area that must be inside the viewport (10 to 100 percent, step 1). */
+  imageVisiblePercent: number
+  /** Smallest natural and rendered width and height of a captured image (50 to 4,096 px, step 1). */
+  minImageSidePx: number
+  /** Maximum viewport images captured on one route (1 to 200, step 1). */
+  maxImagesPerRoute: number
+}
+
+/** One field of `PassiveCaptureThresholds`. */
+export type PassiveCaptureThresholdField = keyof PassiveCaptureThresholds
+
+/** Inclusive range and step for one threshold field, in the field's stored unit. */
+export interface PassiveCaptureThresholdBounds {
+  min: number
+  max: number
+  /** Every valid value is a whole multiple of this. */
+  step: number
+}
+
+/** Accepted range and step for each threshold field, ordered as shown in Settings. */
+export const passiveCaptureThresholdBounds = {
+  pageDwellMs: { min: 1_000, max: 300_000, step: 1_000 },
+  imageVisibleMs: { min: 500, max: 30_000, step: 100 },
+  imageVisiblePercent: { min: 10, max: 100, step: 1 },
+  minImageSidePx: { min: 50, max: 4_096, step: 1 },
+  maxImagesPerRoute: { min: 1, max: 200, step: 1 },
+} as const satisfies Record<PassiveCaptureThresholdField, PassiveCaptureThresholdBounds>
+
+/** Threshold fields in the order the Settings form displays them. */
+export const passiveCaptureThresholdFields = Object.keys(
+  passiveCaptureThresholdBounds,
+) as readonly PassiveCaptureThresholdField[]
+
+/** Thresholds for a fresh install: 10 s dwell, 1.5 s image wait, 50% in view, 300 px, 32 images. */
+export const defaultPassiveCaptureThresholds = {
+  pageDwellMs: 10_000,
+  imageVisibleMs: 1_500,
+  imageVisiblePercent: 50,
+  minImageSidePx: 300,
+  maxImagesPerRoute: 32,
+} as const satisfies PassiveCaptureThresholds
+
+/** Checks one threshold value: a safe integer inside the field's range and on its step. */
+export function isValidPassiveCaptureThreshold(
+  field: PassiveCaptureThresholdField,
+  value: unknown,
+): value is number {
+  const { min, max, step } = passiveCaptureThresholdBounds[field]
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= min &&
+    value <= max &&
+    value % step === 0
+  )
+}
+
+/**
+ * Checks a whole thresholds object, such as one sent in a runtime message. Every field must be
+ * present and valid; extra keys are ignored.
+ */
+export function isValidPassiveCaptureThresholds(value: unknown): value is PassiveCaptureThresholds {
+  return (
+    isPlainObject(value) &&
+    passiveCaptureThresholdFields.every((field) =>
+      isValidPassiveCaptureThreshold(field, value[field]),
+    )
+  )
+}
+
 /** The owner's passive capture settings, stored by the background. */
 export interface PassiveCaptureSettings {
   /** Global pause. While true, nothing is passively captured anywhere. */
   paused: boolean
   /** At most one rule per domain, sorted by domain. */
   rules: DomainRule[]
+  /** Global observation limits shared across every domain. */
+  thresholds: PassiveCaptureThresholds
 }
 
-/** Settings for a fresh install: passive capture on, no domain rules. */
-export const defaultPassiveCaptureSettings: PassiveCaptureSettings = { paused: false, rules: [] }
+/** Settings for a fresh install: passive capture on, no domain rules, default thresholds. */
+export const defaultPassiveCaptureSettings: PassiveCaptureSettings = {
+  paused: false,
+  rules: [],
+  thresholds: { ...defaultPassiveCaptureThresholds },
+}
 
 /** The most domain rules the owner can keep. */
 export const maxDomainRules = 500
@@ -212,11 +297,10 @@ export function readPassiveCaptureSettings(stored: unknown): PassiveCaptureSetti
   if (stored === undefined) {
     return defaultPassiveCaptureSettings
   }
-  if (typeof stored !== 'object' || stored === null) {
-    return { paused: true, rules: [] }
+  if (!isPlainObject(stored)) {
+    return { paused: true, rules: [], thresholds: { ...defaultPassiveCaptureThresholds } }
   }
-  const record = stored as Record<string, unknown>
-  const storedRules: unknown[] = Array.isArray(record.rules) ? record.rules : []
+  const storedRules: unknown[] = Array.isArray(stored.rules) ? stored.rules : []
   // One rule per domain; if a domain appears twice, the more restrictive mode is kept.
   const rulesByDomain = new Map<string, DomainRule>()
   for (const rule of storedRules.filter(isDomainRule)) {
@@ -225,13 +309,12 @@ export function readPassiveCaptureSettings(stored: unknown): PassiveCaptureSetti
       rulesByDomain.set(rule.domain, { domain: rule.domain, mode: rule.mode })
     }
   }
-  const isWellFormed =
-    typeof record.paused === 'boolean' &&
-    Array.isArray(record.rules) &&
-    rulesByDomain.size === storedRules.length
+  const areRulesWellFormed =
+    Array.isArray(stored.rules) && rulesByDomain.size === storedRules.length
   return {
-    paused: isWellFormed ? (record.paused as boolean) : true,
+    paused: typeof stored.paused === 'boolean' && areRulesWellFormed ? stored.paused : true,
     rules: sortRules([...rulesByDomain.values()]),
+    thresholds: { ...defaultPassiveCaptureThresholds },
   }
 }
 
@@ -303,16 +386,18 @@ function parseOriginHost(origin: string | null): string | null {
   }
 }
 
+/** True for a non-null, non-array object whose properties can be inspected by key. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /** Checks one stored rule, including that its domain is already in canonical form. */
 function isDomainRule(value: unknown): value is DomainRule {
-  if (typeof value !== 'object' || value === null) {
-    return false
-  }
-  const record = value as Record<string, unknown>
   return (
-    typeof record.domain === 'string' &&
-    parseRuleDomain(record.domain) === record.domain &&
-    domainRuleModes.includes(record.mode as DomainRuleMode)
+    isPlainObject(value) &&
+    typeof value.domain === 'string' &&
+    parseRuleDomain(value.domain) === value.domain &&
+    domainRuleModes.includes(value.mode as DomainRuleMode)
   )
 }
 

@@ -1,8 +1,10 @@
 import { emptyExtensionMetrics } from '@/lib/extensionStatus'
+import { defaultPassiveCaptureThresholds } from '@/lib/passiveCapturePolicy'
 import type { ExtensionStatus, OutboxSummary } from '@/lib/extensionStatus'
+import type { PassiveCaptureSettings } from '@/lib/passiveCapturePolicy'
 
 /**
- * Shared `ExtensionStatus` and `OutboxSummary` builders for unit tests.
+ * Shared `ExtensionStatus`, `OutboxSummary`, and `PassiveCaptureSettings` builders for unit tests.
  */
 
 /** Fixed timestamp used by status test fixtures. */
@@ -24,6 +26,18 @@ export function buildOutboxSummary(overrides: Partial<OutboxSummary> = {}): Outb
   }
 }
 
+/** Builds active passive capture settings with no rules, default thresholds, and optional overrides. */
+export function buildPassiveCaptureSettings(
+  overrides: Partial<PassiveCaptureSettings> = {},
+): PassiveCaptureSettings {
+  return {
+    paused: false,
+    rules: [],
+    thresholds: { ...defaultPassiveCaptureThresholds },
+    ...overrides,
+  }
+}
+
 /**
  * Builds a paired, healthy, idle extension status with website access granted and zero captures,
  * applying optional top-level overrides.
@@ -39,7 +53,7 @@ export function buildExtensionStatus(overrides: Partial<ExtensionStatus> = {}): 
     pairing: null,
     outbox: buildOutboxSummary(),
     delivery: null,
-    passiveCapture: { paused: false, rules: [] },
+    passiveCapture: buildPassiveCaptureSettings(),
     websiteAccess: true,
     syncing: false,
     metrics: emptyExtensionMetrics(statusFixtureNow),

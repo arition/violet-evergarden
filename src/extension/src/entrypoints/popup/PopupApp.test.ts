@@ -21,7 +21,12 @@ import type { DomainRule } from '@/lib/passiveCapturePolicy'
 import { websiteAccessOrigins } from '@/lib/websiteAccess'
 import { BackgroundHarness, serverOrigin } from '@/test/backgroundHarness'
 import { webpageCapture } from '@/test/captureFixtures'
-import { buildExtensionStatus, buildOutboxSummary, statusFixtureNow } from '@/test/statusFixtures'
+import {
+  buildExtensionStatus,
+  buildOutboxSummary,
+  buildPassiveCaptureSettings,
+  statusFixtureNow,
+} from '@/test/statusFixtures'
 import { VaultPageHarness } from '@/test/vaultPageHarness'
 import PopupApp from './PopupApp.vue'
 
@@ -564,7 +569,7 @@ describe('PopupApp quick pause switch', () => {
     background.onRequest = (request) => {
       if (request.type === 'passive/set-paused') {
         background.status = buildExtensionStatus({
-          passiveCapture: { paused: request.paused, rules: [] },
+          passiveCapture: buildPassiveCaptureSettings({ paused: request.paused }),
         })
         background.tabStatus = request.paused
           ? buildSkippedTabStatus('paused')
@@ -610,7 +615,7 @@ describe('PopupApp quick domain rule', () => {
       if (request.type === 'passive/set-rule') {
         const rule: DomainRule = { domain: request.domain, mode: request.mode }
         background.status = buildExtensionStatus({
-          passiveCapture: { paused: false, rules: [rule] },
+          passiveCapture: buildPassiveCaptureSettings({ rules: [rule] }),
         })
         background.tabStatus = buildSkippedTabStatus('blocked-domain', { exactHostRule: rule })
       }
@@ -633,7 +638,9 @@ describe('PopupApp quick domain rule', () => {
   it('removes the exact-host rule when the owner picks no rule', async () => {
     const rule: DomainRule = { domain: pageHost, mode: 'pages-only' }
     const background = new ScriptedBackground({
-      status: buildExtensionStatus({ passiveCapture: { paused: false, rules: [rule] } }),
+      status: buildExtensionStatus({
+        passiveCapture: buildPassiveCaptureSettings({ rules: [rule] }),
+      }),
       tabStatus: buildCapturingTabStatus(null, { capture: 'pages', exactHostRule: rule }),
     })
     background.onRequest = (request) => {
