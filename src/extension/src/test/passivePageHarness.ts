@@ -11,11 +11,19 @@ import { PassiveObserver } from '@/content/passiveObserver'
  */
 export class FakeIntersectionObserver {
   static readonly instances = new Set<FakeIntersectionObserver>()
+  /**
+   * Normalized `threshold` values as exposed by browsers: sorted in ascending order, defaulting
+   * to `[0]` when omitted or empty.
+   */
+  readonly thresholds: readonly number[]
   private readonly callback: IntersectionObserverCallback
   private readonly observed = new Set<Element>()
 
-  constructor(callback: IntersectionObserverCallback) {
+  constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
     this.callback = callback
+    const rawThreshold = options?.threshold ?? 0
+    const thresholds = Array.isArray(rawThreshold) ? [...rawThreshold] : [rawThreshold]
+    this.thresholds = thresholds.length === 0 ? [0] : thresholds.sort((a, b) => a - b)
     FakeIntersectionObserver.instances.add(this)
   }
 

@@ -5,10 +5,27 @@ import {
   passiveImageVisibleRatio,
 } from '@/lib/passiveObservation'
 
+/** Visibility and size thresholds an image must meet before it is reported. */
+export interface ViewportImageSweeperConfig {
+  /** Time in milliseconds the image must stay in view without a break. */
+  visibleMs: number
+  /** Share of the image's area, from `0` to `1`, that counts as in view. */
+  visibleRatio: number
+  /** Smallest natural and rendered width and height, in CSS pixels. */
+  minImageSidePx: number
+}
+
+/** Default visibility and size thresholds for `ViewportImageSweeper`. */
+export const defaultViewportImageSweeperConfig: Readonly<ViewportImageSweeperConfig> = {
+  visibleMs: passiveImageVisibleMs,
+  visibleRatio: passiveImageVisibleRatio,
+  minImageSidePx: minPassiveImageSidePx,
+}
+
 /**
  * Watches the page's `<img>` elements with an `IntersectionObserver` and reports each one that
- * stays at least half in view for `passiveImageVisibleMs` without a break while the page is
- * active, with natural and rendered width and height of at least `minPassiveImageSidePx`.
+ * stays at least `visibleRatio` in view for `visibleMs` without a break while the page is
+ * active, with natural and rendered width and height of at least `minImageSidePx`.
  *
  * Leaving the viewport or the page becoming inactive cancels the wait, and coming back starts
  * it over. Each image is reported once until `reset`. At most `maxWatchedImages` elements are
@@ -26,10 +43,40 @@ export class ViewportImageSweeper {
   private mutations: MutationObserver | null = null
   private abortListeners: AbortController | null = null
   private isActive = false
+  private config: ViewportImageSweeperConfig
+  /** The visible ratio the live `IntersectionObserver` was created with. */
+  private observedRatio: number | null = null
 
-  constructor(doc: Document, onImageSeen: (image: HTMLImageElement) => void) {
+  constructor(
+    doc: Document,
+    onImageSeen: (image: HTMLImageElement) => void,
+    config: ViewportImageSweeperConfig = defaultViewportImageSweeperConfig,
+  ) {
     this.doc = doc
     this.onImageSeen = onImageSeen
+    this.config = { ...config }
+  }
+
+  /**
+   * Updates the visibility and size thresholds.
+   *
+   * Because `IntersectionObserver` thresholds are fixed at creation, changing `visibleRatio`
+   * while watching cancels pending waits, replaces the observer, and re-observes watched images
+   * so fresh entries rebuild the in-view set under the new ratio. When `visibleRatio` is
+   * unchanged, the live observer stays in place.
+   */
+  configure(config: ViewportImageSweeperConfig) {
+    this.config = { ...config }
+    if (this.intersections === null || this.observedRatio === config.visibleRatio) {
+      return
+    }
+    this.clearTimers()
+    this.inView.clear()
+    this.intersections.disconnect()
+    this.intersections = this.createIntersectionObserver()
+    for (const image of this.watchedImages()) {
+      this.intersections.observe(image)
+    }
   }
 
   /** Starts watching the images already in the page and any added later, while setting activity. */
@@ -39,9 +86,7 @@ export class ViewportImageSweeper {
       return
     }
     this.isActive = isActive
-    this.intersections = new IntersectionObserver((entries) => this.update(entries), {
-      threshold: [0, passiveImageVisibleRatio],
-    })
+    this.intersections = this.createIntersectionObserver()
     this.mutations = new MutationObserver((records) => {
       for (const record of records) {
         for (const node of record.addedNodes) {
@@ -85,8 +130,7 @@ export class ViewportImageSweeper {
     this.inView.clear()
     this.reported = new WeakSet()
     // Observing again delivers a fresh entry for every watched image.
-    const images = Array.from(this.doc.images).filter((image) => this.watched.has(image))
-    for (const image of images) {
+    for (const image of this.watchedImages()) {
       this.intersections.unobserve(image)
       this.intersections.observe(image)
     }
@@ -100,10 +144,25 @@ export class ViewportImageSweeper {
     this.mutations?.disconnect()
     this.abortListeners?.abort()
     this.intersections = null
+    this.observedRatio = null
     this.mutations = null
     this.abortListeners = null
     this.watched = new WeakSet()
     this.watchedCount = 0
+  }
+
+  /** Creates an `IntersectionObserver` that fires at the configured visible ratio. */
+  private createIntersectionObserver(): IntersectionObserver {
+    const ratio = this.config.visibleRatio
+    this.observedRatio = ratio
+    return new IntersectionObserver((entries) => this.update(entries), {
+      threshold: [0, ratio],
+    })
+  }
+
+  /** The watched `<img>` elements still in the document. */
+  private watchedImages(): HTMLImageElement[] {
+    return Array.from(this.doc.images).filter((image) => this.watched.has(image))
   }
 
   /** Starts watching every `<img>` at or inside a node, up to the per-document limit. */
@@ -124,11 +183,11 @@ export class ViewportImageSweeper {
     }
   }
 
-  /** Tracks which images are at least half in view. */
+  /** Tracks which images are at least the configured share in view. */
   private update(entries: IntersectionObserverEntry[]) {
     for (const entry of entries) {
       const image = entry.target as HTMLImageElement
-      if (entry.isIntersecting && entry.intersectionRatio >= passiveImageVisibleRatio) {
+      if (entry.isIntersecting && entry.intersectionRatio >= this.config.visibleRatio) {
         this.inView.add(image)
         this.wait(image)
       } else {
@@ -148,11 +207,15 @@ export class ViewportImageSweeper {
       image,
       setTimeout(() => {
         this.timers.delete(image)
-        if (this.isActive && this.inView.has(image) && isLargeEnough(image)) {
+        if (
+          this.isActive &&
+          this.inView.has(image) &&
+          isLargeEnough(image, this.config.minImageSidePx)
+        ) {
           this.reported.add(image)
           this.onImageSeen(image)
         }
-      }, passiveImageVisibleMs),
+      }, this.config.visibleMs),
     )
   }
 
@@ -164,13 +227,13 @@ export class ViewportImageSweeper {
   }
 }
 
-/** Whether the image file and its box on screen are both at least the minimum size. */
-function isLargeEnough(image: HTMLImageElement): boolean {
+/** Whether the image file and its box on screen are both at least `minSidePx` on each side. */
+function isLargeEnough(image: HTMLImageElement, minSidePx: number): boolean {
   const box = image.getBoundingClientRect()
   return (
-    image.naturalWidth >= minPassiveImageSidePx &&
-    image.naturalHeight >= minPassiveImageSidePx &&
-    box.width >= minPassiveImageSidePx &&
-    box.height >= minPassiveImageSidePx
+    image.naturalWidth >= minSidePx &&
+    image.naturalHeight >= minSidePx &&
+    box.width >= minSidePx &&
+    box.height >= minSidePx
   )
 }
