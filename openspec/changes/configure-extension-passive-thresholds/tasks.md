@@ -22,4 +22,4 @@
 
 ## 5. Cross-Cutting Verification
 
-- [ ] 5.1 Run `pnpm --dir src/extension typecheck`, `pnpm --dir src/extension lint`, `pnpm --dir src/extension format:check`, `pnpm --dir src/extension test`, and `pnpm --dir src/extension build && pnpm --dir src/extension build:edge && pnpm --dir src/extension build:firefox` in the worktree and verify all checks and browser builds pass with zero errors.
+- [x] 5.1 Run `pnpm --dir src/extension typecheck`, `pnpm --dir src/extension lint`, `pnpm --dir src/extension format:check`, `pnpm --dir src/extension test`, and `pnpm --dir src/extension build && pnpm --dir src/extension build:edge && pnpm --dir src/extension build:firefox` in the worktree and verify all checks and browser builds pass with zero errors.
