@@ -29,6 +29,63 @@ public sealed class HybridSearchTests(ITestOutputHelper output)
     private const string AppleQuery = "a shiny red apple with a green leaf";
     private const string SourceUrl = "https://library.test/folio";
 
+    /// <summary>Only the setting for the active management mode controls query sharing.</summary>
+    [Theory]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, false, true, true)]
+    public void QuerySharingUsesActiveManagementMode(bool isOwnerManaged, bool canOwnerSendQueries, bool canDeploymentSendQueries, bool expected)
+    {
+        var search = new HybridSearchOptions(key => key == "AllowExternalQueryEmbeddings" ? canDeploymentSendQueries.ToString() : null);
+        var deepEnrichment = new DeepEnrichmentOptions(_ => null) { IsOwnerManaged = isOwnerManaged, SendSearchQueries = canOwnerSendQueries };
+
+        Assert.Equal(expected, search.CanSendSearchQueries(deepEnrichment));
+    }
+
+    /// <summary>Owner changes affect the next search without scheduling or replacing the Vault embedding.</summary>
+    [Fact]
+    public async Task OwnerCanToggleQueryEmbeddingsWithoutReindexingVaultItems()
+    {
+        await using var database = await OwnerBootstrapTestDatabase.CreateAsync();
+        using var blobs = new TestBlobDirectory();
+        using var keys = new KeyDirectory();
+        using var timeout = BeginTestDeadline();
+        var token = timeout.Token;
+        await using var model = await MockModel.StartAsync((context, payload) =>
+            ReplyEmbeddingsAsync(context, payload, dimensions: 2, firstValue: 1), token);
+        await using var app = CreateApp(database, blobs.Path, keyDirectory: keys.Path);
+        using var owner = new Browser(app);
+        using var client = CreateReadClient(app);
+        var (session, bearer) = await SignInAndPairAsync(owner);
+        var embeddings = new { baseUrl = ProviderUrl(model), model = "mock-embeddings", dimensions = 2, apiKeyAction = "clear" };
+
+        Task SaveQueryToggleAsync(bool sendsSearchQueries) => AssertStatusAsync(HttpStatusCode.OK,
+            OwnerCurationEndpointsTests.SendAsync(client, HttpMethod.Put, "/api/auth/deep-enrichment/settings", session,
+                content: JsonContent.Create(new { embeddings, sendsSearchQueries })));
+
+        await SaveQueryToggleAsync(false);
+        var page = await CaptureWebpageAsync(client, bearer, SourceUrl, "Vault", token);
+        await using var db = database.CreateContext();
+        var vector = Assert.Single(await WaitForVectorsAsync(db, [page], dimensions: 2, firstValue: 1, token));
+        var generations = db.Set<DeepIndexState>().Select(state => state.Generation);
+        var generation = await generations.SingleAsync(token);
+        var indexingRequests = model.Requests.Length;
+
+        foreach (var isEnabled in new[] { true, false })
+        {
+            await SaveQueryToggleAsync(isEnabled);
+            var hits = await SearchAsync(client, session, AppleQuery);
+            Assert.Equal(isEnabled, hits.Any(hit => hit.Id == page));
+            var queryRequest = Assert.Single(model.Requests.Skip(indexingRequests));
+            Assert.Equal(new[] { AppleQuery }, ReadInputs(queryRequest.Payload));
+            Assert.Equal(generation, await generations.SingleAsync(token));
+            Assert.Equal(EnrichmentJobState.Completed, await db.EnrichmentJobs.Where(job => job.ItemId == page)
+                .Select(job => job.State).SingleAsync(token));
+            Assert.Equal(vector.Id, await db.TextEmbeddings.Select(row => row.Id).SingleAsync(token));
+        }
+    }
+
     /// <summary>Fuses all three signals, ranks an uncaptioned image, and keeps the matching shared preview and source.</summary>
     [Fact]
     public async Task TextSearchFusesFtsSiglipAndDeepEmbeddingsByItem()
@@ -147,7 +204,6 @@ public sealed class HybridSearchTests(ITestOutputHelper output)
         {
             "Revision" => "2",
             "Embeddings:BaseUrl" => ProviderUrl(model),
-            "Embeddings:AllowPrivateHttp" => "true",
             "Embeddings:Model" => "mock-next",
             "Embeddings:Dimensions" => "3",
             _ => null,
@@ -341,15 +397,16 @@ public sealed class HybridSearchTests(ITestOutputHelper output)
 
     /// <summary>Configures only local model endpoints and uses the app's session policy.</summary>
     private static WebApplicationFactory<Program> CreateApp(OwnerBootstrapTestDatabase database, string? root, string? provider = null,
-        bool? canSendQueryEmbeddings = null, string? models = null, bool isNextModel = false, string? boost = null) =>
+        bool? canSendQueryEmbeddings = null, string? models = null, bool isNextModel = false, string? boost = null,
+        string? keyDirectory = null) =>
         Create(database, blobRoot: root).WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, config) =>
             config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["LocalEnrichment:ModelDirectory"] = models,
+                ["DeepEnrichment:OwnerSettings:KeyDirectory"] = keyDirectory,
                 ["DeepEnrichment:Revision"] = provider is null ? null : isNextModel ? "2" : "1",
                 ["DeepEnrichment:Embeddings:BaseUrl"] = provider,
                 ["DeepEnrichment:Embeddings:Model"] = provider is null ? null : isNextModel ? "mock-next" : "mock-embeddings",
-                ["DeepEnrichment:Embeddings:AllowPrivateHttp"] = provider is null ? null : "true",
                 ["DeepEnrichment:Embeddings:Dimensions"] = provider is null ? null : isNextModel ? "3" : "2",
                 ["HybridSearch:AllowExternalQueryEmbeddings"] = canSendQueryEmbeddings?.ToString(),
                 ["HybridSearch:VaultBoost"] = boost,

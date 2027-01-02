@@ -2,12 +2,14 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.ML.OnnxRuntime;
 using Npgsql;
+using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Persistence;
 
 namespace Violet.Infrastructure.Search;
 
 /// <summary>Fuses independent item rankings and resolves the preview and webpage context of each hit.</summary>
-public sealed class HybridSearch(VioletDbContext db, LexicalSearch lexical, IServiceScopeFactory scopes, HybridSearchOptions options)
+public sealed class HybridSearch(VioletDbContext db, LexicalSearch lexical, IServiceScopeFactory scopes,
+    HybridSearchOptions options, DeepEnrichmentOptions deepEnrichment)
 {
     internal const int ResultLimit = 50;
     private const int RankOffset = 60;
@@ -20,7 +22,7 @@ public sealed class HybridSearch(VioletDbContext db, LexicalSearch lexical, ISer
         deadline.CancelAfter(SemanticBudget);
         var keywords = lexical.FindCandidatesAsync(query, cancellationToken);
         var visual = FindOptionalAsync<LocalVisualSearch, VisualItemCandidate>((search, token) => search.FindItemsAsync(query, token), deadline.Token);
-        var deep = options.AllowExternalQueryEmbeddings
+        var deep = options.CanSendSearchQueries(deepEnrichment)
             ? FindOptionalAsync<DeepTextSearch, Guid>((search, token) => search.FindAsync(query, token), deadline.Token)
             : Task.FromResult<Guid[]>([]);
         await Task.WhenAll(keywords, visual, deep);

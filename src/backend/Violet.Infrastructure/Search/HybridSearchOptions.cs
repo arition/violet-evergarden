@@ -1,8 +1,9 @@
 using System.Globalization;
+using Violet.Infrastructure.Enrichment;
 
 namespace Violet.Infrastructure.Search;
 
-/// <summary>Operator-only search settings; enabling enrichment alone does not allow search query egress.</summary>
+/// <summary>Startup settings for Vault ranking and deployment-managed query embeddings.</summary>
 public sealed class HybridSearchOptions
 {
     /// <summary>Validates the Vault multiplier and the separate provider opt-in at startup.</summary>
@@ -24,8 +25,12 @@ public sealed class HybridSearchOptions
         }
     }
 
-    /// <summary>Whether owner search terms may be sent to the configured embedding provider.</summary>
+    /// <summary>Whether a deployment-managed embedding provider may receive search terms.</summary>
     internal bool AllowExternalQueryEmbeddings { get; }
+
+    /// <summary>Owner-managed providers use the query preference saved in Settings instead of the deployment flag.</summary>
+    internal bool CanSendSearchQueries(DeepEnrichmentOptions deepEnrichment) =>
+        deepEnrichment.IsOwnerManaged ? deepEnrichment.SendSearchQueries : AllowExternalQueryEmbeddings;
 
     /// <summary>Multiplier applied to a Vault item's RRF score.</summary>
     internal double VaultBoost { get; } = 1.2;
