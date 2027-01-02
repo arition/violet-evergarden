@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser'
 import type { CurrentTabStatus, ExtensionStatus } from './extensionStatus'
-import { domainRuleModes } from './passiveCapturePolicy'
-import type { DomainRuleMode } from './passiveCapturePolicy'
+import { domainRuleModes, isValidPassiveCaptureThresholds } from './passiveCapturePolicy'
+import type { DomainRuleMode, PassiveCaptureThresholds } from './passiveCapturePolicy'
 
 /**
  * Requests that extension pages send to the background. The background owns the Device Token,
@@ -23,14 +23,15 @@ export type BackgroundRequest =
   | { type: 'passive/set-paused'; paused: boolean }
   | { type: 'passive/set-rule'; domain: string; mode: DomainRuleMode }
   | { type: 'passive/remove-rule'; domain: string }
+  | { type: 'passive/set-thresholds'; thresholds: PassiveCaptureThresholds }
   | { type: 'tab/status'; tabId: number }
   | { type: 'metrics/reset' }
 
 /**
  * Why a request did not do what was asked. Pairing problems come from the server's answer;
- * `invalid-server`, `invalid-name`, `invalid-token` and `invalid-domain` come from checking the
- * owner's input, `too-many-rules` means the domain rule list is full, and `permission-missing`
- * means the browser has not granted access to the server origin.
+ * `invalid-server`, `invalid-name`, `invalid-token`, `invalid-domain` and `invalid-thresholds`
+ * come from checking the owner's input, `too-many-rules` means the domain rule list is full, and
+ * `permission-missing` means the browser has not granted access to the server origin.
  */
 export type BackgroundProblem =
   | 'invalid-server'
@@ -47,6 +48,7 @@ export type BackgroundProblem =
   | 'not-connected'
   | 'invalid-domain'
   | 'too-many-rules'
+  | 'invalid-thresholds'
 
 /** The background's answer: fresh status plus the problem, if the request failed. */
 export interface BackgroundReply {
@@ -95,6 +97,8 @@ export function isBackgroundRequest(message: unknown): message is BackgroundRequ
       )
     case 'passive/remove-rule':
       return typeof record.domain === 'string'
+    case 'passive/set-thresholds':
+      return isValidPassiveCaptureThresholds(record.thresholds)
     case 'tab/status':
       // Browser tab IDs are non-negative safe integers.
       return (

@@ -7,6 +7,7 @@ import { encodeBase64 } from '@/lib/base64'
 import { isBackgroundRequest } from '@/lib/backgroundMessages'
 import type { PassiveContentRequest } from '@/lib/passiveObservation'
 import { defaultPassiveCaptureThresholds, maxDomainRules } from '@/lib/passiveCapturePolicy'
+import type { PassiveCaptureThresholds } from '@/lib/passiveCapturePolicy'
 import { BackgroundHarness, serverOrigin } from '@/test/backgroundHarness'
 
 let harness: BackgroundHarness
@@ -253,6 +254,122 @@ describe('passive capture settings requests', () => {
     { type: 'passive/remove-rule', domain: 42 },
   ])('rejects the malformed message %j', (message) => {
     expect(isBackgroundRequest(message)).toBe(false)
+  })
+})
+
+/** Valid thresholds that differ from the defaults in every field. */
+const customThresholds: PassiveCaptureThresholds = {
+  pageDwellMs: 25_000,
+  imageVisibleMs: 2_300,
+  imageVisiblePercent: 75,
+  minImageSidePx: 640,
+  maxImagesPerRoute: 12,
+}
+
+describe('passive capture threshold requests', () => {
+  it.each<[string, PassiveCaptureThresholds]>([
+    ['custom thresholds', customThresholds],
+    ['the defaults', defaultPassiveCaptureThresholds],
+    [
+      'the lowest values',
+      {
+        pageDwellMs: 1_000,
+        imageVisibleMs: 500,
+        imageVisiblePercent: 10,
+        minImageSidePx: 50,
+        maxImagesPerRoute: 1,
+      },
+    ],
+    [
+      'the highest values',
+      {
+        pageDwellMs: 300_000,
+        imageVisibleMs: 30_000,
+        imageVisiblePercent: 100,
+        minImageSidePx: 4_096,
+        maxImagesPerRoute: 200,
+      },
+    ],
+  ])('accepts a set-thresholds message with %s', (_name, thresholds) => {
+    expect(isBackgroundRequest({ type: 'passive/set-thresholds', thresholds })).toBe(true)
+  })
+
+  it.each([
+    ['no thresholds', undefined],
+    ['a list', [customThresholds]],
+    ['a missing field', { ...customThresholds, maxImagesPerRoute: undefined }],
+    ['a dwell below the range', { ...customThresholds, pageDwellMs: 0 }],
+    ['a dwell off its step', { ...customThresholds, pageDwellMs: 10_500 }],
+    ['an image wait above the range', { ...customThresholds, imageVisibleMs: 30_100 }],
+    ['a fractional percent', { ...customThresholds, imageVisiblePercent: 50.5 }],
+    ['a text image size', { ...customThresholds, minImageSidePx: '300' }],
+    ['an image limit above the range', { ...customThresholds, maxImagesPerRoute: 201 }],
+  ])('rejects a set-thresholds message with %s', (_name, thresholds) => {
+    expect(isBackgroundRequest({ type: 'passive/set-thresholds', thresholds })).toBe(false)
+  })
+
+  it('saves custom thresholds and keeps them across a background restart', async () => {
+    const service = await pairedService()
+    await service.handleRequest({ type: 'passive/set-rule', domain: 'example.com', mode: 'block' })
+
+    const reply = await service.handleRequest({
+      type: 'passive/set-thresholds',
+      thresholds: customThresholds,
+    })
+    expect(reply.problem).toBeNull()
+    expect(reply.status.passiveCapture.thresholds).toEqual(customThresholds)
+
+    const restarted = (await harness.start()).service
+    expect((await restarted.status()).passiveCapture).toEqual({
+      paused: false,
+      rules: [{ domain: 'example.com', mode: 'block' }],
+      thresholds: customThresholds,
+    })
+  })
+
+  it('restores default thresholds when saved', async () => {
+    const service = await pairedService()
+    await service.handleRequest({ type: 'passive/set-thresholds', thresholds: customThresholds })
+
+    const reply = await service.handleRequest({
+      type: 'passive/set-thresholds',
+      thresholds: defaultPassiveCaptureThresholds,
+    })
+
+    expect(reply.problem).toBeNull()
+    expect(reply.status.passiveCapture.thresholds).toEqual(defaultPassiveCaptureThresholds)
+  })
+
+  it('keeps only the five threshold fields from the message', async () => {
+    const service = await pairedService()
+
+    const reply = await service.handleRequest({
+      type: 'passive/set-thresholds',
+      thresholds: { ...customThresholds, trackEverything: true } as PassiveCaptureThresholds,
+    })
+
+    expect(reply.problem).toBeNull()
+    expect(reply.status.passiveCapture.thresholds).toEqual(customThresholds)
+    expect(JSON.stringify(await fakeBrowser.storage.local.get(null))).not.toContain(
+      'trackEverything',
+    )
+  })
+
+  it('refuses invalid thresholds and leaves the saved settings unchanged', async () => {
+    const service = await pairedService()
+    await service.handleRequest({ type: 'passive/set-thresholds', thresholds: customThresholds })
+    const before = await service.status()
+
+    const reply = await service.handleRequest({
+      type: 'passive/set-thresholds',
+      thresholds: { ...customThresholds, imageVisiblePercent: 5 },
+    })
+
+    expect(reply.problem).toBe('invalid-thresholds')
+    expect(reply.retryAfterSeconds).toBeNull()
+    expect(reply.status.passiveCapture).toEqual(before.passiveCapture)
+    const restarted = (await harness.start()).service
+    expect((await restarted.status()).passiveCapture.thresholds).toEqual(customThresholds)
   })
 })
 

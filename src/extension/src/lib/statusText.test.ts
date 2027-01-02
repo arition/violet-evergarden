@@ -5,6 +5,7 @@ import type { ExtensionStatus, PassiveTabOffReason, RecentActivityItem } from '.
 import {
   describeActivityOutcome,
   describePassiveOffReason,
+  describeProblem,
   describeQuarantine,
   describeSyncHealth,
   formatBytes,
@@ -50,6 +51,12 @@ describe('describePassiveOffReason', () => {
 
   it.each(entries)('names what caused %s', (reason, pattern) => {
     expect(describePassiveOffReason(reason)).toMatch(pattern)
+  })
+})
+
+describe('describeProblem', () => {
+  it('tells the owner to check the threshold values when they are invalid', () => {
+    expect(describeProblem('invalid-thresholds', null)).toMatch(/^[A-Z].*range.*\.$/)
   })
 })
 

@@ -52,6 +52,8 @@ export function describeProblem(
       return 'Enter a domain such as example.com, or an IP address.'
     case 'too-many-rules':
       return `You can keep up to ${maxDomainRules} domain rules. Remove one to add another.`
+    case 'invalid-thresholds':
+      return 'One of the capture timing or image values is outside its allowed range. Check the values and save again.'
   }
 }
 

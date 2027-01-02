@@ -11,12 +11,17 @@ import {
   defaultPassiveCaptureSettings,
   evaluatePassiveCapture,
   inspectTabDomainRules,
+  isValidPassiveCaptureThresholds,
   maxDomainRules,
   parseRuleDomain,
   withDomainRule,
   withoutDomainRule,
 } from '@/lib/passiveCapturePolicy'
-import type { PassiveCaptureDecision, PassiveCaptureSettings } from '@/lib/passiveCapturePolicy'
+import type {
+  PassiveCaptureDecision,
+  PassiveCaptureSettings,
+  PassiveCaptureThresholds,
+} from '@/lib/passiveCapturePolicy'
 import { parseServerOrigin } from '@/lib/serverOrigin'
 import type { ServerOrigin } from '@/lib/serverOrigin'
 import { hasWebsiteAccess } from '@/lib/websiteAccess'
@@ -505,6 +510,24 @@ export class BackgroundService {
           ok: true,
           settings: withoutDomainRule(settings, request.domain),
         }))
+      case 'passive/set-thresholds': {
+        // `handleRequest` can be called without `isBackgroundRequest`, so check the values again.
+        if (!isValidPassiveCaptureThresholds(request.thresholds)) {
+          return { problem: 'invalid-thresholds', retryAfterSeconds: null }
+        }
+        // Copy only known threshold fields so extra message properties never reach storage.
+        const thresholds: PassiveCaptureThresholds = {
+          pageDwellMs: request.thresholds.pageDwellMs,
+          imageVisibleMs: request.thresholds.imageVisibleMs,
+          imageVisiblePercent: request.thresholds.imageVisiblePercent,
+          minImageSidePx: request.thresholds.minImageSidePx,
+          maxImagesPerRoute: request.thresholds.maxImagesPerRoute,
+        }
+        return this.updatePassiveSettings((settings) => ({
+          ok: true,
+          settings: { ...settings, thresholds },
+        }))
+      }
       case 'metrics/reset':
         await this.metrics.reset(this.now())
         return succeeded
