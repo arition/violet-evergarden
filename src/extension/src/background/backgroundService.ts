@@ -9,6 +9,7 @@ import type { QueuedCapture } from '@/lib/captureContract'
 import type { CurrentTabStatus, ExtensionStatus } from '@/lib/extensionStatus'
 import {
   defaultPassiveCaptureSettings,
+  defaultPassiveCaptureThresholds,
   evaluatePassiveCapture,
   inspectTabDomainRules,
   isValidPassiveCaptureThresholds,
@@ -58,6 +59,7 @@ import {
   savePassiveCaptureSettings,
 } from './passiveCaptureSettings'
 import { PassiveTabSessions } from './passiveTabSessions'
+import type { PassiveCaptureConfig } from './passiveTabSessions'
 import { ToolbarBadge } from './toolbarBadge'
 import { VaultCapture } from './vaultCapture'
 import type { VaultCaptureOptions } from './vaultCapture'
@@ -282,6 +284,21 @@ export class BackgroundService {
     tab: Pick<Browser.tabs.Tab, 'url' | 'incognito'>,
   ): Promise<PassiveCaptureDecision> {
     return (await this.evaluatePassiveTab(tab)).decision
+  }
+
+  /**
+   * Decides passive capture for a tab and returns the capture thresholds from the same settings
+   * read, so an observer never receives a decision and thresholds from different saves. When
+   * settings cannot be read, capture is off with default thresholds.
+   */
+  async passiveCaptureConfigFor(
+    tab: Pick<Browser.tabs.Tab, 'url' | 'incognito'>,
+  ): Promise<PassiveCaptureConfig> {
+    const { decision, settings } = await this.evaluatePassiveTab(tab)
+    return {
+      decision,
+      thresholds: { ...(settings?.thresholds ?? defaultPassiveCaptureThresholds) },
+    }
   }
 
   /**

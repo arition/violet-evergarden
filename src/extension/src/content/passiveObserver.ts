@@ -24,6 +24,14 @@ export interface PassiveObserverOptions {
 }
 
 /**
+ * Decision fields shared by session replies and `passive/policy` commands. Session replies carry
+ * `queued` and `thresholds` as well, while `passive/policy` carries only the mode and session ID.
+ */
+type PassiveGrant =
+  | { capture: 'none' }
+  | { capture: Exclude<PassiveObservationMode, 'none'>; sessionId: string }
+
+/**
  * Passive observer for one document, run as a content script in a tab's top frame.
  *
  * It does nothing until the background grants a session. Then it counts active dwell time on
@@ -100,11 +108,7 @@ export class PassiveObserver {
     if (command.sessionId !== this.sessionId) {
       return false
     }
-    this.apply(
-      command.capture === 'none'
-        ? { capture: 'none', queued: false }
-        : { capture: command.capture, sessionId: command.sessionId, queued: false },
-    )
+    this.apply(command)
     return true
   }
 
@@ -156,14 +160,14 @@ export class PassiveObserver {
   }
 
   /** Applies the background's decision: stop everything, or run dwell and maybe images. */
-  private apply(reply: PassiveSessionReply) {
-    if (this.signal.aborted || reply.capture === 'none') {
+  private apply(grant: PassiveGrant) {
+    if (this.signal.aborted || grant.capture === 'none') {
       this.idle()
       return
     }
     const wasIdle = this.sessionId === null
-    this.sessionId = reply.sessionId
-    this.mode = reply.capture
+    this.sessionId = grant.sessionId
+    this.mode = grant.capture
     const isActive = this.isPageActive()
     if (wasIdle) {
       this.dwell.restart()

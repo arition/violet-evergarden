@@ -4,7 +4,7 @@ import { decodeBase64 } from '@/lib/base64'
 import type { QueuedCapture } from '@/lib/captureContract'
 import { sanitizeCaptureUrl, selectCanonicalPageUrl } from '@/lib/captureUrl'
 import type { CurrentTabSessionProgress } from '@/lib/extensionStatus'
-import type { PassiveCaptureDecision } from '@/lib/passiveCapturePolicy'
+import type { PassiveCaptureDecision, PassiveCaptureThresholds } from '@/lib/passiveCapturePolicy'
 import { maxPassiveImageBytes } from '@/lib/passiveObservation'
 import type {
   PassiveBackgroundCommand,
@@ -20,11 +20,17 @@ import { inspectImageBytes } from './imageBytes'
 /** Built content script that observes pages, injected only into tabs the policy allows. */
 export const passiveObserverScript = '/content-scripts/passive.js'
 
+/** A policy decision for a tab and the capture thresholds from the same settings read. */
+export interface PassiveCaptureConfig {
+  decision: PassiveCaptureDecision
+  thresholds: PassiveCaptureThresholds
+}
+
 /** The parts of the background service that passive sessions use. */
 export interface PassiveCaptureGate {
-  passiveCaptureFor(
+  passiveCaptureConfigFor(
     tab: Pick<Browser.tabs.Tab, 'url' | 'incognito'>,
-  ): Promise<PassiveCaptureDecision>
+  ): Promise<PassiveCaptureConfig>
   queueCapture(capture: QueuedCapture, expected: OutboxBinding): Promise<{ ok: boolean }>
 }
 
@@ -45,6 +51,20 @@ interface PassiveSession {
   route: RouteProgress
 }
 
+/** Allowed passive capture mode and thresholds for a tab. */
+interface AllowedTabAccess {
+  mode: Exclude<PassiveObservationMode, 'none'>
+  thresholds: PassiveCaptureThresholds
+}
+
+/**
+ * What an observer may do in a tab. Thresholds come only with an allowed mode, so a reply can
+ * never grant capture without them.
+ */
+type PassiveTabAccess = { mode: 'none' } | AllowedTabAccess
+
+const noAccess: PassiveTabAccess = { mode: 'none' }
+
 /** Most image hashes remembered per background run, so one image is queued once per page. */
 const maxRememberedImages = 512
 
@@ -54,7 +74,7 @@ const maxRememberedImages = 512
  * again before it reaches the outbox.
  *
  * The observer is injected only into a loaded tab that is the active tab of the focused window,
- * while the browser grants website access and `passiveCaptureFor` allows the tab's own
+ * while the browser grants website access and `passiveCaptureConfigFor` allows the tab's own
  * `tabs.Tab` record, so blocked, private and sensitive pages never run its code. A running
  * observer keeps its session while the owner switches away (it pauses itself), but every
  * capture again needs the tab to be active in the focused window. Anything missing or
@@ -81,7 +101,10 @@ export class PassiveTabSessions {
     if (session !== undefined) {
       // Switching tabs or windows only pauses an observer, which it notices itself; the
       // background stops it when the policy, the URL or the website grant says so.
-      const { mode } = await this.evaluateTab(tabId, false)
+      // `passive/policy` carries no thresholds; an open route keeps the ones it started with.
+      const {
+        access: { mode },
+      } = await this.evaluateTab(tabId, false)
       if (this.sessions.get(tabId) !== session) {
         return
       }
@@ -103,8 +126,8 @@ export class PassiveTabSessions {
         this.sessions.delete(tabId)
       }
     }
-    const { tab, mode } = await this.evaluateTab(tabId, true)
-    if (mode === 'none' || tab?.status !== 'complete') {
+    const { tab, access } = await this.evaluateTab(tabId, true)
+    if (access.mode === 'none' || tab?.status !== 'complete') {
       return
     }
     // An observer that outlived a background restart answers the ping and asks for a new session.
@@ -192,8 +215,8 @@ export class PassiveTabSessions {
     const requestUrl = request.type === 'passive/image' ? request.pageUrl : request.url
     if (request.type === 'passive/hello') {
       const connection = await loadConnection()
-      const mode = await this.evaluateDocument(tabId, sender, requestUrl, false)
-      if (connection === null || mode === 'none') {
+      const access = await this.evaluateDocument(tabId, sender, requestUrl, false)
+      if (connection === null || access.mode === 'none') {
         this.sessions.delete(tabId)
         return stopped
       }
@@ -201,11 +224,11 @@ export class PassiveTabSessions {
         id: this.createSessionId(),
         binding: bindingOf(connection),
         documentId: sender.documentId,
-        mode,
+        mode: access.mode,
         route: createRouteProgress(requestUrl),
       }
       this.sessions.set(tabId, session)
-      return { capture: mode, sessionId: session.id, queued: false }
+      return activeReply(session.id, access, false)
     }
 
     const session = this.sessions.get(tabId)
@@ -225,24 +248,25 @@ export class PassiveTabSessions {
           ? await this.buildImageCapture(request)
           : null
     // A capture also needs the tab to be the active tab of the focused window right now.
-    const mode = await this.evaluateDocument(tabId, sender, requestUrl, prepared !== null)
+    const access = await this.evaluateDocument(tabId, sender, requestUrl, prepared !== null)
     // The session may have been replaced or stopped while the tab was being checked.
     if (this.sessions.get(tabId) !== session) {
       return stopped
     }
-    if (mode === 'none') {
+    if (access.mode === 'none') {
       if (prepared === null) {
         this.sessions.delete(tabId)
         return stopped
       }
       // The owner switched away just before the capture; drop it but keep the session.
-      const policy = await this.evaluateDocument(tabId, sender, requestUrl, false)
-      if (policy === 'none' || this.sessions.get(tabId) !== session) {
+      const sessionAccess = await this.evaluateDocument(tabId, sender, requestUrl, false)
+      if (sessionAccess.mode === 'none' || this.sessions.get(tabId) !== session) {
         this.sessions.delete(tabId)
         return stopped
       }
-      return { capture: policy, sessionId: session.id, queued: false }
+      return activeReply(session.id, sessionAccess, false)
     }
+    const { mode } = access
     session.mode = mode
     // `evaluateDocument` confirmed `requestUrl` matches `tab.url`, so any change is a route transition.
     if (requestUrl !== session.route.url) {
@@ -263,7 +287,7 @@ export class PassiveTabSessions {
         session.route.imagesCaptured += 1
       }
     }
-    return { capture: mode, sessionId: session.id, queued: isQueued }
+    return activeReply(session.id, access, isQueued)
   }
 
   /**
@@ -326,44 +350,48 @@ export class PassiveTabSessions {
     sender: Browser.runtime.MessageSender,
     requestUrl: string,
     requireActive: boolean,
-  ): Promise<PassiveObservationMode> {
-    const { tab, mode } = await this.evaluateTab(tabId, requireActive)
+  ): Promise<PassiveTabAccess> {
+    const { tab, access } = await this.evaluateTab(tabId, requireActive)
     const isSameDocument =
       tab?.url === requestUrl &&
       sender.url !== undefined &&
       originOf(sender.url) !== null &&
       originOf(sender.url) === originOf(requestUrl)
-    return isSameDocument ? mode : 'none'
+    return isSameDocument ? access : noAccess
   }
 
   /**
    * Reads the tab and the website grant, and asks the policy about the tab's own record. With
-   * `requireActive`, the tab must also be the active tab of the focused window.
+   * `requireActive`, the tab must also be the active tab of the focused window. An allowed tab
+   * comes back with the thresholds from the settings the policy just read.
    */
   private async evaluateTab(
     tabId: number,
     requireActive: boolean,
-  ): Promise<{ tab: Browser.tabs.Tab | undefined; mode: PassiveObservationMode }> {
+  ): Promise<{ tab: Browser.tabs.Tab | undefined; access: PassiveTabAccess }> {
     let tab: Browser.tabs.Tab | undefined
     try {
       tab = await browser.tabs.get(tabId)
       if (tab === undefined) {
-        return { tab, mode: 'none' }
+        return { tab, access: noAccess }
       }
       if (
         requireActive &&
         (tab.active !== true || (await browser.windows.get(tab.windowId))?.focused !== true)
       ) {
-        return { tab, mode: 'none' }
+        return { tab, access: noAccess }
       }
     } catch {
-      return { tab: undefined, mode: 'none' }
+      return { tab: undefined, access: noAccess }
     }
     if (!(await hasWebsiteAccess())) {
-      return { tab, mode: 'none' }
+      return { tab, access: noAccess }
     }
-    const decision = await this.gate.passiveCaptureFor(tab)
-    return { tab, mode: decision.capture }
+    const { decision, thresholds } = await this.gate.passiveCaptureConfigFor(tab)
+    return {
+      tab,
+      access: decision.capture === 'none' ? noAccess : { mode: decision.capture, thresholds },
+    }
   }
 
   /** Sends a command to a tab's top-frame observer. Resolves false when no observer answered. */
@@ -385,6 +413,15 @@ export class PassiveTabSessions {
 }
 
 const stopped: PassiveSessionReply = { capture: 'none', queued: false }
+
+/** Builds the reply that keeps a session running with the mode and thresholds just evaluated. */
+function activeReply(
+  sessionId: string,
+  access: AllowedTabAccess,
+  queued: boolean,
+): PassiveSessionReply {
+  return { capture: access.mode, sessionId, queued, thresholds: access.thresholds }
+}
 
 /** Creates initial zeroed capture progress for `url`. */
 function createRouteProgress(url: string): RouteProgress {

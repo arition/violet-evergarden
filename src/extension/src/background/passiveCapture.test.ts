@@ -445,6 +445,110 @@ async function openObservedTab(service: BackgroundService, url: string, isIncogn
   }
 }
 
+describe('passive session thresholds', () => {
+  it('sends the default thresholds with every active reply before any are saved', async () => {
+    const service = await pairedService()
+    harness.grantWebsiteAccess()
+    const url = 'https://news.example.com/articles/1'
+    const tab = await openObservedTab(service, url)
+    const nextRoute = 'https://news.example.com/articles/2'
+
+    const replies = [
+      await tab.hello(),
+      await tab.capturePage(url),
+      await tab.captureImage(url),
+      await tab.navigate(nextRoute),
+    ]
+
+    for (const reply of replies) {
+      expect(reply).toMatchObject({
+        capture: 'pages-and-images',
+        thresholds: defaultPassiveCaptureThresholds,
+      })
+    }
+  })
+
+  it('sends the saved thresholds on the next hello and route check', async () => {
+    const service = await pairedService()
+    harness.grantWebsiteAccess()
+    const commands: unknown[] = []
+    vi.spyOn(fakeBrowser.tabs, 'sendMessage').mockImplementation((async (
+      _tabId: number,
+      command: unknown,
+    ) => {
+      commands.push(command)
+      return true
+    }) as never)
+    const url = 'https://news.example.com/articles/1'
+    const tab = await openObservedTab(service, url)
+    const started = await tab.hello()
+    const sessionId = 'sessionId' in started ? started.sessionId : null
+    expect(sessionId).toEqual(expect.any(String))
+
+    await service.handleRequest({ type: 'passive/set-thresholds', thresholds: customThresholds })
+
+    const nextRoute = 'https://news.example.com/articles/2'
+    expect(await tab.navigate(nextRoute)).toEqual({
+      capture: 'pages-and-images',
+      sessionId,
+      queued: false,
+      thresholds: customThresholds,
+    })
+    expect(await tab.hello(nextRoute)).toMatchObject({ thresholds: customThresholds })
+    // The running observer hears about the change only through the unchanged policy command.
+    expect(commands).toContainEqual({
+      type: 'passive/policy',
+      sessionId,
+      capture: 'pages-and-images',
+    })
+  })
+
+  it('sends the saved thresholds when a capture is dropped because the tab lost focus', async () => {
+    const service = await pairedService()
+    harness.grantWebsiteAccess()
+    await service.handleRequest({ type: 'passive/set-thresholds', thresholds: customThresholds })
+    const url = 'https://news.example.com/articles/1'
+    const tab = await openObservedTab(service, url)
+    await tab.hello()
+    // The owner switched to another window just before the capture arrived.
+    vi.mocked(fakeBrowser.windows.get).mockResolvedValue({ focused: false } as never)
+
+    expect(await tab.capturePage(url)).toMatchObject({
+      capture: 'pages-and-images',
+      queued: false,
+      thresholds: customThresholds,
+    })
+  })
+
+  it('keeps sending the saved thresholds after the settings are reloaded', async () => {
+    const service = await pairedService()
+    await service.handleRequest({ type: 'passive/set-thresholds', thresholds: customThresholds })
+
+    const restarted = (await harness.start()).service
+    harness.grantWebsiteAccess()
+    const url = 'https://news.example.com/articles/1'
+    const tab = await openObservedTab(restarted, url)
+
+    expect(await tab.hello()).toMatchObject({
+      capture: 'pages-and-images',
+      thresholds: customThresholds,
+    })
+    expect(await tab.navigate('https://news.example.com/articles/2')).toMatchObject({
+      thresholds: customThresholds,
+    })
+  })
+
+  it('sends no thresholds when capture is refused', async () => {
+    const service = await pairedService()
+    harness.grantWebsiteAccess()
+    await service.handleRequest({ type: 'passive/set-thresholds', thresholds: customThresholds })
+    await service.handleRequest({ type: 'passive/set-paused', paused: true })
+    const tab = await openObservedTab(service, 'https://news.example.com/articles/1')
+
+    expect(await tab.hello()).toEqual({ capture: 'none', queued: false })
+  })
+})
+
 describe('current tab status', () => {
   it('reports observing, then captured with the viewport image count, and resets on a new route', async () => {
     const service = await pairedService()

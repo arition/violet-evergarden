@@ -1,5 +1,5 @@
 import { defaultPassiveCaptureThresholds } from './passiveCapturePolicy'
-import type { PassiveCaptureDecision } from './passiveCapturePolicy'
+import type { PassiveCaptureDecision, PassiveCaptureThresholds } from './passiveCapturePolicy'
 
 /**
  * Limits and runtime messages shared by the passive observer content script and the
@@ -69,11 +69,18 @@ export type PassiveContentRequest =
 
 /**
  * The background's answer to every observer request: what the observer may do from now on.
- * `queued` says whether a page or image capture was stored in the outbox.
+ * `queued` says whether a page or image capture was stored in the outbox. An active reply also
+ * carries the owner's current capture thresholds, read with the same settings as the decision,
+ * because the observer never reads extension storage itself.
  */
 export type PassiveSessionReply =
   | { capture: 'none'; queued: boolean }
-  | { capture: 'pages' | 'pages-and-images'; sessionId: string; queued: boolean }
+  | {
+      capture: 'pages' | 'pages-and-images'
+      sessionId: string
+      queued: boolean
+      thresholds: PassiveCaptureThresholds
+    }
 
 /**
  * Messages from the background to an observer:
