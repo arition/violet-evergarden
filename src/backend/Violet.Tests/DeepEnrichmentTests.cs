@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -13,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Pgvector;
 using Violet.Infrastructure.Curation;
+using Violet.Infrastructure.Enrichment;
 using Violet.Infrastructure.Ingestion;
 using Violet.Infrastructure.Persistence;
 using Violet.Infrastructure.Persistence.Entities;
@@ -31,6 +31,57 @@ public sealed class DeepEnrichmentTests
     private const string EmbeddingRoute = "/v1/embeddings";
     private const string Caption = "A vermilion lighthouse and its slanted shadow sit above a choppy teal sea.";
     private static readonly string[] VisionTags = ["etching", "seascape"];
+
+    /// <summary>A redirect must not replay a keyed HTTP request against another route.</summary>
+    [Fact]
+    public async Task HttpBearerRequestStopsAtRedirect()
+    {
+        using var deadline = BeginTestDeadline();
+        await using var model = await MockModel.StartAsync((context, _) =>
+        {
+            context.Response.Redirect(EmbeddingRoute, permanent: false, preserveMethod: true);
+            return Task.CompletedTask;
+        }, deadline.Token);
+        using var client = new OpenAiDeepClient();
+        var options = CreateClientOptions(model.BaseUrl);
+        await Assert.ThrowsAsync<InvalidDataException>(() => client.DescribeAsync(options, [1], deadline.Token));
+        var request = Assert.Single(model.Requests);
+        Assert.Equal(VisionRoute, request.Path);
+        Assert.Equal("Bearer synthetic-key", request.Authorization);
+    }
+
+    /// <summary>Valid JSON padded past either route's byte limit must fail before parsing.</summary>
+    [Fact]
+    public async Task ProviderResponseSizesAreBounded()
+    {
+        using var deadline = BeginTestDeadline();
+        await using var model = await MockModel.StartAsync((context, _) =>
+        {
+            var isVision = context.Request.Path == VisionRoute;
+            var padding = new string(' ', isVision ? 32 * 1024 : 2 * 1024 * 1024);
+            var json = isVision
+                ? """{"choices":[{"message":{"content":"{\"description\":\"ok\",\"tags\":[]}"}}]}"""
+                : """{"data":[{"index":0,"embedding":[1]}]}""";
+            context.Response.ContentType = "application/json";
+            return context.Response.WriteAsync(json + padding, context.RequestAborted);
+        }, deadline.Token);
+        using var client = new OpenAiDeepClient();
+        var options = CreateClientOptions(model.BaseUrl);
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => client.DescribeAsync(options, [1], deadline.Token));
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => client.EmbedAsync(options, ["text"], deadline.Token));
+        Assert.Equal([VisionRoute, EmbeddingRoute], model.Requests.Select(request => request.Path));
+        Assert.All(model.Requests, request => Assert.Equal("Bearer synthetic-key", request.Authorization));
+    }
+
+    /// <summary>Configures both operations on the same loopback server without legacy HTTP flags.</summary>
+    private static DeepEnrichmentOptions CreateClientOptions(string baseUrl) => new(name => name switch
+    {
+        "Revision" or "Embeddings:Dimensions" => "1",
+        "Vision:BaseUrl" or "Embeddings:BaseUrl" => baseUrl,
+        "Vision:Model" or "Embeddings:Model" => "mock",
+        "Vision:ApiKey" or "Embeddings:ApiKey" => "synthetic-key",
+        _ => null,
+    });
 
     /// <summary>Only Vault input reaches the mock; captions, searchable tags and ordered chunk vectors commit after both calls.</summary>
     [Fact]
@@ -307,10 +358,8 @@ public sealed class DeepEnrichmentTests
             ["DeepEnrichment:Revision"] = revision.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["DeepEnrichment:Vision:BaseUrl"] = vision,
             ["DeepEnrichment:Vision:Model"] = "mock-vision",
-            ["DeepEnrichment:Vision:AllowPrivateHttp"] = "true",
             ["DeepEnrichment:Embeddings:BaseUrl"] = embeddings,
             ["DeepEnrichment:Embeddings:Model"] = "shared-wire-model",
-            ["DeepEnrichment:Embeddings:AllowPrivateHttp"] = "true",
             ["DeepEnrichment:Embeddings:Dimensions"] = dimensions.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["DeepEnrichment:Embeddings:SendDimensions"] = "true",
         })));

@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Security;
-using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Pgvector;
@@ -30,7 +29,6 @@ public sealed class OpenAiDeepClient : IDisposable
         MaxResponseDrainSize = 0,
         ConnectTimeout = TimeSpan.FromSeconds(3),
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-        ConnectCallback = ConnectAsync,
         SslOptions = new SslClientAuthenticationOptions
         {
             CertificateChainPolicy = new X509ChainPolicy { DisableCertificateDownloads = true },
@@ -143,55 +141,6 @@ public sealed class OpenAiDeepClient : IDisposable
         await response.Content.LoadIntoBufferAsync(maxBytes, deadline.Token);
         await using var body = await response.Content.ReadAsStreamAsync(deadline.Token);
         return await JsonDocument.ParseAsync(body, new JsonDocumentOptions { MaxDepth = 16 }, deadline.Token);
-    }
-
-    /// <summary>Resolves private cleartext providers once per connection and dials only a checked numeric address.</summary>
-    private static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
-    {
-        var endpoint = context.DnsEndPoint;
-        if (context.InitialRequestMessage.RequestUri!.Scheme == "https")
-        {
-            return await DialAsync(endpoint, cancellationToken);
-        }
-        var addresses = await Dns.GetHostAddressesAsync(endpoint.Host, cancellationToken);
-        foreach (var address in addresses.Where(IsPrivateAddress).Take(8))
-        {
-            try
-            {
-                return await DialAsync(new IPEndPoint(address, endpoint.Port), cancellationToken);
-            }
-            catch (SocketException) when (!cancellationToken.IsCancellationRequested)
-            {
-                // A private provider may listen on only one address family.
-            }
-        }
-        throw new HttpRequestException("Could not connect to a private Deep Enrichment provider.");
-    }
-
-    /// <summary>Allows loopback, RFC 1918, and IPv6 ULA for opt-in HTTP, excluding link-local networks.</summary>
-    private static bool IsPrivateAddress(IPAddress address)
-    {
-        address = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
-        var bytes = address.GetAddressBytes();
-        return IPAddress.IsLoopback(address) || (bytes.Length == 4
-            ? bytes[0] == 10 || bytes[0] == 172 && bytes[1] is >= 16 and <= 31 || bytes[0] == 192 && bytes[1] == 168
-            : (bytes[0] & 0xfe) == 0xfc);
-    }
-
-    /// <summary>Transfers ownership of the connected socket to the returned stream.</summary>
-    private static async Task<NetworkStream> DialAsync(EndPoint endpoint, CancellationToken cancellationToken)
-    {
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-        try
-        {
-            await socket.ConnectAsync(endpoint, cancellationToken);
-            return new NetworkStream(socket, ownsSocket: true);
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
     }
 
     /// <summary>Creates a provider response error that omits the response, request, and credentials.</summary>

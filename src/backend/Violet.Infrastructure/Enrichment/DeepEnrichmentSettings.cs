@@ -145,7 +145,8 @@ public sealed class DeepEnrichmentSettings
         var allowed = new List<string>();
         for (var index = 0; read($"OwnerSettings:AllowedBaseUrls:{index}") is { } entry; index++)
         {
-            if (index >= MaxAllowedBaseUrls || DeepEnrichmentOptions.CanonicalizeBaseUrl(entry, allowPrivateHttp) is not { } canonical)
+            if (index >= MaxAllowedBaseUrls || DeepEnrichmentOptions.CanonicalizeBaseUrl(entry) is not { } canonical ||
+                canonical.Scheme == "http" && !allowPrivateHttp)
             {
                 Disable($"DeepEnrichment:OwnerSettings:AllowedBaseUrls must list at most {MaxAllowedBaseUrls} HTTPS API base URLs without credentials, query or fragment. HTTP entries also need DeepEnrichment:OwnerSettings:AllowPrivateHttp.");
                 return;
@@ -274,7 +275,7 @@ public sealed class DeepEnrichmentSettings
             return null;
         }
         var label = name == VisionName ? "vision" : "embedding";
-        if (DeepEnrichmentOptions.CanonicalizeBaseUrl(input.BaseUrl, allowHttp: true)?.AbsoluteUri is not { } baseUrl ||
+        if (DeepEnrichmentOptions.CanonicalizeBaseUrl(input.BaseUrl)?.AbsoluteUri is not { } baseUrl ||
             !AllowedBaseUrls.Contains(baseUrl, StringComparer.Ordinal))
         {
             throw new DeepProviderSettingsRejectedException($"Choose a {label} endpoint from the allowed list.");

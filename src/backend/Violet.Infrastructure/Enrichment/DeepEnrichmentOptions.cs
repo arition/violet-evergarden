@@ -73,6 +73,12 @@ public sealed class DeepEnrichmentOptions
     /// <summary>Indicates whether embedding requests include the configured dimension field.</summary>
     internal bool SendDimensions { get; }
 
+    /// <summary>
+    /// Indicates whether owner-managed search queries may reach the embedding provider. Excluded from Signature and
+    /// EmbeddingModelId because changing it does not invalidate stored vectors.
+    /// </summary>
+    internal bool SendSearchQueries { get; init; }
+
     /// <summary>Indicates whether at least one Deep Enrichment provider is enabled.</summary>
     internal bool IsEnabled => Vision is not null || Embeddings is not null;
 
@@ -82,19 +88,18 @@ public sealed class DeepEnrichmentOptions
     /// </summary>
     internal bool IsOwnerManaged { get; init; }
 
-    /// <summary>Builds the one fixed HTTP route allowed for this configured provider.</summary>
+    /// <summary>Builds the fixed endpoint for a configured provider, or returns null when unset.</summary>
     private static DeepProvider? ReadProvider(Func<string, string?> read, string name, string route)
     {
         var baseUrl = read($"{name}:BaseUrl");
         var model = read($"{name}:Model");
         var key = read($"{name}:ApiKey");
-        var allowPrivateHttp = ReadFlag(read($"{name}:AllowPrivateHttp"));
-        if (baseUrl is null && model is null && key is null && !allowPrivateHttp)
+        if (baseUrl is null && model is null && key is null)
         {
             return null;
         }
-        var canonicalBase = CanonicalizeBaseUrl(baseUrl, allowPrivateHttp && key is null) ??
-            throw new InvalidOperationException($"DeepEnrichment:{name}:BaseUrl must be an HTTPS API base URL without credentials, query or fragment. Private HTTP requires explicit opt-in and no key.");
+        var canonicalBase = CanonicalizeBaseUrl(baseUrl) ??
+            throw new InvalidOperationException($"DeepEnrichment:{name}:BaseUrl must be an HTTP or HTTPS API base URL without credentials, query or fragment.");
         if (!IsValidModel(model) || key is not null && !IsValidApiKey(key))
         {
             throw new InvalidOperationException($"DeepEnrichment:{name} has a missing or invalid model or API key.");
@@ -103,16 +108,17 @@ public sealed class DeepEnrichmentOptions
     }
 
     /// <summary>
-    /// Returns the canonical API base (IDN host without a trailing dot, path ending in a slash), or null if the URL has
-    /// credentials, a query, a fragment, unsafe characters, or uses HTTP when <paramref name="allowHttp" /> is false.
+    /// Returns the canonical HTTP or HTTPS API base URL (IDN host without a trailing dot, path ending in a slash), or null if the
+    /// URL has credentials, a query, a fragment, or unsafe characters.
     /// </summary>
-    internal static Uri? CanonicalizeBaseUrl(string? baseUrl, bool allowHttp)
+    internal static Uri? CanonicalizeBaseUrl(string? baseUrl)
     {
         if (baseUrl is not { Length: <= 2048 } || !Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) ||
             uri.Scheme is not ("http" or "https") || uri.HostNameType is UriHostNameType.Unknown or UriHostNameType.Basic ||
-            uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
-            baseUrl.Any(character => char.IsControl(character) || char.IsWhiteSpace(character) || character == '\\') ||
-            (uri.Scheme == "http" && !allowHttp))
+            // Keep the delimiter so even an empty userinfo field (http://@host) is rejected.
+            uri.GetComponents(UriComponents.UserInfo | UriComponents.KeepDelimiter, UriFormat.UriEscaped).Length != 0 ||
+            uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+            baseUrl.Any(character => char.IsControl(character) || char.IsWhiteSpace(character) || character == '\\'))
         {
             return null;
         }
@@ -139,12 +145,12 @@ public sealed class DeepEnrichmentOptions
 /// <summary>A fixed provider operation whose string representation omits the key.</summary>
 internal sealed class DeepProvider(Uri endpoint, string model, string? apiKey)
 {
-    /// <summary>Canonical HTTPS or opt-in private HTTP endpoint for this operation.</summary>
+    /// <summary>Canonical HTTP or HTTPS endpoint for this operation.</summary>
     internal Uri Endpoint { get; } = endpoint;
 
     /// <summary>Exact model identifier sent to the provider.</summary>
     internal string Model { get; } = model;
 
-    /// <summary>Optional bearer credential for HTTPS requests.</summary>
+    /// <summary>Optional bearer credential sent to this endpoint.</summary>
     internal string? ApiKey { get; } = apiKey;
 }
