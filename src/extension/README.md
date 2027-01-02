@@ -14,7 +14,7 @@ pnpm test           # Vitest unit and component tests
 
 The tests use WXT's in-memory browser APIs, `fake-indexeddb`, and a stubbed `fetch` that plays the backend's pairing, preflight and capture routes and serves synthetic page images. The passive observer tests run the real observer in a jsdom page against the real background service, with fake timers and a stand-in `IntersectionObserver`. They never reach a network.
 
-This version pairs with the server, stores the Device Token, keeps an offline outbox, and runs Mode 1 passive capture: readable pages after 10 seconds of active reading and large images that stay in view, both filtered by the privacy settings below. It also saves to `Vault` on request: the current page from the popup, and single images from the context menu.
+This version pairs with the server, stores the Device Token, keeps an offline outbox, and runs Mode 1 passive capture: readable pages after active reading (10 seconds by default) and large images that stay in view, filtered by the privacy settings below and configured under [Capture thresholds](#capture-thresholds). It also saves to `Vault` on request: the current page from the popup, and single images from the context menu.
 
 ## Permissions
 
@@ -43,7 +43,7 @@ Device requests omit cookies and the referrer, skip the HTTP cache and are not r
 
 ## Passive capture privacy
 
-Mode 1 passive capture is on by default once the browser is paired, and off before that. Settings has a **Pause passive capture everywhere** switch and a list of per-domain rules. The popup shows whether passive capture is on, paused, or waiting for website access.
+Mode 1 passive capture is on by default once the browser is paired, and off before that. Settings has a **Pause passive capture everywhere** switch, a **Capture thresholds** form and a list of per-domain rules. The popup shows whether passive capture is on, paused, or waiting for website access.
 
 Before passive capture looks at a tab, the background runs these checks in order. The first one that applies decides:
 
@@ -67,7 +67,7 @@ The sign-in, webmail and banking checks are heuristics that catch common address
 
 Rules are matched on the host as the browser's URL parser writes it: lowercase, international names in punycode (`xn--`), IPv4 shorthand such as `0x7f.1` rewritten as `127.0.0.1`, and trailing dots removed. A rule for `example.com` covers `example.com` and its subdomains, but not `badexample.com` or `example.com.attacker.test`. A rule for an IP address matches only that address. When a domain is added, a leading `*.`, any scheme, port and path are dropped, `www.` is kept as typed, and single-label names such as `com` are refused. There is one rule per domain and at most 500 rules.
 
-The settings live in `browser.storage.local` under `violet:passiveCapture`, and only the background reads or writes them. They hold the pause switch and the rules, with no record of visited pages, and checking a tab makes no network request. If the stored record is malformed, passive capture is paused and only the valid rules are kept; if storage cannot be read, the tab is skipped. These settings apply to passive `Stream` capture only. Explicit `Vault` saves follow their own rules.
+The settings live in `browser.storage.local` under `violet:passiveCapture`, and only the background reads or writes them. They hold the pause switch, the rules and the capture thresholds, with no record of visited pages, and checking a tab makes no network request. A valid record from an older version has no `thresholds` field, so it gets the default thresholds and keeps its pause state. If a stored record is malformed, passive capture is paused, valid rules and thresholds are kept, and any missing or invalid threshold resets to its default; if storage cannot be read, the tab is skipped. These settings apply to passive `Stream` capture only. Explicit `Vault` saves follow their own rules.
 
 The background runs these checks before it injects the passive observer, again on every observer request (route changes, returning to the page, and each capture), and once more right before a capture enters the outbox. Changing the pause switch or a rule, disconnecting, or removing website access also re-checks every observed tab straight away.
 
@@ -77,22 +77,38 @@ The background injects the observer (`content-scripts/passive.js`) into a tab's 
 
 The observer then asks the background for a session. The background accepts a request only from this extension's content script in the tab's top frame, with a URL equal to the tab's current URL and on the origin of the sending document. In Chromium the session is also bound to the sending document's `documentId`. A session is replaced when the observer starts again, and requests from an older one are refused.
 
-| What                | Rule                                                                                                                                                                                            |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Page dwell          | 10 seconds of active time on one route. Time counts while the page is visible and its window has focus; switching away pauses the count.                                                        |
-| Route changes       | `popstate`, `hashchange`, the Navigation API's `currententrychange` where supported, and a URL comparison once a second. A new route starts the count over and asks the background again.       |
-| Leaving early       | Closing the tab, loading another page or reaching a blocked route before 10 seconds drops the pending capture.                                                                                  |
-| Readable content    | Mozilla Readability on a copy of the page, converted to Markdown with Turndown, at most 1,048,576 characters. Pages with more than 30,000 elements are saved with their title only.             |
-| Excluded from pages | Form controls (`input`, `textarea`, `select`, `button` and similar), editable regions, scripts and embedded frames. Link and image addresses are cleaned as described below.                    |
-| Viewport images     | `<img>` elements in the top frame whose file and on-screen box are both at least 300×300 pixels, at least half in view for 1.5 seconds without a break while the page is active.                |
-| Image limits        | 32 images per route, 1,000 watched elements per page, one read at a time, 16 MiB and 15 seconds per image. JPEG, PNG, WebP and GIF only; the background checks the bytes and computes the hash. |
-| Pages Only domains  | Pages are captured; images are not watched.                                                                                                                                                     |
+| What                | Rule                                                                                                                                                                                                                                                                     |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Page dwell          | Active time on one route, 10 seconds by default. Time counts while the page is visible and its window has focus; switching away pauses the count.                                                                                                                        |
+| Route changes       | `popstate`, `hashchange`, the Navigation API's `currententrychange` where supported, and a URL comparison once a second. A new route starts the dwell and image counts over, asks the background again and picks up any saved thresholds.                                |
+| Leaving early       | Closing the tab, loading another page or reaching a blocked route before the dwell time ends drops the pending capture.                                                                                                                                                  |
+| Readable content    | Mozilla Readability on a copy of the page, converted to Markdown with Turndown, at most 1,048,576 characters. Pages with more than 30,000 elements are saved with their title only.                                                                                      |
+| Excluded from pages | Form controls (`input`, `textarea`, `select`, `button` and similar), editable regions, scripts and embedded frames. Link and image addresses are cleaned as described below.                                                                                             |
+| Viewport images     | `<img>` elements in the top frame whose file and on-screen box both meet the minimum image size, with at least the configured area in view for the visibility wait without a break while the page is active (300×300 pixels and 50% in view for 1.5 seconds by default). |
+| Image limits        | Up to the per-route image limit (32 by default), 1,000 watched elements per page, one read at a time, 16 MiB and 15 seconds per image. JPEG, PNG, WebP and GIF only; the background checks the bytes and computes the hash.                                              |
+| Pages Only domains  | Pages are captured; images are not watched.                                                                                                                                                                                                                              |
 
 Images are read the way the page itself could read them. Same-origin images are fetched as the page, with its cookies and referrer, from the browser cache when possible, and may not redirect to another origin. Cross-origin images are fetched in CORS mode without credentials, so only servers that allow other sites to read them succeed. Images on hotlink-protected CDNs that send no CORS header, and images inside iframes, are not captured: the extension does not bypass CORS, change the referrer or forward cookies. CSS backgrounds, `srcset` candidates other than the one shown, and anything outside the viewport are never fetched.
 
 Before an address is queued, the user name, password and fragment are removed, along with query parameters and `;jsessionid=` style path parameters that look like secrets: names containing `token`, `secret`, `password`, `session`, `signature`, `api_key` or `credential`, `X-Amz-*` and `X-Goog-*`, and `code`, `state`, `key`, `sig`, `sid`, `auth`, `otp`, `nonce`, `ticket`, `expires`, `policy` and `Key-Pair-Id`. A page's `<link rel="canonical">` is used only when it is on the page's own origin.
 
 Pages become `Stream` webpage captures. Images become `Stream` image captures with the image's address, and with the page's canonical URL as `sourcePageUrl`, which the backend uses to link the image to the page. The observer keeps no history; the background remembers up to 512 image hashes per run so one image is queued once per page.
+
+## Capture thresholds
+
+The **Capture thresholds** form under Passive capture in settings sets five global limits for every site where passive capture runs. Ranges are inclusive. **Save thresholds** checks all five fields together and refuses values outside a field's range or off its step; **Reset to defaults** restores and saves the defaults below.
+
+| Threshold                | Default     | Range              | Step        |
+| ------------------------ | ----------- | ------------------ | ----------- |
+| Page dwell time          | 10 seconds  | 1 to 300 seconds   | 1 second    |
+| Image visibility wait    | 1.5 seconds | 0.5 to 30 seconds  | 0.1 seconds |
+| Image visible area       | 50%         | 10% to 100%        | 1%          |
+| Minimum image size       | 300 pixels  | 50 to 4,096 pixels | 1 pixel     |
+| Maximum images per route | 32          | 1 to 200           | 1           |
+
+Minimum image size applies to both width and height, in the image file and as rendered on the page. At 100% visible area, images taller than the viewport cannot fit on screen at once and may never be captured.
+
+In storage, the two time fields use milliseconds so all five thresholds are integers; the background sends them to the observer, which never reads storage. Saved changes take effect on the next page load or single-page route change, or when observation starts after being off. A route already being observed finishes with the thresholds it started with, even if the owner switches tabs and comes back. Pausing capture or changing a domain rule still applies to the current route straight away.
 
 ## Explicit Vault saves
 
